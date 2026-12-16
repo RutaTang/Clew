@@ -359,9 +359,10 @@ pub enum Overlay {
     ProjectMaps,
 }
 
-/// One function's block-detail inputs: its signature, full body, and
-/// `(callee_name, summary)` context for the functions it calls.
-pub(crate) type FnDetailInput = (String, String, Vec<(String, String)>);
+/// One function's block-detail inputs: whether it is a theorem, its
+/// signature, full body, and `(callee_name, summary)` context for the
+/// functions it calls.
+pub(crate) type FnDetailInput = (bool, String, String, Vec<(String, String)>);
 
 /// A math/mermaid diagram rendered to an SVG, ready to place in the modal at a
 /// fixed logical size.

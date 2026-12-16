@@ -156,6 +156,23 @@ pub(crate) fn diff_on_screen(app: &App) -> bool {
             .is_some_and(|d| app.active_viewer().is_some_and(|v| v.abs == d.abs))
 }
 
+/// Whether code is what the active pane shows: a file's, or a past
+/// revision's, and not the diff, a notebook's cells, a page of Markdown, a
+/// picture, or a page over the panes ([`pane_view`]'s own choice).
+pub(crate) fn code_on_screen(app: &App) -> bool {
+    if time_travel_on_screen(app).is_some() {
+        return true;
+    }
+    pane_cover(app).is_none()
+        && !diff_on_screen(app)
+        && app.active_viewer().is_some_and(|v| {
+            v.shows_cells().is_none()
+                && (v.md.is_none() || v.show_source)
+                && v.media.is_none()
+                && !v.source.is_empty()
+        })
+}
+
 /// The pane the time-travel session is drawn in — the active one, while the
 /// session is on screen ([`time_travel_on_screen`]) — and `None` while it is
 /// off screen, where no pane shows it.
@@ -291,6 +308,10 @@ pub(crate) fn time_travel_code<'a>(
         |(line, col)| Message::TimeTravel(TimeTravelMsg::SelectDrag { line, col }),
         |_, _| Message::Noop,
     )
+    .on_drag_scroll({
+        let pane = app.proj.active;
+        move |by| Message::Editor(EditorMsg::DragScrolled { pane, by })
+    })
     .generation(hv.generation())
     .lines_generation(hv.lines_generation())
     .cursor(hv.caret)
@@ -955,10 +976,7 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
         .on_submit(Message::Editor(EditorMsg::FindSubmitted));
     let field = row![
         glyph::icon(Glyph::Search, theme::dim(), 13.0),
-        super::jump::field_named(
-            ts::field_in(input, FIND_FIELD_H - 2.0, ts::INTER, ts::BASE),
-            tr!("Find in File"),
-        ),
+        ts::field_in(input, FIND_FIELD_H - 2.0, ts::INTER, ts::BASE),
     ]
     .spacing(8)
     .height(Fill)
@@ -1521,6 +1539,7 @@ pub(crate) fn code_pane<'a>(app: &'a App, pane: usize, v: &'a Viewer) -> Element
     // setters — else the view re-derives it, hashing every chip, per build.
     .annotations(v.annotations())
     .folds(v.visible_rows(), &v.fold_header_set, &v.collapsed)
+    .on_drag_scroll(move |by| Message::Editor(EditorMsg::DragScrolled { pane, by }))
     .on_fold(move |line| Message::Editor(EditorMsg::FoldToggle { pane, line }))
     .on_breakpoint(move |line| {
         Message::Debug(DebugMsg::BreakpointToggle {
@@ -1842,37 +1861,33 @@ const NOTE_EDGE: f32 = 1.0;
 pub(crate) const NOTE_INSET_LEFT: f32 = 4.0;
 pub(crate) const NOTE_INSET_RIGHT: f32 = 12.0;
 
-/// The margin's Notes: clew's note on each function of the open file,
-/// level with the function in the code; the note on the one the caret is
-/// in raised as a card, with its calls, its history, and a way to ask
-/// about it. Between functions, the file's own note heads the margin.
+/// The margin's Notes: clew's note on each function and type of the open
+/// file, level with it in the code; the note on the one the caret is in
+/// raised as a card, with its calls, its history, and a way to ask about
+/// it. Between them, the file's own note heads the margin.
 fn margin_notes(app: &App) -> Element<'_, Message> {
     use crate::explain::Node;
     let Some(v) = app.active_viewer() else {
         return slot();
     };
     let active = app.proj.explain.view.as_ref();
-    let ordinals = crate::outline::fn_ordinals(&v.symbols);
-    let function_node = |sym: &crate::outline::Symbol, ordinal: u32| Node::Function {
-        file: v.abs.clone(),
-        name: sym.name.clone(),
-        ordinal,
-    };
+    let explained = crate::explain::explained_as(&v.abs, &v.symbols);
     let Some(active) = active else {
         // Nothing under the caret, and nothing of this file explained: say
         // how a note comes to be.
         let any_note = v
             .symbols
             .iter()
-            .zip(&ordinals)
-            .any(|(sym, &o)| app.proj.explain.cache.contains_key(&function_node(sym, o)));
+            .zip(&explained)
+            .filter_map(|(sym, explained)| Some(explained.as_ref()?.node(&v.abs, &sym.name)))
+            .any(|node| app.proj.explain.cache.contains_key(&node));
         if !any_note {
             return compact_empty_state(
                 Glyph::Explanations,
                 tr!("Move the Cursor Into a Function"),
             );
         }
-        return notes_beside_code(app, v, None, ordinals);
+        return notes_beside_code(app, v, None, explained);
     };
     // A folder, or another file, ⌘-clicked: its note, whole, at the top.
     let elsewhere = match active {
@@ -1913,16 +1928,17 @@ fn margin_notes(app: &App) -> Element<'_, Message> {
     if v.source.trim().is_empty() {
         return compact_empty_state(Glyph::Explanations, tr!("Nothing to Explain"));
     }
-    notes_beside_code(app, v, Some(active), ordinals)
+    notes_beside_code(app, v, Some(active), explained)
 }
 
-/// The notes of [`margin_notes`], each level with its function: `active`
-/// is what the caret is in, raised as a card.
+/// The notes of [`margin_notes`], each level with what it is on — what each
+/// symbol is `explained` as: `active` is what the caret is in, raised as a
+/// card.
 fn notes_beside_code<'a>(
     app: &'a App,
     v: &'a Viewer,
     active: Option<&'a crate::explain::Node>,
-    ordinals: Vec<u32>,
+    explained: Vec<Option<crate::explain::As>>,
 ) -> Element<'a, Message> {
     use crate::explain::Node;
     let build = move |size: iced::Size| {
@@ -1970,16 +1986,19 @@ fn notes_beside_code<'a>(
                 ),
             ));
         }
-        for (index, (sym, &ordinal)) in v.symbols.iter().zip(&ordinals).enumerate() {
-            if !matches!(sym.kind.as_str(), "function" | "method") {
+        for (index, (sym, &explained)) in v.symbols.iter().zip(&explained).enumerate() {
+            use crate::explain::As;
+            let Some(explained) = explained else {
                 continue;
-            }
+            };
             // What the caret is in (in this file, the margin's own).
-            let is_active = matches!(
-                active,
-                Some(Node::Function { name, ordinal: o, .. })
-                    if *name == sym.name && *o == ordinal
-            );
+            let is_active = match (active, explained) {
+                (Some(Node::Function { name, ordinal, .. }), As::Function(o))
+                | (Some(Node::Type { name, ordinal, .. }), As::Type(o)) => {
+                    *name == sym.name && *ordinal == o
+                }
+                _ => false,
+            };
             let y = y_of(sym.line);
             if replaced && !is_active {
                 continue;
@@ -1989,11 +2008,7 @@ fn notes_beside_code<'a>(
             if !replaced && !is_active && (y + NOTE_H < 0.0 || y > size.height) {
                 continue;
             }
-            let node = Node::Function {
-                file: v.abs.clone(),
-                name: sym.name.clone(),
-                ordinal,
-            };
+            let node = explained.node(&v.abs, &sym.name);
             let cached = app.proj.explain.cache.get(&node);
             if !is_active && cached.is_none() {
                 continue;
@@ -2012,14 +2027,11 @@ fn notes_beside_code<'a>(
             } else {
                 None
             };
-            // "function, line 15": the kind in words, not "fn" — and a
-            // Python class's `def` a method, as a Rust `impl`'s `fn` is.
-            let kind = if shown_kind(&v.symbols, index) == "method" {
-                tr!("method")
-            } else {
-                tr!("function")
-            };
-            let meta = tr!("{kind}, line {line}", kind = kind, line = sym.line);
+            let meta = tr!(
+                "{kind}, line {line}",
+                kind = kind_in_words(v.lang_key, shown_kind(&v.symbols, index)),
+                line = sym.line
+            );
             if is_active {
                 // As tall as what it says and its actions, up to the
                 // margin's foot — the explanation in blocks, a long read,
@@ -2030,7 +2042,7 @@ fn notes_beside_code<'a>(
                     app,
                     sym.name.clone(),
                     meta,
-                    NoteOf::Function { sym, ordinal },
+                    NoteOf::Symbol { sym, explained },
                     size.width,
                     away.map(|up| (up, sym.line)),
                 );
@@ -2042,7 +2054,7 @@ fn notes_beside_code<'a>(
                     },
                     // Another function's card starts afresh: what one said,
                     // scrolled, was the next one's scroll.
-                    super::fresh::fresh_for(&(&sym.name, ordinal, blocks), card),
+                    super::fresh::fresh_for(&(&sym.name, explained, blocks), card),
                 ));
             } else {
                 let summary = cached
@@ -2215,9 +2227,12 @@ const BACK_ICON: f32 = 11.0;
 const BACK_PAD_X: f32 = 4.0;
 
 /// A note's inside width in a margin `width` wide: the margin's own room
-/// either side (4 and 12), and the note's (14 each side).
+/// either side, and the note's (14 and its edge each side). A pixel over
+/// what it is drawn in, a note's last line was measured to hold a word it
+/// had no room for, which went on to a line of its own.
 fn note_room(width: f32) -> f32 {
-    (width - 44.0).max(0.0)
+    let margin = NOTE_INSET_LEFT - NOTE_EDGE + NOTE_INSET_RIGHT;
+    (width - margin - 2.0 * (14.0 + NOTE_EDGE)).max(0.0)
 }
 
 /// How many lines of its summary a plain note has under its head, in its
@@ -2273,12 +2288,13 @@ fn plain_note<'a>(
 /// it (as it streams in), and what to do next — its calls, its history,
 /// a question about it, and, for a function, the explanation block by
 /// block, or written afresh.
-/// What a raised note is about: a function of the open file, or the file.
+/// What a raised note is about: a function or type of the open file, or the
+/// file.
 #[derive(Clone, Copy)]
 enum NoteOf<'a> {
-    Function {
+    Symbol {
         sym: &'a crate::outline::Symbol,
-        ordinal: u32,
+        explained: crate::explain::As,
     },
     File,
 }
@@ -2471,7 +2487,8 @@ fn active_note<'a>(
     width: f32,
     back: Option<(bool, usize)>,
 ) -> Element<'a, Message> {
-    let code = matches!(of, NoteOf::Function { .. });
+    use crate::explain::As;
+    let code = matches!(of, NoteOf::Symbol { .. });
     // The file's history on its way (its blame being read): the History
     // action is held back until its date comes. "History" turned into the
     // date a moment later, at every file opened.
@@ -2483,8 +2500,11 @@ fn active_note<'a>(
     // a way into the margin's tab that says more.
     let v = app.active_viewer();
     let (leaning, changed) = match (of, v) {
-        (NoteOf::Function { sym, ordinal }, Some(v)) => (
-            leaning_on(app, &v.abs, &sym.name, ordinal),
+        (NoteOf::Symbol { sym, explained }, Some(v)) => (
+            match explained {
+                As::Function(ordinal) => leaning_on(app, &v.abs, &sym.name, ordinal),
+                As::Type(_) => None,
+            },
             last_changed(v, sym.line, sym.end_line),
         ),
         (NoteOf::File, Some(v)) => (None, last_changed(v, 1, usize::MAX)),
@@ -2504,11 +2524,7 @@ fn active_note<'a>(
     let history_room = note_history_room();
     // Not explained: what explains it, first, where the note says so.
     let node = match (of, v) {
-        (NoteOf::Function { sym, ordinal }, Some(v)) => Some(crate::explain::Node::Function {
-            file: v.abs.clone(),
-            name: sym.name.clone(),
-            ordinal,
-        }),
+        (NoteOf::Symbol { sym, explained }, Some(v)) => Some(explained.node(&v.abs, &sym.name)),
         (NoteOf::File, Some(v)) => Some(crate::explain::Node::File(v.abs.clone())),
         _ => None,
     };
@@ -2634,8 +2650,15 @@ fn active_note<'a>(
     }
     // A function's calls: a file's card had the way in too, to a margin
     // tab that follows the function the caret is in and said only "Move
-    // the cursor into a function" — on a README as on a module.
-    if matches!(of, NoteOf::Function { .. }) {
+    // the cursor into a function" — on a README as on a module. A type is
+    // not called either.
+    if matches!(
+        of,
+        NoteOf::Symbol {
+            explained: As::Function(_),
+            ..
+        }
+    ) {
         facts = facts.push(tipped(
             action(
                 Glyph::Network,
@@ -2660,10 +2683,11 @@ fn active_note<'a>(
         // A file is asked about by its path alone: "What does `lib.rs` in
         // src/lib.rs do" named it twice.
         Message::Ask(AskMsg::Suggested(match of {
-            NoteOf::Function { .. } => tr!(
-                "What does `{name}` in {file} do, and why is it written this way?",
-                name = name,
-                file = app.active_viewer().map_or("", |v| v.rel.as_str())
+            NoteOf::Symbol { sym, explained } => ask_about(
+                &name,
+                app.active_viewer().map_or("", |v| v.rel.as_str()),
+                explained,
+                &sym.kind,
             ),
             NoteOf::File => tr!(
                 "What does {file} do, and why is it written this way?",
@@ -2740,6 +2764,74 @@ fn active_note<'a>(
     })
     .style(theme::note_card)
     .into()
+}
+
+/// What Ask is asked about the symbol `name` of the file `rel`: of a
+/// function, what it does; of a theorem, what it says; of a type — or an
+/// instance, an axiom — what it is for.
+pub(crate) fn ask_about(
+    name: &str,
+    rel: &str,
+    explained: crate::explain::As,
+    kind: &str,
+) -> String {
+    use crate::explain::As;
+    match explained {
+        As::Function(_) if kind == "theorem" => tr!(
+            "What does `{name}` in {file} state, and how does its proof work?",
+            name = name,
+            file = rel
+        ),
+        As::Function(_) => tr!(
+            "What does `{name}` in {file} do, and why is it written this way?",
+            name = name,
+            file = rel
+        ),
+        As::Type(_) => tr!(
+            "What is `{name}` in {file} for, and why is it written this way?",
+            name = name,
+            file = rel
+        ),
+    }
+}
+
+/// A symbol's kind as a note's head says it: in words, not the outline's
+/// "fn" — Lean's by what Lean calls them.
+pub(crate) fn kind_in_words(lang: Option<&str>, kind: &str) -> &'static str {
+    let lean = lang == Some("lean");
+    match kind {
+        "method" => tr!("method"),
+        "theorem" => tr!("theorem"),
+        "inductive" => tr!("inductive type"),
+        "struct" if lean => tr!("structure"),
+        "struct" => tr!("struct"),
+        "class" => tr!("class"),
+        "enum" => tr!("enum"),
+        "union" => tr!("union"),
+        "interface" => tr!("interface"),
+        "trait" => tr!("trait"),
+        "mixin" => tr!("mixin"),
+        "type" => tr!("type"),
+        "table" => tr!("table"),
+        "view" => tr!("view"),
+        "instance" => tr!("instance"),
+        "axiom" => tr!("axiom"),
+        "example" => tr!("example"),
+        "constant" | "static" => tr!("constant"),
+        "macro" if lean => tr!("notation"),
+        "macro" => tr!("macro"),
+        "trigger" => tr!("trigger"),
+        "impl" | "extension" | "module" => {
+            match clew_core::outline::block_word(lang.unwrap_or_default(), kind) {
+                "extension" => tr!("extension"),
+                "implementation" => tr!("implementation"),
+                "library" => tr!("library"),
+                "namespace" => tr!("namespace"),
+                _ => tr!("module"),
+            }
+        }
+        _ => tr!("function"),
+    }
 }
 
 /// One of a raised note's actions: its icon, and its words where `words`
@@ -3185,8 +3277,7 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
         .proj
         .lean_statement
         .as_ref()
-        .filter(|s| s.abs == v.abs && !proving)
-        .and_then(|s| s.statement.as_ref());
+        .filter(|s| s.abs == v.abs && !proving && s.statement.is_some());
     if let Some(statement) = statement {
         rows = rows.push(math_heading(tr!("Statement")));
         rows = rows.push(
@@ -3306,7 +3397,7 @@ fn margin_goals(app: &App) -> Element<'_, Message> {
         container(super::proof::math_row(
             app,
             &lead,
-            ty,
+            &app.lean_math.expected(ty),
             theme::fg(),
             None,
             false,
@@ -3872,32 +3963,20 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
             file,
             name,
             ordinal,
-        }) if *file == v.abs => Some((name.as_str(), *ordinal)),
+        }) if *file == v.abs => Some((name.as_str(), crate::explain::As::Function(*ordinal))),
+        Some(crate::explain::Node::Type {
+            file,
+            name,
+            ordinal,
+        }) if *file == v.abs => Some((name.as_str(), crate::explain::As::Type(*ordinal))),
         _ => None,
     };
     // Rebuilt on every repaint, so nothing below may scan a whole list per
     // symbol (that was quadratic: ~100 ms a frame on a file with thousands of
-    // symbols). The same-name ordinals come from one pass, and what is
+    // symbols). What each is explained as comes from one pass, and what is
     // ticked in this file is indexed by symbol once — the first entry for a
     // name wins, as with `notes::find`.
-    let ordinals = crate::outline::fn_ordinals(&v.symbols);
-    // Which type of its name in the file each type is, in line order: with
-    // its name, what Explain All keeps a type's note under (the Type
-    // Graph's ordinal). In the same one pass.
-    let mut types_seen: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
-    let type_ordinals: Vec<Option<u32>> = v
-        .symbols
-        .iter()
-        .map(|s| {
-            crate::typegraph::TYPE_KINDS
-                .contains(&s.kind.as_str())
-                .then(|| {
-                    let nth = types_seen.entry(s.name.as_str()).or_default();
-                    *nth += 1;
-                    *nth - 1
-                })
-        })
-        .collect();
+    let explained = crate::explain::explained_as(&v.abs, &v.symbols);
     let keys = crate::notes::note_keys(&v.symbols);
     let mut notes: std::collections::HashMap<&str, &crate::notes::Note> =
         std::collections::HashMap::new();
@@ -3967,10 +4046,10 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
             }
             crate::app::OutlineEntry::Symbol { index, depth } => (index, depth),
         };
-        let (symbol, ordinal, key) = (&v.symbols[index], ordinals[index], &keys[index]);
+        let (symbol, explained, key) = (&v.symbols[index], explained[index], &keys[index]);
         let indent = outline_indent(depth);
-        let is_fn = matches!(symbol.kind.as_str(), "function" | "method");
-        let is_current = is_fn && current == Some((symbol.name.as_str(), ordinal));
+        let is_current = current.is_some()
+            && current == explained.map(|explained| (symbol.name.as_str(), explained));
 
         // Annotate each function, method and type with its one-line
         // explanation, turning the outline into a table of contents that
@@ -3979,19 +4058,7 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
         // methods. And a switch in the View menu hid them, "Outline
         // Summaries": left from summaries once drawn in the code, it showed
         // nothing unless this list was on screen.)
-        let node = match type_ordinals[index] {
-            _ if is_fn => Some(crate::explain::Node::Function {
-                file: v.abs.clone(),
-                name: symbol.name.clone(),
-                ordinal,
-            }),
-            Some(ordinal) => Some(crate::explain::Node::Type {
-                file: v.abs.clone(),
-                name: symbol.name.clone(),
-                ordinal,
-            }),
-            None => None,
-        };
+        let node = explained.map(|explained| explained.node(&v.abs, &symbol.name));
         let summary = node.and_then(|node| {
             app.proj
                 .explain

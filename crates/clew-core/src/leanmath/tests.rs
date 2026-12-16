@@ -496,3 +496,67 @@ fn a_term_too_long_or_too_deep_is_not_read() {
     let sum = "x + ".repeat(30) + "x";
     assert!(term(&sum).is_some());
 }
+
+/// `lean` as TeX, where `defined` are known to be names of definitions.
+#[track_caller]
+fn tex_where(lean: &str, defined: &[&str]) -> String {
+    let defined: Vec<String> = defined.iter().map(|name| name.to_string()).collect();
+    pieces_where(lean, &defined)
+        .unwrap_or_else(|| panic!("not read: {lean}"))
+        .into_iter()
+        .map(|piece| piece.tex)
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// A name that is defined is set upright whole, a variable slanted: the
+/// `N` of `N.zero` was slanted and its `zero` upright, beside an `add`
+/// slanted as a variable is.
+#[test]
+fn what_is_defined_is_set_upright() {
+    let n = ["N", "add"];
+    assert_eq!(
+        tex_where("add N.zero n = n", &n),
+        r"\mathrm{add}\ \mathrm{N}.\mathrm{zero}\ n = n"
+    );
+    assert_eq!(tex_where("N", &n), r"\mathrm{N}");
+    // A namespace is no variable its names are asked of: this was `N + 1`,
+    // applied to `n`.
+    assert_eq!(
+        tex_where("N.succ (add m n)", &n),
+        r"\mathrm{N}.\mathrm{succ}\ (\mathrm{add}\ m\ n)"
+    );
+    assert_eq!(tex_where("@N.succ n", &n), tex_where("N.succ n", &n));
+    // With nothing known, a name is what it reads as.
+    assert_eq!(tex("add n m = n"), r"\mathit{add}\ n\ m = n");
+    assert_eq!(tex("n.succ"), "n + 1");
+    // A name the term binds is its variable, and mathematics' own
+    // notation is kept.
+    assert_eq!(tex_where("∀ add, add = add", &n), tex("∀ add, add = add"));
+    assert_eq!(tex_where("Real.sqrt x", &["Real"]), tex("Real.sqrt x"));
+    assert_eq!(
+        tex_where("∑ i ∈ Finset.range n, i", &["Finset"]),
+        tex("∑ i ∈ Finset.range n, i")
+    );
+    assert_eq!(tex_where("deriv f x", &["deriv"]), tex("deriv f x"));
+}
+
+/// A goal lists its variables: what else it speaks of is defined.
+#[test]
+fn a_goal_tells_what_is_defined_from_its_variables() {
+    let defined = |goal: &str| defined_in(&crate::leanproof::parse_goal(goal));
+    assert_eq!(defined("n : N\n⊢ add N.zero n = n"), ["N", "add"]);
+    assert_eq!(
+        defined("case succ\nn : N\nih : add N.zero n = n\n⊢ add N.zero n.succ = n.succ"),
+        ["N", "add"]
+    );
+    // A functor, a hypothesis, a list: each is the goal's own.
+    assert_eq!(
+        defined("F : C ⥤ D\nhx : foo xs\nxs : List α\n⊢ F.obj X = bar hx"),
+        ["List", "bar", "foo"]
+    );
+    // A polynomial's `X` is written as the variable it stands for.
+    assert_eq!(defined("⊢ X ^ 2 = X * X"), Vec::<String>::new());
+    // Universes and small letters tell nothing.
+    assert_eq!(defined("α : Type u_1\n⊢ f a₁ = g u"), ["Type"]);
+}

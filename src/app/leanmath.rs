@@ -9,7 +9,7 @@
 //! translator does not read, or the renderer cannot draw, stays as Lean
 //! wrote it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use clew_core::leanproof;
 use clew_core::lsp::client::LeanGoal;
 
 use crate::ai::render::{self, MathPiece};
+use crate::app::prelude::Viewer;
 use crate::{App, Message, ProofMsg};
 
 /// A piece of a formula, drawn: its picture, and its box in ems.
@@ -51,8 +52,42 @@ pub(crate) enum Lead {
     Value,
 }
 
-/// One row to draw as mathematics: its lead, and its term as Lean text.
-pub(crate) type MathRow = (Lead, String);
+/// A term to draw: as Lean text, and those of its names known to be
+/// defined, not variables ([`leanmath::pieces_where`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Term {
+    pub(crate) lean: String,
+    defined: Vec<String>,
+}
+
+impl Term {
+    /// `lean`, in a place where `defined` are the names known to be: those
+    /// it speaks of are kept, so one term met in two places is one term.
+    pub(crate) fn new(lean: &str, defined: &[String]) -> Term {
+        let heads = match defined.is_empty() {
+            true => Default::default(),
+            false => leanmath::heads(lean),
+        };
+        Term {
+            lean: lean.to_string(),
+            defined: defined
+                .iter()
+                .filter(|name| heads.contains(*name))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Its TeX, its pieces one after another.
+    #[cfg(test)]
+    pub(crate) fn tex(&self) -> Option<String> {
+        let pieces = leanmath::pieces_where(&self.lean, &self.defined)?;
+        Some(pieces.into_iter().map(|piece| piece.tex).collect())
+    }
+}
+
+/// One row to draw as mathematics: its lead, and its term.
+pub(crate) type MathRow = (Lead, Term);
 
 /// The mark of a hypothesis a step brought, and of one it changed.
 pub(crate) const MARK_NEW: &str = "\\mathbf{+}";
@@ -71,10 +106,9 @@ const MAX_TERMS: usize = 4000;
 /// The formulas drawn so far, and those on their way.
 #[derive(Debug, Default)]
 pub(crate) struct LeanMath {
-    /// A term's Lean text to its pieces, each its key and the rank of
-    /// the break before it; `None` for a term the translator does not
-    /// read.
-    terms: HashMap<String, Option<Vec<(u64, u8)>>>,
+    /// A term to its pieces, each its key and the rank of the break
+    /// before it; `None` for a term the translator does not read.
+    terms: HashMap<Term, Option<Vec<(u64, u8)>>>,
     /// A lead to the key of its piece; `None` for one with no TeX.
     leads: HashMap<Lead, Option<u64>>,
     /// A piece's key to its picture; `None` for one that would not draw.
@@ -83,6 +117,9 @@ pub(crate) struct LeanMath {
     pending: HashMap<u64, String>,
     /// Met and not yet sent to be drawn.
     queue: Vec<u64>,
+    /// What is defined of the names an expected type speaks of, by its
+    /// text: such a type comes without the goal that would tell.
+    expected: HashMap<String, Vec<String>>,
 }
 
 /// A piece's key: its TeX, hashed.
@@ -110,9 +147,10 @@ fn assigned(lean: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// `lean` as TeX pieces: a term, or a type and the value given it.
-fn translate(lean: &str) -> Option<Vec<leanmath::Piece>> {
-    match assigned(lean) {
+/// `term` as TeX pieces: a term, or a type and the value given it.
+fn translate(term: &Term) -> Option<Vec<leanmath::Piece>> {
+    let pieces = |lean: &str| leanmath::pieces_where(lean, &term.defined);
+    match assigned(&term.lean) {
         Some((ty, value)) => {
             // The `:=` is the outermost place to break: all else lies
             // one deeper.
@@ -120,16 +158,16 @@ fn translate(lean: &str) -> Option<Vec<leanmath::Piece>> {
                 piece.rank = piece.rank.saturating_add(1);
                 piece
             };
-            let mut pieces: Vec<_> = leanmath::pieces(ty)?.into_iter().map(inner).collect();
-            let value: Vec<_> = leanmath::pieces(value)?.into_iter().map(inner).collect();
-            pieces.push(leanmath::Piece {
+            let mut out: Vec<_> = pieces(ty)?.into_iter().map(inner).collect();
+            let value: Vec<_> = pieces(value)?.into_iter().map(inner).collect();
+            out.push(leanmath::Piece {
                 tex: "{}\\mathrel{:=}{}".to_string(),
                 rank: 0,
             });
-            pieces.extend(value);
-            Some(pieces)
+            out.extend(value);
+            Some(out)
         }
-        None => leanmath::pieces(lean),
+        None => pieces(&term.lean),
     }
 }
 
@@ -146,7 +184,13 @@ fn lead_tex(lead: &Lead) -> Option<String> {
         Lead::Names(names) if names.is_empty() => String::new(),
         Lead::Names(names) => format!("{} :", leanmath::names(names)?),
         Lead::Target => TURNSTILE.to_string(),
-        Lead::Defined(text) => format!("{} :", leanmath::term(text)?.join("")),
+        // What it defines comes first, then what that takes.
+        Lead::Defined(text) => {
+            let name = text.split([' ', '.']).next().unwrap_or(text).to_string();
+            let pieces = leanmath::pieces_where(text, &[name])?;
+            let tex: String = pieces.into_iter().map(|piece| piece.tex).collect();
+            format!("{tex} :")
+        }
         Lead::Value => "\\mathrel{:=}".to_string(),
     })
 }
@@ -174,7 +218,7 @@ impl LeanMath {
         for mark in [MARK_NEW, MARK_CHANGED] {
             self.piece(mark.to_string());
         }
-        for (lead, lean) in rows {
+        for (lead, term) in rows {
             if !self.leads.contains_key(lead) {
                 let key = lead_tex(lead).map(|tex| match tex.is_empty() {
                     true => 0,
@@ -182,14 +226,14 @@ impl LeanMath {
                 });
                 self.leads.insert(lead.clone(), key);
             }
-            if !self.terms.contains_key(lean) {
-                let keys = translate(lean).map(|pieces| {
+            if !self.terms.contains_key(term) {
+                let keys = translate(term).map(|pieces| {
                     pieces
                         .into_iter()
                         .map(|piece| (self.piece(piece.tex), piece.rank))
                         .collect()
                 });
-                self.terms.insert(lean.clone(), keys);
+                self.terms.insert(term.clone(), keys);
             }
         }
     }
@@ -197,16 +241,16 @@ impl LeanMath {
     /// Whether nothing `rows` need is still being drawn.
     fn ready(&self, rows: &[MathRow]) -> bool {
         let pending = |key: &u64| self.pending.contains_key(key);
-        rows.iter().all(|(lead, lean)| {
+        rows.iter().all(|(lead, term)| {
             let lead = self.leads.get(lead).copied().flatten();
-            let term = self.terms.get(lean).and_then(|keys| keys.as_ref());
+            let term = self.terms.get(term).and_then(|keys| keys.as_ref());
             !lead.is_some_and(|key| pending(&key))
                 && !term.is_some_and(|keys| keys.iter().any(|(key, _)| pending(key)))
         })
     }
 
-    /// The pieces of the row `lead` and `lean`, when every one is drawn.
-    pub(crate) fn flow(&self, lead: &Lead, lean: &str) -> Option<Flow> {
+    /// The pieces of the row `lead` and `term`, when every one is drawn.
+    pub(crate) fn flow(&self, lead: &Lead, term: &Term) -> Option<Flow> {
         let drawn = |key: &u64| self.drawn.get(key).cloned().flatten();
         let lead = match (*self.leads.get(lead)?)? {
             0 => None,
@@ -214,7 +258,7 @@ impl LeanMath {
         };
         let pieces = self
             .terms
-            .get(lean)?
+            .get(term)?
             .as_ref()?
             .iter()
             .map(|(key, rank)| {
@@ -225,6 +269,23 @@ impl LeanMath {
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Flow { lead, pieces })
+    }
+
+    /// The expected type `ty`, to draw: as it was met.
+    pub(crate) fn expected(&self, ty: &str) -> Term {
+        Term::new(ty, self.expected.get(ty).map_or(&[], Vec::as_slice))
+    }
+
+    /// The rows of an answer of the Lean server's for the cursor.
+    pub(crate) fn answer_rows(&self, answer: &LeanGoal) -> Vec<MathRow> {
+        match answer {
+            LeanGoal::Tactic(goals, term) => {
+                let mut rows = goal_rows(goals);
+                rows.extend(term.iter().map(|ty| (Lead::None, self.expected(ty))));
+                rows
+            }
+            LeanGoal::Term(ty) => vec![(Lead::None, self.expected(ty))],
+        }
     }
 
     /// What was met since the last batch, to send to be drawn.
@@ -263,48 +324,54 @@ pub(crate) fn goal_rows(goals: &[String]) -> Vec<MathRow> {
     let mut rows = Vec::new();
     for text in goals {
         let goal = leanproof::parse_goal(text);
+        let defined = leanmath::defined_in(&goal);
         for (names, ty) in goal.hyps {
-            rows.push((Lead::Names(names), ty));
+            rows.push((Lead::Names(names), Term::new(&ty, &defined)));
         }
-        rows.push((Lead::Target, goal.target));
+        rows.push((Lead::Target, Term::new(&goal.target, &defined)));
     }
     rows
 }
 
-/// The rows of an answer of the Lean server's for the cursor.
-fn answer_rows(answer: &LeanGoal) -> Vec<MathRow> {
-    match answer {
-        LeanGoal::Tactic(goals, term) => {
-            let mut rows = goal_rows(goals);
-            rows.extend(term.iter().map(|ty| (Lead::None, ty.clone())));
-            rows
-        }
-        LeanGoal::Term(ty) => vec![(Lead::None, ty.clone())],
-    }
-}
-
 /// The rows of a statement: what it assumes, then what it claims — or,
-/// of a definition, what it defines and the value given it.
-pub(crate) fn statement_rows(statement: &Statement) -> Vec<MathRow> {
+/// of a definition, what it defines and the value given it. `defined` are
+/// the names it speaks of that the project defines.
+pub(crate) fn statement_rows(statement: &Statement, defined: &[String]) -> Vec<MathRow> {
+    let term = |lean: &str| Term::new(lean, defined);
     let mut rows: Vec<MathRow> = statement
         .hyps
         .iter()
-        .map(|(names, ty)| (Lead::Names(names.clone()), ty.clone()))
+        .map(|(names, ty)| (Lead::Names(names.clone()), term(ty)))
         .collect();
-    let defined = || Lead::Defined(statement.defined());
+    let names = || Lead::Defined(statement.defined());
     match (&statement.target, statement.is_claim()) {
-        (Some(target), true) => rows.push((Lead::Target, target.clone())),
-        (Some(target), false) if !statement.name.is_empty() => {
-            rows.push((defined(), target.clone()))
-        }
-        (Some(target), false) => rows.push((Lead::None, target.clone())),
+        (Some(target), true) => rows.push((Lead::Target, term(target))),
+        (Some(target), false) if !statement.name.is_empty() => rows.push((names(), term(target))),
+        (Some(target), false) => rows.push((Lead::None, term(target))),
         (None, _) => {}
     }
     // A value that is one term; a longer body is the code's to show.
     if let Some(value) = statement.value.as_ref().filter(|v| shown_value(v)) {
-        rows.push((Lead::Value, value.clone()));
+        rows.push((Lead::Value, term(value)));
     }
     rows
+}
+
+/// The names `statement` speaks of that are none of its variables.
+fn spoken_of(statement: &Statement) -> BTreeSet<String> {
+    let mut heads = BTreeSet::new();
+    for (_, ty) in &statement.hyps {
+        heads.extend(leanmath::heads(ty));
+    }
+    for text in statement.target.iter().chain(&statement.value) {
+        heads.extend(leanmath::heads(text));
+    }
+    for (names, _) in &statement.hyps {
+        for name in names {
+            heads.remove(name);
+        }
+    }
+    heads
 }
 
 /// Whether a definition's value is shown: one term, of a line's length.
@@ -322,9 +389,20 @@ pub(crate) struct ShownStatement {
     line: usize,
     /// What is stated there; `None` where nothing is.
     pub(crate) statement: Option<Statement>,
+    /// The names it speaks of that the project defines, found as it was
+    /// read ([`App::lean_defined`]).
+    defined: Vec<String>,
 }
 
 impl ShownStatement {
+    /// Its rows, with what is drawn of each.
+    pub(crate) fn rows(&self) -> Vec<MathRow> {
+        self.statement
+            .as_ref()
+            .map(|statement| statement_rows(statement, &self.defined))
+            .unwrap_or_default()
+    }
+
     /// Whether this is what `line` of `source` states: the same file as
     /// read, and the line looked at or inside the statement found.
     fn covers(&self, abs: &std::path::Path, source: &Arc<String>, line: usize) -> bool {
@@ -361,6 +439,78 @@ impl App {
         ))
     }
 
+    /// Note what is defined of the names the expected type in `answer`
+    /// speaks of: by the goal beside it, and by what the project defines.
+    /// Once for each type, so it is drawn as it was met.
+    fn meet_expected(&mut self, answer: &LeanGoal) {
+        let (goal, ty) = match answer {
+            LeanGoal::Tactic(goals, Some(ty)) => (goals.first(), ty),
+            LeanGoal::Tactic(_, None) => return,
+            LeanGoal::Term(ty) => (None, ty),
+        };
+        if self.lean_math.expected.contains_key(ty) {
+            return;
+        }
+        let goal = goal.map(|text| leanproof::parse_goal(text));
+        let mut heads = leanmath::heads(ty);
+        for (names, _) in goal.iter().flat_map(|goal| &goal.hyps) {
+            for name in names {
+                heads.remove(name);
+            }
+        }
+        let mut defined = match self.active_viewer() {
+            Some(v) => self.lean_defined(v, heads),
+            None => Vec::new(),
+        };
+        defined.extend(goal.iter().flat_map(leanmath::defined_in));
+        defined.sort();
+        defined.dedup();
+        if self.lean_math.expected.len() > MAX_TERMS {
+            self.lean_math.expected.clear();
+        }
+        self.lean_math.expected.insert(ty.clone(), defined);
+    }
+
+    /// Which of `heads` ([`leanmath::heads`]) the project's Lean files
+    /// define, `v`'s first: read off the outline and the project's index,
+    /// so a statement's names are told from its variables with no Lean
+    /// server. One capital letter only where it is a type or a namespace.
+    fn lean_defined(&self, v: &Viewer, mut heads: BTreeSet<String>) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut meet = |name: &str, kind: &str| {
+            // A field is asked of something: alone, its name is a variable.
+            if heads.is_empty() || kind == "field" {
+                return;
+            }
+            // `N.add` defines `add`, where `N` is open, and tells that `N`
+            // is a namespace.
+            let (space, own) = match name.split_once('.') {
+                Some((space, rest)) => (Some(space), rest.rsplit('.').next().unwrap_or(rest)),
+                None => (None, name),
+            };
+            let is_type = kind == "module" || clew_core::outline::TYPE_KINDS.contains(&kind);
+            let own = Some(own).filter(|own| is_type || own.chars().count() > 1);
+            for part in space.into_iter().chain(own) {
+                if heads.remove(part) {
+                    found.push(part.to_string());
+                }
+            }
+        };
+        for s in &v.symbols {
+            meet(&s.name, &s.kind);
+        }
+        let lean = |file: &std::path::Path| file.extension().is_some_and(|e| e == "lean");
+        for (file, symbols) in self.proj.symbol_index_by_file.iter() {
+            if lean(file) && *file != v.abs {
+                for s in symbols.iter() {
+                    meet(&s.name, &s.kind);
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
     /// The goals at the cursor answered: shown at once, or — their
     /// formulas not all drawn — held until they are.
     pub(crate) fn on_goals(
@@ -377,7 +527,10 @@ impl App {
             return Task::none();
         }
         let rows = match (&result, self.show_lean_math) {
-            (Ok(Some(answer)), true) => answer_rows(answer),
+            (Ok(Some(answer)), true) => {
+                self.meet_expected(answer);
+                self.lean_math.answer_rows(answer)
+            }
             _ => Vec::new(),
         };
         let task = self.math_want(&rows);
@@ -418,7 +571,7 @@ impl App {
             && let Some(held) = goals.held.take()
         {
             let rows = match &held {
-                Ok(Some(answer)) => answer_rows(answer),
+                Ok(Some(answer)) => self.lean_math.answer_rows(answer),
                 _ => Vec::new(),
             };
             match self.lean_math.ready(&rows) {
@@ -431,11 +584,7 @@ impl App {
         }
         // The statement at the cursor.
         if let Some(next) = self.proj.lean_statement_next.take() {
-            let rows = next
-                .statement
-                .as_ref()
-                .map(statement_rows)
-                .unwrap_or_default();
+            let rows = next.rows();
             match self.lean_math.ready(&rows) {
                 true => self.proj.lean_statement = Some(next),
                 false => self.proj.lean_statement_next = Some(next),
@@ -473,18 +622,13 @@ impl App {
             .as_ref()
             .and_then(|g| g.answer.as_ref())
         {
-            rows.extend(answer_rows(answer));
+            rows.extend(self.lean_math.answer_rows(answer));
         }
         if let Some(goals) = self.proj.proof.as_ref().and_then(|w| w.goals.as_ref()) {
             rows.extend(walk_rows(goals));
         }
-        if let Some(statement) = self
-            .proj
-            .lean_statement
-            .as_ref()
-            .and_then(|s| s.statement.as_ref())
-        {
-            rows.extend(statement_rows(statement));
+        if let Some(shown) = self.proj.lean_statement.as_ref() {
+            rows.extend(shown.rows());
         }
         self.math_want(&rows).unwrap_or_else(Task::none)
     }
@@ -511,15 +655,21 @@ impl App {
         if latest.is_some_and(|s| s.covers(&v.abs, &v.source, line)) {
             return None;
         }
+        let statement = leanmath::statement(&v.source, line);
+        let defined = statement
+            .as_ref()
+            .map(|statement| self.lean_defined(v, spoken_of(statement)))
+            .unwrap_or_default();
         let next = ShownStatement {
             abs: v.abs.clone(),
             source: v.source.clone(),
             line,
-            statement: leanmath::statement(&v.source, line),
+            statement,
+            defined,
         };
-        let rows = match (&next.statement, self.show_lean_math) {
-            (Some(statement), true) => statement_rows(statement),
-            _ => Vec::new(),
+        let rows = match self.show_lean_math {
+            true => next.rows(),
+            false => Vec::new(),
         };
         let task = self.math_want(&rows);
         match self.lean_math.ready(&rows) {
@@ -565,7 +715,7 @@ mod tests {
     use super::*;
 
     fn row(lead: Lead, lean: &str) -> MathRow {
-        (lead, lean.to_string())
+        (lead, Term::new(lean, &[]))
     }
 
     /// Draw what is queued, as the window's task would.
@@ -622,7 +772,7 @@ mod tests {
         let src = "theorem t (a b : ℝ) (h : a ≤ b) : a / 2 ≤ b / 2 := by linarith\n";
         let statement = leanmath::statement(src, 0).expect("a statement");
         assert_eq!(
-            statement_rows(&statement),
+            statement_rows(&statement, &[]),
             vec![
                 row(Lead::Names(vec!["a".into(), "b".into()]), "ℝ"),
                 row(Lead::Names(vec!["h".into()]), "a ≤ b"),
@@ -632,7 +782,7 @@ mod tests {
         let src = "def double (n : ℕ) : ℕ := 2 * n\n";
         let statement = leanmath::statement(src, 0).expect("a statement");
         assert_eq!(
-            statement_rows(&statement),
+            statement_rows(&statement, &[]),
             vec![
                 row(Lead::Names(vec!["n".into()]), "ℕ"),
                 row(Lead::Defined("double n".into()), "ℕ"),
@@ -642,7 +792,7 @@ mod tests {
         // A body that is not one term is the code's to show.
         let src = "def f (n : ℕ) : ℕ := by\n  exact n\n";
         let statement = leanmath::statement(src, 0).expect("a statement");
-        assert_eq!(statement_rows(&statement).len(), 2);
+        assert_eq!(statement_rows(&statement, &[]).len(), 2);
     }
 
     #[test]

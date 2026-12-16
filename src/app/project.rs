@@ -1520,6 +1520,15 @@ impl App {
                 }
                 Task::none()
             }
+            ProjectMsg::SetupLanguage(language) => {
+                if let Some(setup) = self.setup.as_mut() {
+                    setup.language = language;
+                    setup.count_calls();
+                    // New figures, to be read before Enter presses Explain.
+                    self.setup_counted_at = Some(std::time::Instant::now());
+                }
+                Task::none()
+            }
             ProjectMsg::SetupApply => self.on_setup_apply(),
             ProjectMsg::MissingSetupFound { seq, servers, .. } => {
                 self.on_missing_setup_found(seq, servers)
@@ -1606,7 +1615,7 @@ impl App {
                     // first row, Enter runs it — with nothing chosen,
                     // Enter did nothing until ↓ was pressed.
                     if std::mem::take(&mut self.proj.tree_menu_keys) {
-                        return self.on_tab(true, false);
+                        return self.raise_ring(true);
                     }
                 }
                 Task::none()

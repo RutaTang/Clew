@@ -111,9 +111,10 @@ pub struct Census {
     pub calls: Option<usize>,
     /// How many AI calls an Explain All makes now, counted over what is
     /// explained already ([`explain::calls_left`]): what `calls` becomes,
-    /// where there was something explained to count over. `None` where
-    /// there was not, and `calls` is an estimate of all the code.
-    pub left: Option<usize>,
+    /// in the language the sheet writes in, where there was something
+    /// explained to count over. `None` where there was not, and `calls` is
+    /// an estimate of all the code.
+    pub left: Option<explain::Left>,
     /// About how many files and folders an Explain All writes a summary
     /// of: what the Overview written after it reads, and so what that one
     /// call is sized by ([`crate::app::usage::overview_estimate`]).
@@ -138,6 +139,21 @@ pub struct ProjectSetup {
     /// "all of it explained already", which the count less what is
     /// explained also makes 0.
     pub no_code: bool,
+    /// What the explanations are to be written in, by its English name.
+    pub language: String,
+}
+
+impl ProjectSetup {
+    /// The calls left, where they were counted, are those in the sheet's
+    /// language: another than the code is explained in explains all of it
+    /// again.
+    pub(crate) fn count_calls(&mut self) {
+        if let Some(census) = &mut self.census
+            && let Some(left) = &census.left
+        {
+            census.calls = Some(left.in_language(&self.language));
+        }
+    }
 }
 
 /// What a first open's answer asked for, carried out once the project is
@@ -479,11 +495,11 @@ fn explain_calls_left(
     root: &Path,
     files: &[fs_scan::FileEntry],
     explained: &explain::Cache,
-) -> Option<usize> {
+) -> Option<explain::Left> {
     let listed: Vec<PathBuf> = files.iter().map(|f| f.abs.clone()).collect();
     let inputs =
         crate::app::tasks::gather_explain_inputs(listed, root.to_path_buf(), explained).ok()?;
-    Some(explain::calls_left(inputs, explained.clone()))
+    Some(explain::Left::count(inputs, explained))
 }
 
 /// How the sheet names the servers it would set up: each, with what it
@@ -583,6 +599,21 @@ impl App {
     /// look at it that fills it in.
     pub(crate) fn show_setup(&mut self, mode: SetupMode, root: PathBuf) -> Task<Message> {
         let remote = self.connection.is_remote();
+        // A folder not open yet has nothing written to go on in.
+        let open = self.proj.project.as_ref().is_some_and(|p| p.root == root);
+        // An overview asked for before the project was explained waits for
+        // this pass: the language its menu chose is what both are asked in.
+        let overview = &self.proj.overview;
+        let menu = overview
+            .asked
+            .language
+            .clone()
+            .filter(|_| overview.after_explain);
+        let language = if open {
+            menu.unwrap_or_else(|| self.explain_language())
+        } else {
+            crate::i18n::current().english_name().to_string()
+        };
         let sheet = ProjectSetup {
             mode,
             root: root.clone(),
@@ -599,6 +630,7 @@ impl App {
             // its servers run there and ask there, as they need.
             census: remote.then(Census::default),
             no_code: false,
+            language,
         };
         // Over the open project, the sheet waits for its look before it is
         // on screen ([`SHEET_HOLD`]). Not a first open's, which is what
@@ -674,12 +706,11 @@ impl App {
             0
         };
         let no_code = census.calls == Some(0);
-        // Counted over what is explained, where it was; else the estimate,
-        // less the summaries there are.
-        census.calls = match census.left {
-            Some(left) => Some(left),
-            None => census.calls.map(|c| c.saturating_sub(explained)),
-        };
+        // The estimate, less the summaries there are, where what is left
+        // was not counted over them (`ProjectSetup::count_calls`).
+        if census.left.is_none() {
+            census.calls = census.calls.map(|c| c.saturating_sub(explained));
+        }
         // What the status bar offers to set up is looked at afresh with the
         // sheet's own look at the open project: left as an earlier look had
         // it, the bar went on offering a server another window had put in
@@ -703,14 +734,16 @@ impl App {
             if !census.servers.iter().any(SetupServer::settable) {
                 setup.servers = false;
             }
+            setup.census = Some(census);
+            setup.count_calls();
             // Nothing left to explain: its tick, made while the look was on
             // its way, comes off with the choice — left on under a tick that
             // could no longer be changed, it started a pass of nothing.
             // (Explain All's own sheet has no tick: it is what it asks.)
-            if census.calls == Some(0) && setup.mode != SetupMode::Explain {
+            let nothing = setup.census.as_ref().is_some_and(|c| c.calls == Some(0));
+            if nothing && setup.mode != SetupMode::Explain {
                 setup.explain = false;
             }
-            setup.census = Some(census);
             self.setup_counted_at = Some(std::time::Instant::now());
         }
         bar
@@ -802,6 +835,12 @@ impl App {
             tasks.push(self.look_for_missing_setup());
         }
         if setup.explain {
+            if setup.mode == SetupMode::Explain {
+                if setup.language != self.explain_language() {
+                    self.proj.overview.next_language = Some(setup.language.clone());
+                }
+                self.proj.explain.language = Some(setup.language);
+            }
             tasks.push(self.on_explain_project(false));
         }
         Task::batch(tasks)

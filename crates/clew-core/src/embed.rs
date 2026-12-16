@@ -2469,6 +2469,7 @@ mod integrity_tests {
                     prompt_hash: 1,
                     detail: None,
                     basis: None,
+                    language: None,
                 },
             );
         }

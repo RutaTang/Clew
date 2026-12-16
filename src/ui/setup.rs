@@ -402,6 +402,14 @@ pub(crate) fn setup_sheet<'a>(
                     .align_y(iced::Center)
                     .into(),
             });
+            // Another language than the project is explained in has all of it
+            // to explain again: the figures above say what that takes.
+            if let Some(setup) = setup {
+                body = body.push(super::picker::writing_language(
+                    &setup.language,
+                    |language| Message::Project(ProjectMsg::SetupLanguage(language)),
+                ));
+            }
         }
     }
 
@@ -505,11 +513,7 @@ pub(crate) fn setup_sheet<'a>(
     // Run's own sheet's Run among them. It stood bare, under figures that
     // said what it would cost.
     let accept_face: Element<'a, Message> = if mode == SetupMode::Explain {
-        let ink = if accept_press.is_some() {
-            theme::on_accent()
-        } else {
-            theme::with_alpha(theme::on_accent(), 0.7)
-        };
+        let ink = super::toolbar::ai_button_ink(lit);
         super::toolbar::ai_words(accept, ts::BASE, ink)
     } else {
         text(accept).size(ts::BASE).into()
@@ -576,11 +580,14 @@ pub(crate) fn setup_sheet<'a>(
     // Nothing said beside a faded Apply: the ticks over it show what there
     // is to apply — "The language servers are already set up." stood here,
     // under "Ready".
-    body = body.push(
-        row![space().width(Fill), decline_button, accept_button,]
-            .spacing(10)
-            .align_y(iced::Center),
-    );
+    let foot = row![space().width(Fill), decline_button, accept_button,]
+        .spacing(10)
+        .align_y(iced::Center);
+    body = body.push(container(foot).padding(Padding {
+        // Explain stands right under the languages' drop-down: apart from it.
+        top: if mode == SetupMode::Explain { 8.0 } else { 0.0 },
+        ..Padding::ZERO
+    }));
 
     let panel = container(body)
         .width(DIALOG_W)

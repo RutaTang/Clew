@@ -373,6 +373,7 @@ fn a_card_says_what_its_file_is_for_once_it_is_explained() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     // Anything at all happening: the map is looked at again.
@@ -603,6 +604,7 @@ fn a_route_is_planned_unasked_once_the_project_is_explained() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.update(Message::Road(RoadMsg::Close));

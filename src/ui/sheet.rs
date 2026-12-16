@@ -1042,7 +1042,7 @@ fn trail_row(app: &App) -> Element<'_, Message> {
             .is_some_and(|symbols| {
                 symbols
                     .iter()
-                    .any(|s| s.name == name && matches!(s.kind.as_str(), "function" | "method"))
+                    .any(|s| s.name == name && crate::outline::is_callable(&s.kind))
             })
     };
     // A stop recorded by its line, not at a definition, named by the
@@ -1054,7 +1054,7 @@ fn trail_row(app: &App) -> Element<'_, Message> {
             // A function by construction: said as one, indexed or not.
             (None, Some(line)) => app
                 .function_around(&loc.path, line)
-                .map(|name| format!("{name}()")),
+                .map(|name| crate::app::explain::called_said(&loc.path, &name)),
             _ => None,
         })
         .collect();
@@ -1197,10 +1197,10 @@ fn trail_names(
         .enumerate()
         .map(
             |(i, (_, loc, label))| match (here.take_if(|_| i == last), label) {
-                (Some(Some(here)), _) => (format!("{here}()"), true),
+                (Some(Some(here)), _) => (crate::app::explain::called_said(&loc.path, &here), true),
                 (Some(None), _) => (file_name(loc), false),
                 (None, Some(label)) if is_function(&loc.path, label) => {
-                    (format!("{label}()"), true)
+                    (crate::app::explain::called_said(&loc.path, label), true)
                 }
                 (None, Some(label)) => (label.to_string(), true),
                 (None, None) => (file_name(loc), false),

@@ -316,6 +316,8 @@ pub enum ProjectMsg {
     SetupServers(bool),
     /// The sheet's explain tick.
     SetupExplain(bool),
+    /// The sheet's language for the explanations, by its English name.
+    SetupLanguage(String),
     /// The sheet's Apply (or Explain).
     SetupApply,
     /// The folders opened here before, read as the window opened (see
@@ -586,7 +588,15 @@ pub enum EditorMsg {
         line: usize,
         col: usize,
     },
+    /// A selection dragged past the edge of `pane`'s code, the pointer
+    /// still held there: the view goes on after it, by `by` pixels.
+    DragScrolled {
+        pane: usize,
+        by: iced::Vector,
+    },
     SelectEnd,
+    /// All of the file in view selected.
+    SelectAll,
     CopySelection,
     /// Toggle the fold headed by `line` in `pane` (gutter arrow click).
     FoldToggle {
@@ -2713,19 +2723,12 @@ pub enum WindowMsg {
     /// ↓ in the Files view's filter, while it has the keyboard: the
     /// keyboard goes down to the tree (`ui::escape_clears`).
     FileFilterDown,
-    /// Tab or Shift-Tab (`forward` or not), once it is known whether a
-    /// field holds the keys (`field`): it moves among the fields, else the
-    /// keyboard's ring among the controls (`ui::jump`).
-    TabPressed {
-        forward: bool,
-        field: bool,
-    },
-    /// The pointer pressed, or a field took the keys: the keyboard's ring
-    /// is put away.
+    /// Tab gave the keys to another input box of the window (`ui::jump`).
+    InputTabbed,
+    /// The pointer pressed: the keyboard's ring is put away.
     RingEnd,
-    /// The keyboard's ring is on another stop now: what pressing it sends,
-    /// for a control (none for a field, which holds the keys), and what the
-    /// control is called, as it said when built.
+    /// The keyboard's ring is on another row of its menu now: what pressing
+    /// it sends, and what it is called, as it said when built.
     RingMoved(Option<Box<Message>>, Option<String>),
     /// The pointer pressed while jump mode's codes are up: they are put
     /// away, the pointer having the window now.
@@ -2916,6 +2919,7 @@ impl ProjectMsg {
             | ProjectMsg::SetupReveal(..)
             | ProjectMsg::SetupServers(..)
             | ProjectMsg::SetupExplain(..)
+            | ProjectMsg::SetupLanguage(..)
             | ProjectMsg::SetupApply
             | ProjectMsg::SetUpMissing
             | ProjectMsg::SetupClose
@@ -2971,7 +2975,9 @@ impl EditorMsg {
             | EditorMsg::ClosePane(..)
             | EditorMsg::SelectStart { .. }
             | EditorMsg::SelectDrag { .. }
+            | EditorMsg::DragScrolled { .. }
             | EditorMsg::SelectEnd
+            | EditorMsg::SelectAll
             | EditorMsg::CopySelection
             | EditorMsg::FoldToggle { .. }
             | EditorMsg::MinimapScrolled { .. }
@@ -3756,7 +3762,7 @@ impl WindowMsg {
             | WindowMsg::FileFilterSubmitted
             | WindowMsg::FileFilterEscaped
             | WindowMsg::FileFilterDown
-            | WindowMsg::TabPressed { .. }
+            | WindowMsg::InputTabbed
             | WindowMsg::RingEnd
             | WindowMsg::RingMoved(..)
             | WindowMsg::JumpEnd

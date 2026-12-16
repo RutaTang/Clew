@@ -7,9 +7,11 @@
 //! font of the machine's, or not drawn at all, would be a formula that
 //! says something else.
 
+use std::collections::HashSet;
+
 use super::lex::{lowered, raised, subscript};
 use super::parse::{Binder, Bracket, Expr, Extra, Fence, Group, Known, LEAD, MAX, Prefix, infix};
-use super::sugar::{bare, namespaced};
+use super::sugar::{DEFINED, bare, namespaced};
 
 /// The first of the characters that mark where a line may be broken: one
 /// for each level, the lowest the best place. Private-use, so none is in
@@ -58,6 +60,8 @@ fn is_break(c: char) -> bool {
 }
 
 struct Printer {
+    /// The names known to be defined, by their first part: set upright.
+    known: HashSet<String>,
     /// How deep inside a raised or lowered group: no fraction bar there.
     script: u32,
     /// How deep inside brackets.
@@ -65,8 +69,10 @@ struct Printer {
 }
 
 /// `e` as TeX, cut into pieces. `None` when something in it has no TeX.
-pub(super) fn pieces(e: &Expr) -> Option<Vec<Piece>> {
+/// What is named in `known` is defined, not a variable.
+pub(super) fn pieces(e: &Expr, known: HashSet<String>) -> Option<Vec<Piece>> {
     let mut p = Printer {
+        known,
         script: 0,
         depth: 0,
     };
@@ -522,6 +528,13 @@ fn part(name: &str, upright: bool) -> Option<(String, bool)> {
 
 /// A name as TeX, and whether it ends raised.
 fn name(name: &str) -> Option<(String, bool)> {
+    name_as(name, false)
+}
+
+/// [`name`], set upright where it is known to be `defined`, whatever it
+/// reads as.
+fn name_as(name: &str, defined: bool) -> Option<(String, bool)> {
+    let name = name.strip_prefix(DEFINED).unwrap_or(name);
     let name = name.strip_prefix('@').unwrap_or(name);
     let name = name.strip_prefix("_root_.").unwrap_or(name);
     let constant = match name {
@@ -551,7 +564,7 @@ fn name(name: &str) -> Option<(String, bool)> {
         return Some((tex.to_string(), tex.contains('^')));
     }
     let parts = dotted(name);
-    let whole = namespaced(name);
+    let whole = defined || namespaced(name);
     let mut tex = String::new();
     let mut ends_raised = false;
     for (i, p) in parts.iter().enumerate() {
@@ -927,9 +940,16 @@ impl Printer {
         })
     }
 
+    /// Whether `name` is known to be a definition's.
+    fn defined(&self, name: &str) -> bool {
+        let name = name.strip_prefix(DEFINED).unwrap_or(name);
+        let name = name.strip_prefix('@').unwrap_or(name);
+        self.known.contains(name.split('.').next().unwrap_or(name))
+    }
+
     fn term(&mut self, e: &Expr) -> Option<Out> {
         Some(match e {
-            Expr::Ident(n) => Out::flat(name(n)?.0),
+            Expr::Ident(n) => Out::flat(name_as(n, self.defined(n))?.0),
             Expr::Num(n) => Out::flat(n.clone()),
             Expr::Str(s) => {
                 let mut tex = String::from("\\texttt{");

@@ -221,26 +221,10 @@ impl App {
                 end_line: s.end_line.max(s.line),
             })
             .collect();
-        let ordinals = clew_core::outline::fn_ordinals(&symbols);
-        let mut types: HashMap<&str, u32> = HashMap::new();
         let mut out = HashMap::new();
-        for (s, ordinal) in symbols.iter().zip(ordinals) {
-            let node = if clew_core::outline::is_callable(&s.kind) {
-                explain::Node::Function {
-                    file: abs.to_path_buf(),
-                    name: s.name.clone(),
-                    ordinal,
-                }
-            } else {
-                let nth = types.entry(s.name.as_str()).or_default();
-                *nth += 1;
-                explain::Node::Type {
-                    file: abs.to_path_buf(),
-                    name: s.name.clone(),
-                    ordinal: *nth - 1,
-                }
-            };
-            if let Some(cached) = self.proj.explain.cache.get(&node) {
+        for (s, explained) in symbols.iter().zip(explain::explained_as(abs, &symbols)) {
+            let node = explained.map(|explained| explained.node(abs, &s.name));
+            if let Some(cached) = node.and_then(|node| self.proj.explain.cache.get(&node)) {
                 out.insert(s.line, plain(&cached.summary));
             }
         }

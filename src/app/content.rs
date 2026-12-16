@@ -346,7 +346,7 @@ impl App {
     }
 
     /// Follow the reading cursor: keep the context panel showing the function
-    /// (or, between functions, the file) the caret is in. A cheap no-op when the
+    /// or type (or, between them, the file) the caret is in. A cheap no-op when the
     /// panel is closed or the enclosing symbol hasn't changed, so it is safe to
     /// call on every caret move. Never opens the panel on its own — that stays a
     /// deliberate act (toggle, or Cmd+click to explain).
@@ -364,13 +364,9 @@ impl App {
         if !self.show_right_panel || self.proj.split {
             return Task::none();
         }
-        let Some(v) = self.active_viewer().filter(|v| v.caret.is_some()) else {
+        let Some(target) = self.cursor_target() else {
             return Task::none();
         };
-        // The function the caret is in; else the file.
-        let target = self
-            .caret_fn_node()
-            .unwrap_or_else(|| explain::Node::File(v.abs.clone()));
         if self.proj.explain.view.as_ref() == Some(&target) {
             return Task::none();
         }
@@ -379,14 +375,14 @@ impl App {
     }
 
     /// The function the caret of the code on screen is in: the innermost
-    /// function or method whose lines hold it.
+    /// function, method or theorem whose lines hold it.
     pub(crate) fn caret_fn_node(&self) -> Option<explain::Node> {
         let v = self.active_viewer()?;
         let (line0, _) = v.caret?;
         let line1 = line0 + 1;
         v.symbols
             .iter()
-            .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
+            .filter(|s| outline::is_callable(&s.kind))
             .filter(|s| s.line <= line1 && line1 <= s.end_line)
             .min_by_key(|s| s.end_line.saturating_sub(s.line))
             .map(|s| explain::Node::Function {
@@ -398,20 +394,25 @@ impl App {
 
     /// Scroll the outline so the caret's current symbol is in view (approximate —
     /// row heights are estimated — which is enough to bring it on screen). A no-op
-    /// unless the caret is inside a function shown in the outline.
+    /// unless the caret is inside a function or type shown in the outline.
     pub(crate) fn outline_scroll_task(&self) -> Task<Message> {
         let Some(v) = self.active_viewer() else {
             return Task::none();
         };
-        let (name, ordinal) = match &self.proj.explain.view {
+        let (name, explained) = match &self.proj.explain.view {
             Some(explain::Node::Function {
                 file,
                 name,
                 ordinal,
-            }) if *file == v.abs => (name.clone(), *ordinal),
+            }) if *file == v.abs => (name, explain::As::Function(*ordinal)),
+            Some(explain::Node::Type {
+                file,
+                name,
+                ordinal,
+            }) if *file == v.abs => (name, explain::As::Type(*ordinal)),
             _ => return Task::none(),
         };
-        let Some(y) = self.outline_offset(v, &name, ordinal) else {
+        let Some(y) = self.outline_offset(v, name, explained) else {
             return Task::none();
         };
         let y = (y - 48.0).max(0.0); // keep a little context above the symbol
@@ -432,29 +433,31 @@ impl App {
             .get_or((v.abs.clone(), Arc::clone(&v.source)), || read(&v.source))
     }
 
-    /// Where function `name` (its `ordinal`th of the name) starts in `v`'s
-    /// outline, estimated from its rows' lines as `ui::outline_content` lays
-    /// them out: a label line, and a summary line where the symbol has a
-    /// real one; an `impl` block's heading a label line.
-    pub(crate) fn outline_offset(&self, v: &Viewer, name: &str, ordinal: u32) -> Option<f32> {
+    /// Where the function or type `name` (which of the name, `wanted` says)
+    /// starts in `v`'s outline, estimated from its rows' lines as
+    /// `ui::outline_content` lays them out: a label line, and a summary line
+    /// where the symbol has a real one; an `impl` block's heading a label
+    /// line.
+    pub(crate) fn outline_offset(
+        &self,
+        v: &Viewer,
+        name: &str,
+        wanted: explain::As,
+    ) -> Option<f32> {
         let mut y = 0.0f32;
         let mut found = false;
-        // One pass for every symbol's same-name ordinal: `fn_ordinal` per
+        // One pass for what every symbol is explained as: `fn_ordinal` per
         // symbol inside this loop scanned the whole list per symbol —
         // quadratic, on every caret move.
-        let ordinals = outline::fn_ordinals(&v.symbols);
-        // A type's place among those of its name, as `ui::outline_content`
-        // counts it: what its note is kept under.
-        let mut types_seen: HashMap<&str, u32> = HashMap::new();
+        let explained = explain::explained_as(&v.abs, &v.symbols);
         let groups = self.outline_groups(v);
         for entry in outline_entries(&v.symbols, &groups) {
             let OutlineEntry::Symbol { index, .. } = entry else {
                 y += OUTLINE_LINE_H;
                 continue;
             };
-            let (s, symbol_ordinal) = (&v.symbols[index], ordinals[index]);
-            let is_fn = matches!(s.kind.as_str(), "function" | "method");
-            if is_fn && s.name == name && symbol_ordinal == ordinal {
+            let (s, explained) = (&v.symbols[index], explained[index]);
+            if explained == Some(wanted) && s.name == name {
                 found = true;
                 break;
             }
@@ -463,23 +466,7 @@ impl App {
             // said under its name. (Counted for functions alone, and 14 for
             // a line drawn taller, the row followed drifted off the caret's
             // by a little more per explained symbol above it.)
-            let node = if is_fn {
-                Some(explain::Node::Function {
-                    file: v.abs.clone(),
-                    name: s.name.clone(),
-                    ordinal: symbol_ordinal,
-                })
-            } else if crate::typegraph::TYPE_KINDS.contains(&s.kind.as_str()) {
-                let nth = types_seen.entry(s.name.as_str()).or_default();
-                *nth += 1;
-                Some(explain::Node::Type {
-                    file: v.abs.clone(),
-                    name: s.name.clone(),
-                    ordinal: *nth - 1,
-                })
-            } else {
-                None
-            };
+            let node = explained.map(|explained| explained.node(&v.abs, &s.name));
             let has_summary = node.is_some_and(|node| {
                 self.proj
                     .explain

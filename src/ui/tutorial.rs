@@ -805,7 +805,7 @@ pub(crate) fn tour_prep_sheet<'a>(
     let start = button(super::toolbar::ai_words(
         tr!("Start the Tour"),
         ts::BASE,
-        theme::on_accent(),
+        super::toolbar::ai_button_ink(ready),
     ))
     .style(theme::primary_button)
     .padding([6, 16])

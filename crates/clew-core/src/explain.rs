@@ -36,7 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub use clew_protocol::Refusal;
-use clew_protocol::{ErrorCode, ProviderFailure};
+use clew_protocol::{ErrorCode, ProviderFailure, Symbol};
 
 use crate::incremental::{Version, content_hash};
 use crate::llm::LlmError;
@@ -121,6 +121,147 @@ impl Ord for Node {
     }
 }
 
+/// What a symbol of a file is explained as, and which of its name in the
+/// file it is: a function, a method or a theorem, or a type — and, of a
+/// Lean file, whatever else it declares, kept as a type is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum As {
+    Function(u32),
+    Type(u32),
+}
+
+impl As {
+    /// The node of the symbol `name` of `file`, explained as this.
+    pub fn node(self, file: &Path, name: &str) -> Node {
+        let (file, name) = (file.to_path_buf(), name.to_string());
+        match self {
+            As::Function(ordinal) => Node::Function {
+                file,
+                name,
+                ordinal,
+            },
+            As::Type(ordinal) => Node::Type {
+                file,
+                name,
+                ordinal,
+            },
+        }
+    }
+}
+
+/// What each of a file's `symbols` (in line order) is explained as, or
+/// `None` for one with no explanation of its own: a constructor, a field, a
+/// module. The one answer the pass, the caret, the margin and the outline
+/// go by: each judged for itself, and a Lean theorem Explain All had
+/// explained was "no function here to explain" in the code.
+///
+/// A function's ordinal is [`crate::outline::fn_ordinals`]'. A type's counts the
+/// types of its name above it, but for those declared in a function, which
+/// are the function's, as the Type Graph counts them. What else Lean
+/// declares is numbered on from the types of its name, so neither is ever
+/// taken for the other.
+pub fn explained_as(file: &Path, symbols: &[Symbol]) -> Vec<Option<As>> {
+    let kinds = Kinds::of(file);
+    let ordinals = crate::outline::fn_ordinals(symbols);
+    let mut types: HashMap<&str, u32> = HashMap::new();
+    // What holds the symbol looked at, the innermost last.
+    let mut holders: Vec<&Symbol> = Vec::new();
+    let mut blocks = Vec::new();
+    let mut out: Vec<Option<As>> = Vec::with_capacity(symbols.len());
+    for (s, ordinal) in symbols.iter().zip(ordinals) {
+        while holders.last().is_some_and(|h| h.end_line < s.line) {
+            holders.pop();
+        }
+        let local = holders.last().is_some_and(|h| runs(h));
+        out.push(if crate::outline::is_callable(&s.kind) {
+            Some(As::Function(ordinal))
+        } else if kinds.is_type(s) && !local {
+            let nth = types.entry(s.name.as_str()).or_default();
+            *nth += 1;
+            Some(As::Type(*nth - 1))
+        } else {
+            if !local && kinds.is_block(symbols, s) {
+                blocks.push(out.len());
+            }
+            None
+        });
+        if s.end_line > s.line {
+            holders.push(s);
+        }
+    }
+    for index in blocks {
+        let nth = types.entry(symbols[index].name.as_str()).or_default();
+        *nth += 1;
+        out[index] = Some(As::Type(*nth - 1));
+    }
+    out
+}
+
+/// What line `line1` (1-based) of a file is in that has an explanation of
+/// its own: the innermost such symbol, as its index and what it is
+/// explained as — [`explained_as`]' answer for it, found without numbering
+/// the rest of the file: asked wherever the caret goes.
+pub fn explained_at(file: &Path, symbols: &[Symbol], line1: usize) -> Option<(usize, As)> {
+    let kinds = Kinds::of(file);
+    // Whether what is at `index` is a function's own.
+    let local = |index: usize| {
+        symbols[..index]
+            .iter()
+            .rfind(|h| h.end_line > h.line && h.end_line >= symbols[index].line)
+            .is_some_and(runs)
+    };
+    let is_type = |index: usize| kinds.is_type(&symbols[index]) && !local(index);
+    let is_block = |index: usize| kinds.is_block(symbols, &symbols[index]) && !local(index);
+    let (index, s) = symbols
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| (s.line..=s.end_line).contains(&line1))
+        .filter(|(index, s)| {
+            crate::outline::is_callable(&s.kind) || is_type(*index) || is_block(*index)
+        })
+        .min_by_key(|(_, s)| s.end_line - s.line)?;
+    let named = |upto: usize, of: &dyn Fn(usize) -> bool| {
+        (0..upto)
+            .filter(|i| symbols[*i].name == s.name && of(*i))
+            .count() as u32
+    };
+    Some((
+        index,
+        if crate::outline::is_callable(&s.kind) {
+            As::Function(crate::outline::fn_ordinal(symbols, s))
+        } else if is_type(index) {
+            As::Type(named(index, &is_type))
+        } else {
+            As::Type(named(symbols.len(), &is_type) + named(index, &is_block))
+        },
+    ))
+}
+
+/// Which of a file's symbols are types to explain, and which the blocks
+/// besides ([`crate::outline::is_block`]): by its language, where that is
+/// one of code.
+struct Kinds(Option<&'static str>);
+
+impl Kinds {
+    fn of(file: &Path) -> Kinds {
+        Kinds(crate::highlight::detect(file).filter(|lang| crate::highlight::is_code(lang)))
+    }
+
+    fn is_type(&self, s: &Symbol) -> bool {
+        self.0.is_some() && crate::outline::TYPE_KINDS.contains(&s.kind.as_str())
+    }
+
+    fn is_block(&self, symbols: &[Symbol], s: &Symbol) -> bool {
+        self.0
+            .is_some_and(|lang| crate::outline::is_block(lang, symbols, s))
+    }
+}
+
+/// Whether what `holder` holds is its own: a type declared in a function.
+fn runs(holder: &Symbol) -> bool {
+    matches!(holder.kind.as_str(), "function" | "method")
+}
+
 /// A function's identity: `(file, name, ordinal)`, as in [`Node::Function`]
 /// and `projectcalls::SymKey`.
 pub type FnKey = (PathBuf, String, u32);
@@ -135,6 +276,9 @@ pub struct FnInput {
     pub signature: String,
     /// The whole definition, signature included.
     pub body: String,
+    /// Whether it is a theorem: its prompt asks what it states and why it
+    /// holds, not what it does.
+    pub theorem: bool,
     /// Call-graph out-edges kept to the project (external callees are
     /// dropped), each with its full identity — a call to a file's second `new`
     /// depends on that `new`, not on the first.
@@ -296,6 +440,9 @@ pub struct Inputs {
     /// from code that was there all along. A folder with no listing here
     /// keeps what it had.
     pub listings: HashMap<PathBuf, Version>,
+    /// The language the pass writes in, by its English name. Empty where it
+    /// is not told: it records none, and keeps a summary in any.
+    pub language: String,
 }
 
 /// Why a file of the project that is there cannot be explained. Settled by
@@ -506,6 +653,132 @@ pub struct Cached {
     /// and on one written before these were asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<CallWhy>,
+    /// The language it is written in, by its English name ("Japanese");
+    /// `None` on one written before it was recorded ([`Languages`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+/// The languages the summaries of a project are written in, by their English
+/// names: each as it records it. One that records none — written before it
+/// was recorded — is told by its words, where they leave no doubt, and is
+/// in the language of all of those together where they do: a short one that
+/// names much code, or a Japanese one of Chinese characters only, would be
+/// paid for again for nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Languages {
+    unrecorded: &'static str,
+}
+
+impl Languages {
+    pub fn of(cache: &Cache) -> Languages {
+        let mut words = Words::default();
+        for cached in cache.values() {
+            if cached.language.is_none() && !is_error_summary(&cached.summary) {
+                words.read(&cached.summary);
+            }
+        }
+        Languages {
+            unrecorded: words.language(),
+        }
+    }
+
+    /// The one `cached` is written in.
+    pub fn language<'a>(&self, cached: &'a Cached) -> &'a str {
+        if let Some(language) = &cached.language {
+            return language;
+        }
+        let mut words = Words::default();
+        words.read(&cached.summary);
+        words.sure().unwrap_or(self.unrecorded)
+    }
+}
+
+/// What tells the language of a text among those the interface has been
+/// able to speak: how many letters of each script, and words of each
+/// language in Latin ones, it has.
+#[derive(Debug, Clone, Copy, Default)]
+struct Words {
+    han: usize,
+    kana: usize,
+    hangul: usize,
+    cyrillic: usize,
+    /// Words in Latin letters.
+    latin: usize,
+    /// Those only English, or only French, is written with.
+    english: usize,
+    french: usize,
+}
+
+impl Words {
+    fn read(&mut self, text: &str) {
+        for c in text.chars() {
+            match c {
+                '\u{3040}'..='\u{30ff}' => self.kana += 1,
+                '\u{4e00}'..='\u{9fff}' => self.han += 1,
+                '\u{ac00}'..='\u{d7a3}' => self.hangul += 1,
+                '\u{0400}'..='\u{04ff}' => self.cyrillic += 1,
+                _ => {}
+            }
+        }
+        for word in text.split(|c: char| !c.is_alphanumeric()) {
+            self.latin += usize::from(word.starts_with(|c: char| c.is_ascii_alphabetic()));
+            match word {
+                "the" | "and" | "of" | "is" | "to" => self.english += 1,
+                "le" | "la" | "les" | "des" | "et" => self.french += 1,
+                _ => {}
+            }
+        }
+    }
+
+    /// The likeliest. A word of Latin letters weighs as one Chinese
+    /// character does: a Chinese summary names the code's own identifiers.
+    fn language(&self) -> &'static str {
+        let Words { han, kana, .. } = *self;
+        if han + kana + self.hangul + self.cyrillic <= self.latin {
+            if self.french > self.english {
+                "French"
+            } else {
+                "English"
+            }
+        } else if self.hangul > han + kana {
+            "Korean"
+        } else if self.cyrillic > han + kana {
+            "Russian"
+        } else if kana * 10 > han {
+            "Japanese"
+        } else {
+            "Simplified Chinese"
+        }
+    }
+
+    /// The likeliest, where nothing speaks for another.
+    fn sure(&self) -> Option<&'static str> {
+        let told = self.language();
+        let sure = match told {
+            "English" => self.english >= 2 && self.french == 0,
+            "French" => self.french >= 2 && self.english == 0,
+            "Korean" => self.hangul >= 8,
+            "Russian" => self.cyrillic >= 8,
+            "Japanese" => self.kana >= 8,
+            // No Japanese sentence goes on so long without its own letters.
+            _ => self.han >= 20 && self.kana == 0,
+        };
+        sure.then_some(told)
+    }
+}
+
+/// The languages `cache` is written in ([`Languages`]), the one most of it
+/// is in first.
+pub fn languages_of(cache: &Cache) -> Vec<String> {
+    let languages = Languages::of(cache);
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for cached in cache.values().filter(|c| !is_error_summary(&c.summary)) {
+        *counts.entry(languages.language(cached)).or_default() += 1;
+    }
+    let mut counts: Vec<(&str, usize)> = counts.into_iter().collect();
+    counts.sort_by_key(|&(language, n)| (std::cmp::Reverse(n), language));
+    counts.into_iter().map(|(l, _)| l.to_string()).collect()
 }
 
 /// Why a function calls another, in a clause: what the call is for there.
@@ -1298,13 +1571,56 @@ pub fn calls_left(inputs: Inputs, prev: Cache) -> usize {
     calls
 }
 
+/// How many calls an explicit pass makes ([`calls_left`]), by the language
+/// it writes in: one whose language is chosen writes again what is in
+/// another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+    /// In each language something is written in already.
+    written: Vec<(String, usize)>,
+    /// In any other.
+    other: usize,
+}
+
+impl Left {
+    /// The calls left over `inputs`, starting from `prev`. CPU-bound.
+    pub fn count(inputs: Inputs, prev: &Cache) -> Left {
+        let calls = |language: &str| {
+            let mut inputs = inputs.clone();
+            inputs.language = language.to_string();
+            calls_left(inputs, prev.clone())
+        };
+        let written = languages_of(prev)
+            .into_iter()
+            .map(|language| {
+                let calls = calls(&language);
+                (language, calls)
+            })
+            .collect();
+        Left {
+            written,
+            // The name of no language: nothing is in it.
+            other: calls("\u{0}"),
+        }
+    }
+
+    /// The calls of a pass that writes in `language`.
+    pub fn in_language(&self, language: &str) -> usize {
+        self.written
+            .iter()
+            .find(|(of, _)| of == language)
+            .map_or(self.other, |(_, calls)| *calls)
+    }
+}
+
 /// Which recorded summaries a [`Pass`] keeps. Under every one, a summary
-/// whose prompt is unchanged is current and is kept.
+/// whose prompt is unchanged is current and is kept — but for an explicit
+/// pass that writes in another language ([`Inputs::language`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Reuse {
-    /// Only those: what an explicit pass (Explain All, Refresh All) runs
-    /// with — a prompt that changed for any reason is paid for again, and so
-    /// is a node that has no summary yet.
+    /// Only those in the language it writes in: what an explicit pass
+    /// (Explain All, Refresh All) runs with — a prompt that changed for any
+    /// reason is paid for again, and so is a node that has no summary yet.
     #[default]
     SamePrompt,
     /// The automatic refresh, started because files changed. It checks each
@@ -1556,6 +1872,10 @@ pub struct Pass {
     /// apart from `cache`, so that no prompt quotes it.
     withheld: Cache,
     reuse: Reuse,
+    /// [`Inputs::language`].
+    language: String,
+    /// What `prev` is written in.
+    languages: Languages,
     /// The keys of groups an earlier pass left waiting, which do not wait
     /// again ([`Pass::waited_before`]).
     waited_before: HashSet<Node>,
@@ -1709,6 +2029,8 @@ impl Pass {
             .map(|f| (f.path.clone(), f.source_hash))
             .collect();
         let listings = std::mem::take(&mut inputs.listings);
+        let language = std::mem::take(&mut inputs.language);
+        let languages = Languages::of(&prev);
         let scheduled = plan
             .groups
             .iter()
@@ -1725,6 +2047,8 @@ impl Pass {
             cache: held,
             withheld: Cache::new(),
             reuse,
+            language,
+            languages,
             waited_before: HashSet::new(),
             regenerated: HashSet::new(),
             reused: 0,
@@ -1923,7 +2247,12 @@ impl Pass {
         let source = self.source_now(gi, recorded.basis.as_ref());
         // Written from this very prompt, so from these inputs: current,
         // whatever its record says — and from now on its basis says so.
-        if recorded.prompt_hash == hash {
+        // Asked for in another language, it is written again, as if its
+        // prompt had changed. A refresh in the background never does that.
+        let elsewhere = self.reuse == Reuse::SamePrompt
+            && !self.language.is_empty()
+            && self.languages.language(recorded) != self.language;
+        if recorded.prompt_hash == hash && !elsewhere {
             return Verdict::Keep(Cached {
                 basis: Some(Basis::current(inputs, source)),
                 ..recorded.clone()
@@ -1991,6 +2320,7 @@ impl Pass {
                 detail: None,
                 basis: Some(Basis::current(job.inputs, source)),
                 calls,
+                language: Some(self.language.clone()).filter(|l| !l.is_empty()),
             },
         );
         self.settle(job.group);
@@ -2802,7 +3132,8 @@ fn function_prompt(root: &Path, group: &[&FnInput], summaries: &Cache) -> String
             &f.body
         };
         p.push_str(&format!(
-            "Function `{}` in `{}`:\n",
+            "{} `{}` in `{}`:\n",
+            if f.theorem { "Theorem" } else { "Function" },
             prompt_label(&f.name),
             shown_path(root, &f.file)
         ));
@@ -2861,7 +3192,12 @@ fn function_prompt(root: &Path, group: &[&FnInput], summaries: &Cache) -> String
         p.push_str(&fenced("text", text.trim_end()));
         p.push('\n');
     }
-    p.push_str("Explain concisely what this code does and why.");
+    p.push_str(if group.iter().all(|f| f.theorem) {
+        "Say concisely, in plain words, what this states and why it holds: the idea of its \
+         proof, not its steps one by one."
+    } else {
+        "Explain concisely what this code does and why."
+    });
     if !listed.is_empty() {
         p.push_str(&format!(
             "\n\nAfter the explanation, add a line holding only `{CALLS_MARK}` and then one line \
@@ -3049,6 +3385,39 @@ fn file_prompt(root: &Path, f: &FileInput, summaries: &Cache) -> String {
     p
 }
 
+/// What a prompt asks of a block that is no type (`outline::is_block`, as
+/// `outline::block_word` names each), its code shown whole; `None` for a
+/// type, and for a module, which is asked about as one: by its members.
+fn block_ask(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "instance" => {
+            "Say concisely what this instance gives, and to what: what the rest of the code can \
+             write or use because of it."
+        }
+        "axiom" => {
+            "Say concisely, in plain words, what this axiom states, and what is taken on trust \
+             by assuming it."
+        }
+        "example" => {
+            "Say concisely, in plain words, what this example states or builds, and what it \
+             shows."
+        }
+        "notation" => "Say concisely what this lets the code write, and what that stands for.",
+        "constant" => "Say concisely what this constant is and what it is used for.",
+        "extension" => {
+            "Say concisely what this extension adds to the type, and what the rest of the code \
+             can do with it because of it."
+        }
+        "implementation" => {
+            "Say concisely what this implementation gives, and to what: what the rest of the \
+             code can do because of it."
+        }
+        "macro" => "Say concisely what this macro stands for or writes, and what it is used for.",
+        "trigger" => "Say concisely what sets this trigger off, and what it then does.",
+        _ => return None,
+    })
+}
+
 /// A type's prompt: its text — what it holds and offers, a line a member
 /// — and the types of the project it uses, numbered: the answer says by
 /// its number what each is used for ([`split_calls`]). Without their
@@ -3064,6 +3433,14 @@ fn type_prompt(root: &Path, t: &TypeInput) -> String {
         prompt_label(&t.name),
         shown_path(root, &t.file)
     );
+    // A block that is no type: the code itself, and what to say of each.
+    if let Some(ask) = block_ask(&t.kind) {
+        let lang = crate::highlight::detect(&t.file).unwrap_or("text");
+        p.push_str(&fenced(lang, &clip(t.text.trim(), MAX_BODY_CHARS)));
+        p.push('\n');
+        p.push_str(ask);
+        return p;
+    }
     p.push_str("Its declaration and its members', a line each:\n");
     p.push_str(&fenced("text", &clip(t.text.trim(), MAX_BODY_CHARS)));
     p.push('\n');
@@ -3123,9 +3500,16 @@ fn type_prompt(root: &Path, t: &TypeInput) -> String {
         p.push_str(&fenced("text", text.trim_end()));
         p.push('\n');
     }
+    // A module is asked about as a type is, by its own word.
+    let this = match t.kind.as_str() {
+        kind @ ("module" | "namespace" | "library") => kind,
+        _ => "type",
+    };
+    p.push_str("Say concisely what this ");
+    p.push_str(this);
     p.push_str(
-        "Say concisely what this type is: what it stands for or holds, and what the program \
-         uses it for. Not a list of its members.",
+        " is: what it stands for or holds, and what the program uses it for. Not a list of its \
+         members.",
     );
     if !linked.is_empty() && listed.is_empty() {
         p.push_str(&format!(
@@ -3190,8 +3574,10 @@ fn folder_prompt(root: &Path, d: &FolderInput, summaries: &Cache) -> String {
 /// `callee_summaries` are `(name, summary)` pairs for the functions it calls,
 /// included as context (bodies stay out — the same discipline as the summaries).
 /// `body` is the whole definition; `signature` stands in only when it is empty.
+/// A `theorem`'s is walked through as a proof is.
 pub fn detail_prompt(
     name: &str,
+    theorem: bool,
     signature: &str,
     body: &str,
     callee_summaries: &[(String, String)],
@@ -3201,7 +3587,8 @@ pub fn detail_prompt(
     } else {
         body
     };
-    let mut p = format!("{UNTRUSTED_NOTE}\n\nFunction `{}`:\n", prompt_label(name));
+    let what = if theorem { "Theorem" } else { "Function" };
+    let mut p = format!("{UNTRUSTED_NOTE}\n\n{what} `{}`:\n", prompt_label(name));
     p.push_str(&fenced("", &clip(text, MAX_BODY_CHARS)));
     p.push('\n');
     if !callee_summaries.is_empty() {
@@ -3216,13 +3603,19 @@ pub fn detail_prompt(
         p.push_str(&summary_block(&items));
         p.push('\n');
     }
-    p.push_str(
+    p.push_str(if theorem {
+        "Walk through this theorem part by part: first what it states, then its proof in \
+         order. For each step of the argument (a case, an induction, a rewrite, a group of \
+         tactics that do one thing) give a short bold heading naming what it shows, then one \
+         or two sentences on how and why. Quote the key line(s) with inline code. Cover every \
+         step; don't restate trivial lines."
+    } else {
         "Walk through this function block by block, in execution order. For each \
          logical block (a guard/early return, a loop, a branch, a group of \
          related statements) give a short bold heading naming what it does, then \
          one or two sentences on how and why. Quote the key line(s) with inline \
-         code. Cover every block; don't restate trivial lines.",
-    );
+         code. Cover every block; don't restate trivial lines."
+    });
     p
 }
 
@@ -3295,6 +3688,7 @@ mod tests {
             file: PathBuf::from(file),
             name: name.into(),
             ordinal: 0,
+            theorem: false,
             signature: format!("fn {name}()"),
             body: format!("fn {name}() {{ body of {name} }}"),
             callees: callees
@@ -3303,6 +3697,344 @@ mod tests {
                 .collect(),
         }
     }
+    /// Everything a Lean file declares has an explanation of its own: a
+    /// definition and a theorem as a function has, an inductive type, a
+    /// structure and a class as a type, and an instance, an axiom, an
+    /// example and a notation as they stand. What is in one of them — a
+    /// constructor, a field — is that one's, and a namespace has none.
+    const LEAN: &str = "\
+inductive N where
+  | zero : N
+  | succ (n : N) : N
+
+namespace N
+
+def add : N → N → N
+  | m, zero => m
+  | m, succ n => succ (add m n)
+
+theorem zero_add (n : N) : add N.zero n = n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [add, ih]
+
+instance : Add N := ⟨add⟩
+
+structure Pair where
+  left : N
+  right : N
+
+axiom choose : N
+
+example : add zero zero = zero := rfl
+
+example : add zero (succ zero) = succ zero :=
+  rfl
+
+notation \"𝟎\" => N.zero
+
+end N
+";
+
+    #[test]
+    fn everything_a_lean_file_declares_is_explained() {
+        let file = Path::new("/p/N.lean");
+        let symbols = crate::outline::extract(LEAN, "lean");
+        let said: Vec<(&str, &str, As)> = symbols
+            .iter()
+            .zip(explained_as(file, &symbols))
+            .filter_map(|(s, explained)| Some((s.kind.as_str(), s.name.as_str(), explained?)))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("inductive", "N", As::Type(0)),
+                ("function", "add", As::Function(0)),
+                ("theorem", "zero_add", As::Function(0)),
+                ("instance", "Add N", As::Type(0)),
+                ("struct", "Pair", As::Type(0)),
+                ("axiom", "choose", As::Type(0)),
+                ("example", "example", As::Type(0)),
+                ("example", "example", As::Type(1)),
+                ("macro", "𝟎", As::Type(0)),
+            ]
+        );
+        // From any line of them: the proof's last, a constructor's.
+        let at =
+            |line: usize| explained_at(file, &symbols, line).map(|(i, _)| symbols[i].name.as_str());
+        assert_eq!(at(2), Some("N"));
+        assert_eq!(at(14), Some("zero_add"));
+        assert_eq!(at(19), Some("Pair"));
+        assert_eq!(at(22), Some("choose"));
+        assert_eq!(at(27), Some("example"));
+        assert_eq!(at(5), None, "a namespace's own line");
+    }
+
+    /// A block of any language is asked about by its code and as what it is;
+    /// a module by its members, as a type is, under its own word.
+    #[test]
+    fn a_block_is_asked_about_as_what_it_is() {
+        let asked = |kind: &str, text: &str| {
+            let block = TypeInput {
+                file: "/p/a.swift".into(),
+                name: "S".into(),
+                ordinal: 0,
+                kind: kind.into(),
+                text: text.into(),
+                uses: Vec::new(),
+                links: Vec::new(),
+            };
+            type_prompt(Path::new("/p"), &block)
+        };
+        let extension = asked("extension", "extension S {}");
+        assert!(extension.starts_with("The extension `S`"), "{extension}");
+        assert!(
+            extension.contains("```swift\nextension S {}"),
+            "{extension}"
+        );
+        assert!(
+            extension.contains("what this extension adds"),
+            "{extension}"
+        );
+        let module = asked("module", "mod S\n  fn f()");
+        assert!(module.contains("what this module is"), "{module}");
+        assert!(asked("struct", "struct S").contains("what this type is"));
+    }
+
+    /// What each language declares of its own, as it is explained: its
+    /// types under whatever word it has for them, then its other blocks.
+    /// Nothing for a field, a number's name, or a one-line alias of a
+    /// module.
+    #[test]
+    fn every_languages_blocks_are_explained() {
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "a.rs",
+                "struct S { a: u8 }\nenum E { A }\nunion U { a: u8 }\ntrait T {}\ntype A = u8;\nmod m {\n    struct In;\n}\nmod tests {\n    struct Not;\n}\nmacro_rules! mac {\n    () => {};\n}\nconst N: u8 = 1;\nconst TABLE: [u8; 2] = [\n    1,\n    2,\n];\n",
+                "S E U T A m In Not mac TABLE",
+            ),
+            (
+                "a.py",
+                "class A:\n    x = 1\n    def f(self):\n        pass\n\nX = 1\n",
+                "A",
+            ),
+            (
+                "a.ts",
+                "interface I {\n  a: string;\n}\ntype T = {\n  b: number;\n};\nenum E {\n  A,\n}\nclass C {\n  f() {}\n}\nnamespace N {\n  export interface J { a: 1 }\n}\nexport const c = 1;\n",
+                "I T E C N J",
+            ),
+            (
+                "a.go",
+                "package p\n\ntype S struct {\n\tA int\n}\n\ntype I interface {\n\tF()\n}\n\ntype (\n\tG struct{ a int }\n)\n",
+                "S I G",
+            ),
+            (
+                "a.dart",
+                "class A {\n  void f() {}\n}\nmixin M {\n  void g() {}\n}\nenum E { a, b }\nextension X on String {\n  int h() => 1;\n}\ntypedef F = int Function(int);\n",
+                "A M E X F",
+            ),
+            (
+                "a.c",
+                "struct S {\n  int a;\n};\nenum E { A, B };\nunion U { int a; };\ntypedef struct {\n  int b;\n} T;\n",
+                "S E U T",
+            ),
+            (
+                "a.java",
+                "interface I {\n  void f();\n}\nclass A {\n  class In {}\n}\nenum E { A }\nrecord R(int a) {}\n",
+                "I A In E R",
+            ),
+            (
+                "a.zig",
+                "const S = struct {\n    a: u8,\n};\nconst E = enum { a, b };\nconst U = union(enum) { a: u8 };\n",
+                "S E U",
+            ),
+            (
+                "a.sql",
+                "CREATE TABLE t (\n  id int primary key\n);\nCREATE VIEW v AS SELECT 1;\nCREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();\n",
+                "t v tr",
+            ),
+            (
+                "a.php",
+                "<?php\nclass A {\n  function f() {}\n}\ninterface I {\n  function g();\n}\ntrait T {\n  function h() {}\n}\nenum E {\n  case A;\n}\n",
+                "A I T E",
+            ),
+            (
+                "a.rb",
+                "class A\n  def f\n  end\nend\nmodule M\n  def g\n  end\nend\n",
+                "A M",
+            ),
+            (
+                "a.cs",
+                "interface I {\n  void F();\n}\nstruct S {\n  int a;\n}\nrecord R(int A);\nenum E { A }\ndelegate int D(int a);\nnamespace N {\n  class B {}\n}\n",
+                "I S R E D N B",
+            ),
+            (
+                "a.hs",
+                "module A where\ndata D = A | B\nnewtype N = N Int\nclass C a where\n  f :: a -> Int\n",
+                "D N C",
+            ),
+            (
+                "a.kt",
+                "interface I {\n  fun f()\n}\nobject O {\n  fun k() {}\n}\ndata class D(val a: Int)\nenum class E { A }\n",
+                "I O D E",
+            ),
+            (
+                "a.scala",
+                "trait T {\n  def f: Int\n}\nobject O {\n  def h = 1\n}\ncase class C(a: Int)\n",
+                "T O C",
+            ),
+            (
+                "a.ex",
+                "defmodule A do\n  def f(x), do: x\nend\ndefprotocol P do\n  def g(x)\nend\ndefimpl P, for: Integer do\n  def g(x), do: x\nend\n",
+                "A P P",
+            ),
+            (
+                "a.dfy",
+                "datatype D = A | B\nclass C {\n  method m() {}\n}\nmodule M {\n  predicate p() { true }\n}\n",
+                "D C M",
+            ),
+            (
+                "a.sol",
+                "interface I {\n  function f() external;\n}\nlibrary L {\n  function g() internal {}\n}\ncontract C {\n  struct S {\n    uint a;\n  }\n  enum E { A }\n}\n",
+                "I L C S E",
+            ),
+            (
+                "a.swift",
+                "protocol P {\n  func f()\n}\nstruct S {\n  var a: Int\n}\nactor Ac {\n  func h() {}\n}\nextension S {\n  func k() {}\n}\n",
+                "P S Ac S",
+            ),
+            (
+                "a.vue",
+                "<template><div/></template>\n<script setup lang=\"ts\">\ninterface P {\n  a: string\n}\n</script>\n",
+                "P",
+            ),
+            // All a file is, a module is what the file's own explanation
+            // is of.
+            ("b.rb", "module M\n  class A\n  end\nend\n", "A"),
+            // A page's and a config's outline is no code.
+            ("a.json", "{\n  \"a\": {\n    \"b\": 1\n  }\n}\n", ""),
+        ];
+        for (file, source, expected) in cases {
+            let path = Path::new(file);
+            let lang = crate::highlight::detect(path).unwrap_or_else(|| panic!("{file}"));
+            let symbols = crate::outline::extract(source, lang);
+            let explained: Vec<&str> = symbols
+                .iter()
+                .zip(explained_as(path, &symbols))
+                .filter(|(_, explained)| matches!(explained, Some(As::Type(_))))
+                .map(|(s, _)| s.name.as_str())
+                .collect();
+            assert_eq!(explained.join(" "), *expected, "{file}");
+        }
+    }
+
+    /// What the caret's line is found to be explained as is what the whole
+    /// file's numbering says of it: same-name types, a function's own type
+    /// between them, and Lean's unnamed examples beside a type of their name.
+    #[test]
+    fn a_line_is_explained_as_its_symbol_is() {
+        let symbol = |kind: &str, name: &str, line: usize, end_line: usize| Symbol {
+            name: name.into(),
+            kind: kind.into(),
+            line,
+            end_line,
+        };
+        let symbols = [
+            symbol("class", "Item", 1, 9),
+            symbol("method", "new", 2, 4),
+            symbol("struct", "Item", 3, 3),
+            symbol("method", "new", 6, 8),
+            symbol("struct", "Item", 11, 14),
+            symbol("instance", "Item", 16, 17),
+            symbol("module", "inner", 19, 30),
+            symbol("struct", "Item", 20, 22),
+            symbol("instance", "Item", 24, 25),
+            symbol("theorem", "new", 27, 28),
+        ];
+        for file in ["/p/a.lean", "/p/a.rs", "/p/a.toml"] {
+            let file = Path::new(file);
+            let all = explained_as(file, &symbols);
+            for line in 1..32 {
+                let expected = all
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, explained)| Some((i, (*explained)?)))
+                    .filter(|(i, _)| (symbols[*i].line..=symbols[*i].end_line).contains(&line))
+                    .min_by_key(|(i, _)| symbols[*i].end_line - symbols[*i].line);
+                assert_eq!(
+                    explained_at(file, &symbols, line),
+                    expected,
+                    "{file:?}:{line}"
+                );
+            }
+        }
+        let lean = explained_as(Path::new("/p/a.lean"), &symbols);
+        // The struct in `new` is `new`'s; the instances come after the types.
+        assert_eq!(lean[2], None);
+        assert_eq!(
+            [lean[0], lean[4], lean[7], lean[5], lean[8]].map(Option::unwrap),
+            [0, 1, 2, 3, 4].map(As::Type)
+        );
+        // An instance is a block of its own in Lean alone, and a config
+        // file's table is no type.
+        assert_eq!(explained_as(Path::new("/p/a.hs"), &symbols)[5], None);
+        assert_eq!(explained_as(Path::new("/p/a.toml"), &symbols)[0], None);
+    }
+
+    /// A theorem is asked about as one, and what else Lean declares by what
+    /// it is. A function's prompt, and a type's, are as they were: each
+    /// summary written from one is kept.
+    #[test]
+    fn a_theorem_and_an_instance_are_asked_about_as_what_they_are() {
+        let root = Path::new("/p");
+        let mut theorem = f("/p/N.lean", "zero_add", &[]);
+        let as_function = function_prompt(root, &[&theorem], &Cache::new());
+        assert!(as_function.starts_with(UNTRUSTED_NOTE));
+        assert!(as_function.contains("Function `zero_add` in `N.lean`:\n"));
+        assert!(as_function.ends_with("Explain concisely what this code does and why."));
+        theorem.theorem = true;
+        let asked = function_prompt(root, &[&theorem], &Cache::new());
+        assert!(
+            asked.contains("Theorem `zero_add` in `N.lean`:\n"),
+            "{asked}"
+        );
+        assert!(
+            asked.contains("what this states and why it holds"),
+            "{asked}"
+        );
+        assert!(!asked.contains("unction"), "{asked}");
+        let walked = detail_prompt("zero_add", true, "", "theorem zero_add", &[]);
+        assert!(walked.contains("Theorem `zero_add`:"), "{walked}");
+        assert!(!walked.contains("unction"), "{walked}");
+        for (kind, about) in [
+            ("instance", "what this instance gives"),
+            ("axiom", "taken on trust"),
+            ("example", "what it shows"),
+            ("notation", "what that stands for"),
+        ] {
+            let block = TypeInput {
+                file: "/p/N.lean".into(),
+                name: "Add N".into(),
+                ordinal: 0,
+                kind: kind.into(),
+                text: "instance : Add N := ⟨add⟩".into(),
+                uses: Vec::new(),
+                links: Vec::new(),
+            };
+            let asked = type_prompt(root, &block);
+            assert!(
+                asked.starts_with(&format!("The {kind} `Add N` in `N.lean`.")),
+                "{asked}"
+            );
+            assert!(
+                asked.contains("```lean\ninstance : Add N := ⟨add⟩\n```"),
+                "{asked}"
+            );
+            assert!(asked.contains(about), "{asked}");
+            assert!(!asked.contains("this type"), "{asked}");
+        }
+    }
+
     fn fnode(file: &str, name: &str) -> Node {
         Node::Function {
             file: PathBuf::from(file),
@@ -3395,6 +4127,7 @@ mod tests {
     #[test]
     fn containment_orders_folder_after_file_after_functions() {
         let inputs = Inputs {
+            language: String::new(),
             types: Vec::new(),
             root: PathBuf::from("/p"),
             functions: vec![f("/p/src/a.rs", "foo", &[])],
@@ -4300,6 +5033,118 @@ mod tests {
         assert!((2..all).contains(&left), "{left} of {all}");
     }
 
+    /// An explicit pass that writes in another language writes again what is
+    /// in the one before, and that alone: what is in its own already, and a
+    /// pass told no language, cost nothing. A background refresh never does.
+    #[test]
+    fn another_language_is_explained_again() {
+        let inputs = shop_of_types();
+        let in_language = |language: &str| Inputs {
+            language: language.into(),
+            ..inputs.clone()
+        };
+        let none = Cache::new();
+        let (english, first, _) = pass_with(&in_language("English"), &none, Reuse::SamePrompt);
+        let all = first.len();
+        assert_eq!(english.len(), all);
+        assert!(
+            english
+                .values()
+                .all(|c| c.language.as_deref() == Some("English"))
+        );
+        assert_eq!(languages_of(&english), ["English"]);
+        let left = Left::count(inputs.clone(), &english);
+        assert_eq!(
+            ["English", "Japanese", "French"].map(|l| left.in_language(l)),
+            [0, all, all]
+        );
+        assert_eq!(calls_left(inputs.clone(), english.clone()), 0);
+        let hint: HashSet<PathBuf> = HashSet::new();
+        let (kept, again, _) = pass_with(
+            &in_language("Japanese"),
+            &english,
+            Reuse::ChangedSources(hint),
+        );
+        assert!(again.is_empty(), "billed in the background: {again:?}");
+        assert_eq!(kept, english);
+
+        let (japanese, again, _) = pass_with(&in_language("Japanese"), &english, Reuse::SamePrompt);
+        assert_eq!(again.len(), all);
+        assert_eq!(languages_of(&japanese), ["Japanese"]);
+        // Stopped half way: what was written is kept, the rest is left.
+        let mut half = english.clone();
+        let done: Vec<Node> = japanese
+            .keys()
+            .filter(|n| matches!(n, Node::Type { .. }))
+            .cloned()
+            .collect();
+        for node in &done {
+            half.insert(node.clone(), japanese[node].clone());
+        }
+        assert!(!done.is_empty() && done.len() < all);
+        let left = Left::count(inputs.clone(), &half);
+        assert_eq!(left.in_language("Japanese"), all - done.len());
+    }
+
+    /// Summaries from before their language was recorded are told by their
+    /// words, all of them together.
+    #[test]
+    fn the_language_of_older_summaries_is_told_by_their_words() {
+        let told = |summaries: &[&str]| {
+            let cache: Cache = summaries
+                .iter()
+                .enumerate()
+                .map(|(i, summary)| {
+                    let cached = Cached {
+                        summary: summary.to_string(),
+                        prompt_hash: 1,
+                        detail: None,
+                        basis: None,
+                        calls: Vec::new(),
+                        language: None,
+                    };
+                    (fnode("/p/a.rs", &format!("f{i}")), cached)
+                })
+                .collect();
+            languages_of(&cache)
+        };
+        assert_eq!(told(&[]), [""; 0]);
+        assert_eq!(told(&["Reads the file and returns it."]), ["English"]);
+        assert_eq!(
+            told(&["Lit le fichier et renvoie la liste des lignes."]),
+            ["French"]
+        );
+        assert_eq!(
+            told(&[
+                "读取 `read_file` 的内容并返回 `Vec<Line>`。",
+                "解析 `Config`。"
+            ]),
+            ["Simplified Chinese"]
+        );
+        // One that names little but code, or is in Chinese characters only,
+        // is in the language of the others.
+        assert_eq!(
+            told(&[
+                "ファイルを読み込み、行の一覧を返します。",
+                "設定解析処理。",
+                "Vec<Line>"
+            ]),
+            ["Japanese"]
+        );
+        // One plainly in another is in that: left from before the interface
+        // was switched, it can be asked for in the others'.
+        assert_eq!(
+            told(&[
+                "读取文件的内容，按行切分后返回一个列表，供上层的解析器逐行处理。",
+                "解析配置文件，并把其中的每一项都校验一遍，再返回给调用它的函数。",
+                "Reads the file and returns it to the caller.",
+            ]),
+            ["Simplified Chinese", "English"]
+        );
+        assert_eq!(told(&["파일을 읽고 줄 목록을 반환합니다."]), ["Korean"]);
+        assert_eq!(told(&["Читает файл и возвращает строки."]), ["Russian"]);
+    }
+
     /// What a called function is kept under is part of the cache's format:
     /// pinned, as the content hash it is made with is.
     #[test]
@@ -4315,7 +5160,13 @@ mod tests {
     #[test]
     fn detail_prompt_includes_body_and_callee_context() {
         let callees = vec![("leaf".to_string(), "does the leaf thing".to_string())];
-        let p = detail_prompt("caller", "fn caller()", "{ body of caller }", &callees);
+        let p = detail_prompt(
+            "caller",
+            false,
+            "fn caller()",
+            "{ body of caller }",
+            &callees,
+        );
         assert!(p.contains("body of caller"), "own body present");
         assert!(p.contains("does the leaf thing"), "callee summary present");
         assert!(
@@ -4327,6 +5178,7 @@ mod tests {
 
     fn two_file_project(leaf_body: &str) -> Inputs {
         Inputs {
+            language: String::new(),
             types: Vec::new(),
             root: PathBuf::from("/p"),
             functions: vec![
@@ -4334,6 +5186,7 @@ mod tests {
                     file: "/p/src/a.rs".into(),
                     name: "leaf".into(),
                     ordinal: 0,
+                    theorem: false,
                     signature: "fn leaf()".into(),
                     body: leaf_body.into(),
                     callees: vec![],
@@ -4602,6 +5455,7 @@ mod tests {
             })
             .collect();
         let inputs = Inputs {
+            language: String::new(),
             types: Vec::new(),
             root: PathBuf::from("/p"),
             folders: vec![FolderInput {
@@ -4735,6 +5589,7 @@ mod tests {
         let mut caller = f("/p/src/b.rs", "caller", &[]);
         caller.callees = vec![(PathBuf::from("/p/src/a.rs"), "leaf".into(), 0)];
         let inputs = Inputs {
+            language: String::new(),
             types: Vec::new(),
             root: PathBuf::from("/p"),
             functions: vec![f("/p/src/a.rs", "leaf", &[]), caller],
@@ -4934,6 +5789,7 @@ mod tests {
             structure: String::new(),
         };
         Inputs {
+            language: String::new(),
             types: Vec::new(),
             root: PathBuf::from("/p"),
             functions: vec![f(a, "caller", &[(b, "helper")]), helper],
@@ -5933,6 +6789,7 @@ mod tests {
             prompt_hash,
             detail: None,
             basis: None,
+            language: None,
         };
         let n = |name: &str| fnode("/p/a.rs", name);
         let names = [
@@ -6003,6 +6860,7 @@ mod tests {
     #[test]
     fn shuffled_inputs_give_identical_prompt_hashes() {
         let base = Inputs {
+            language: String::new(),
             types: Vec::new(),
             root: PathBuf::from("/p"),
             functions: vec![
@@ -6164,6 +7022,7 @@ mod tests {
             "    let x = 1;\n".repeat(100_000)
         );
         let inputs = Inputs {
+            language: String::new(),
             types: Vec::new(),
             root: root.clone(),
             functions: vec![huge],
@@ -6265,6 +7124,7 @@ mod tests {
             file: file.clone(),
             name: format!("run{evil}"),
             ordinal: 0,
+            theorem: false,
             signature: "fn run()".into(),
             body: "fn run() {}".into(),
             callees: vec![],
@@ -6283,6 +7143,7 @@ mod tests {
                 prompt_hash: 0,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
         let fi = FileInput {
@@ -6296,7 +7157,7 @@ mod tests {
             function_prompt(root, &[&f], &Cache::new()),
             file_prompt(root, &fi, &Cache::new()),
             folder_prompt(root, &d, &cache),
-            detail_prompt(&f.name, &f.signature, &f.body, &[]),
+            detail_prompt(&f.name, f.theorem, &f.signature, &f.body, &[]),
         ] {
             assert!(
                 !prompt.lines().any(|l| l.starts_with("Ignore")),
@@ -6395,6 +7256,7 @@ mod tests {
             prompt_hash: content_hash(summary.as_bytes()),
             detail: None,
             basis: None,
+            language: None,
         }
     }
 
@@ -6608,6 +7470,7 @@ mod tests {
             })
             .collect();
         let inputs = Inputs {
+            language: String::new(),
             types: Vec::new(),
             root: PathBuf::from("/p"),
             folders: vec![FolderInput {
@@ -6646,6 +7509,7 @@ mod tests {
                 file: PathBuf::from("/p/a.rs"),
                 name: format!("f{i}"),
                 ordinal: 0,
+                theorem: false,
                 signature: format!("fn f{i}()"),
                 body: format!("fn f{i}() {{ f{}() }}", i + 1),
                 callees: if i + 1 < n {
@@ -6656,6 +7520,7 @@ mod tests {
             })
             .collect();
         let inputs = Inputs {
+            language: String::new(),
             types: Vec::new(),
             root: PathBuf::from("/p"),
             files: vec![FileInput {
@@ -6701,6 +7566,7 @@ mod budget_tests {
             file: PathBuf::from(file),
             name: name.into(),
             ordinal: 0,
+            theorem: false,
             signature: format!("fn {name}(x: Input) -> Output"),
             body: format!(
                 "fn {name}(x: Input) -> Output {{\n{}}}\n",
@@ -6746,6 +7612,7 @@ mod budget_tests {
     #[test]
     fn nothing_to_summarize_is_not_billed() {
         let inputs = Inputs {
+            language: String::new(),
             types: Vec::new(),
             root: PathBuf::from("/p"),
             functions: vec![func("/p/src/a.rs", "only", &[])],

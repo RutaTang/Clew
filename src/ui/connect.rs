@@ -17,6 +17,10 @@ pub(crate) fn explain_child_label(node: &crate::explain::Node) -> String {
     match node {
         Node::Folder(p) => format!("📁 {}", name(p)),
         Node::File(p) => name(p),
+        // As the code names it: Lean's are theorems as well.
+        Node::Function { file, name, .. } if crate::highlight::detect(file) == Some("lean") => {
+            name.clone()
+        }
         Node::Function { name, .. } => format!("fn {name}"),
         Node::Type { name, .. } => name.clone(),
     }
@@ -26,7 +30,7 @@ pub(crate) fn explain_is_child(parent: &crate::explain::Node, node: &crate::expl
     use crate::explain::Node;
     match (parent, node) {
         (Node::Folder(p), Node::Folder(c) | Node::File(c)) => c.parent() == Some(p.as_path()),
-        (Node::File(p), Node::Function { file, .. }) => file == p,
+        (Node::File(p), Node::Function { file, .. } | Node::Type { file, .. }) => file == p,
         _ => false,
     }
 }
@@ -2585,11 +2589,7 @@ pub(crate) fn connect_picker<'a>(
     let mut col = Column::new().spacing(12);
 
     // New-connection form. Enter in any field connects, like the button.
-    // Each field named by its label for the ring, as a form's row names
-    // its own.
-    let field = |title: &str, input: Element<'a, Message>| {
-        column![label(title), super::jump::field_named(input, title)].spacing(3)
-    };
+    let field = |title: &str, input: Element<'a, Message>| column![label(title), input].spacing(3);
     // A field what is wrong is about is marked, until it is edited.
     let input = |placeholder: &str, value: &str, f: ConnectField| {
         text_input(placeholder, value)
@@ -3109,13 +3109,6 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
     }
 
     // Read-only reading motions (not part of the customizable keymap).
-    // The keys as they are named on the keyboard: Return on a Mac's,
-    // Enter on others'.
-    let press_keys = if cfg!(target_os = "macos") {
-        "Return   Space"
-    } else {
-        "Enter   Space"
-    };
     // Ctrl with a letter is the code's only where Ctrl is not the command
     // key — a Mac's keyboard (`App::reading_key`): elsewhere those chords
     // are commands', and the rows are not shown.
@@ -3158,8 +3151,7 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         (tr!("Open All Folds"), "zR"),
         (tr!("Close All Folds"), "zM"),
         (tr!("Older / Newer Commit in Time Travel"), "⌘←   ⌘→"),
-        (tr!("Next / Previous Control or Field"), "Tab   ⇧Tab"),
-        (tr!("Activate the Focused Control"), press_keys),
+        (tr!("Next / Previous Field"), "Tab   ⇧Tab"),
         (tr!("Code / Sidebar / File Tree / Ask"), "F6   ⇧F6"),
         (
             tr!("Move Up / Down in the File Tree, Open / Close a Folder"),

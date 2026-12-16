@@ -61,7 +61,7 @@ pub(crate) fn run_config_sheet<'a>(edit: &'a RunEdit) -> Element<'a, Message> {
             container(text(label).size(ts::SMALL).color(theme::fg_muted()))
                 .height(super::chrome::SHEET_LABEL_H)
                 .align_y(iced::Center),
-            super::jump::field_named(input, label),
+            input,
         ]
         .spacing(super::chrome::SHEET_LABEL_GAP)
         .into();

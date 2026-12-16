@@ -1482,6 +1482,7 @@ fn indexing_and_explain_progress_say_what_is_happening_once() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     {
@@ -2147,10 +2148,21 @@ impl Driven {
 
     /// `events`, then a redraw; how each of `events` was taken.
     fn send(&mut self, app: &mut App, events: &[Event]) -> Vec<iced::event::Status> {
+        let now = std::time::Instant::now();
+        self.send_at(app, events, mouse::Cursor::Unavailable, now)
+    }
+
+    /// `events` with the pointer at `cursor`, then a redraw at `now`; how
+    /// each of `events` was taken.
+    fn send_at(
+        &mut self,
+        app: &mut App,
+        events: &[Event],
+        cursor: mouse::Cursor,
+        now: std::time::Instant,
+    ) -> Vec<iced::event::Status> {
         let mut all = events.to_vec();
-        all.push(Event::Window(window::Event::RedrawRequested(
-            std::time::Instant::now(),
-        )));
+        all.push(Event::Window(window::Event::RedrawRequested(now)));
         let mut ui = UserInterface::build(
             super::view(app),
             self.size,
@@ -2160,7 +2172,7 @@ impl Driven {
         let mut sent = Vec::new();
         let (_, statuses) = ui.update(
             &all,
-            mouse::Cursor::Unavailable,
+            cursor,
             &mut self.renderer,
             &mut clipboard::Null,
             &mut sent,
@@ -2239,6 +2251,27 @@ impl Driven {
         found
     }
 
+    /// The place among the window's focusable widgets of the one holding the
+    /// keys: a field with no id of its own too.
+    fn focused_at(&mut self, app: &App) -> Option<usize> {
+        let mut ui = UserInterface::build(
+            super::view(app),
+            self.size,
+            self.cache.take().unwrap_or_default(),
+            &mut self.renderer,
+        );
+        let mut census = super::ring::Census::default();
+        ui.operate(&self.renderer, &mut census);
+        self.cache = Some(ui.into_cache());
+        census.stops.iter().find_map(|s| match s.kind {
+            super::ring::StopKind::Field {
+                index,
+                focused: true,
+            } => Some(index),
+            _ => None,
+        })
+    }
+
     /// `id` given the keys, as a click on it gives them.
     fn focus(&mut self, app: &App, id: Id) {
         let mut ui = UserInterface::build(
@@ -2312,7 +2345,7 @@ fn a_control_built_as_laid_out_presses_itself() {
     let mut renderer = renderer();
     let size = Size::new(400.0, 300.0);
     super::jump::forget(None);
-    // The first Tab puts the ring on the first control...
+    // ↓ puts the ring on the first control...
     let ui = UserInterface::build(
         view(super::RingAsk::Start { forward: true }),
         size,
@@ -2333,10 +2366,10 @@ fn a_control_built_as_laid_out_presses_itself() {
         ui.into_cache(),
         &mut renderer,
     );
-    let tab = keyboard::Key::Named(keyboard::key::Named::Tab);
+    let down = keyboard::Key::Named(keyboard::key::Named::ArrowDown);
     let mut sent = Vec::new();
     let _ = ui.update(
-        &[press(tab.clone(), tab, keyboard::Modifiers::empty())],
+        &[press(down.clone(), down, keyboard::Modifiers::empty())],
         mouse::Cursor::Unavailable,
         &mut renderer,
         &mut clipboard::Null,
@@ -2353,319 +2386,155 @@ fn a_control_built_as_laid_out_presses_itself() {
     super::jump::forget(None);
 }
 
-/// Tab, no field holding the keys, rings the window's first stop — not its
-/// title bar's, which come last — and goes from stop to stop: buttons and
-/// fields alike, the filter field and the tree each one, Shift-Tab back.
-/// A field reached holds the keys; a control reached is named in the status
-/// bar, and Enter presses it as a click does, the ring staying.
+/// Tab goes from input box to input box, round them, and Shift-Tab back: to
+/// no button, not to the Files view's tree, and with the code holding the
+/// keys nowhere at all.
 #[test]
-fn tab_walks_the_controls_and_fields_and_enter_presses() {
-    use keyboard::Key;
-    use keyboard::key::Named;
-    let mut app = tree_app();
-    app.code_focused = true;
-    let mut window = Driven::new(&app);
-    assert_eq!(window.tab(&mut app, false), iced::event::Status::Captured);
-    assert!(app.ring.is_some(), "up");
-    let (at, count, first) = ring_at(&app);
-    assert_eq!(at, Some(0));
-    assert!(count > 10, "{count} stops");
-    assert!(
-        !matches!(first, Some(Message::Window(WindowMsg::ToggleAppMenu))),
-        "the title bar's come last: {first:?}"
-    );
-    // Back from the first: the last, the title bar's.
-    window.tab(&mut app, true);
-    assert_eq!(ring_at(&app).0, Some(count - 1));
-    window.tab(&mut app, false);
-    // On, to the filter: it holds the keys; then the tree, one stop.
-    let mut reached = Vec::new();
-    let mut said = Vec::new();
-    for _ in 0..count {
-        window.tab(&mut app, false);
-        let held = window.focused(&app);
-        if let Some(id) = held.clone() {
-            reached.push(id);
-            said.push(app.status.clone());
-        }
-        if held == Some(super::files_tree_keys_id()) {
-            break;
-        }
-    }
-    assert_eq!(
-        reached,
-        [super::file_filter_id(), super::files_tree_keys_id()],
-        "the filter, then the tree"
-    );
-    // Each named as a control is: a field by what it asks for — the
-    // status bar was left blank on one.
-    assert_eq!(said[0], "Search Files", "the search named");
-    assert!(!said[1].is_empty(), "the tree named");
-    assert!(
-        ring_at(&app).2.is_none(),
-        "a field is not pressed by the ring"
-    );
-    // Past the tree: not one of its rows (its own keys walk them).
-    window.tab(&mut app, false);
-    let past = format!("{:?}", ring_at(&app).2);
-    assert!(
-        !past.contains("OpenRel") && !past.contains("ToggleDir"),
-        "a row of the tree: {past}"
-    );
-    window.tab(&mut app, true);
-    window.tab(&mut app, true);
-    assert_eq!(window.focused(&app), Some(super::file_filter_id()), "back");
-    // On to the strip's Weak Spots: named, then pressed.
-    for _ in 0..count {
-        if matches!(ring_at(&app).2, Some(Message::Weak(crate::WeakMsg::Show))) {
-            break;
-        }
-        window.tab(&mut app, false);
-    }
-    assert_eq!(window.focused(&app), None, "no field holds the keys");
-    assert!(!app.status.is_empty(), "named: {}", app.status);
-    window.key(
-        &mut app,
-        Key::Named(Named::Enter),
-        keyboard::Modifiers::empty(),
-    );
-    assert!(app.proj.weak.showing, "pressed");
-    assert!(app.ring.is_some(), "the ring stays");
-    assert!(
-        matches!(ring_at(&app).2, Some(Message::Weak(crate::WeakMsg::Show))),
-        "on what it pressed: {:?}",
-        ring_at(&app).2
-    );
-}
-
-/// The ring stays on the control it pressed, wherever the press moved it:
-/// the sidebar's toggle, pressed, takes the sidebar's stops from before it,
-/// and the ring is still on the toggle — not on the stop now where it was
-/// (the window's Close, past the end), whose Enter would close the window.
-#[test]
-fn the_ring_stays_on_what_it_pressed() {
-    use keyboard::Key;
-    use keyboard::key::Named;
-    let none = keyboard::Modifiers::empty();
-    let mut app = tree_app();
-    app.show_left_sidebar = true;
-    app.code_focused = true;
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
-    let (_, count, _) = ring_at(&app);
-    let toggle = format!("{:?}", Some(Message::Window(WindowMsg::ToggleLeftSidebar)));
-    for _ in 0..count {
-        if format!("{:?}", ring_at(&app).2) == toggle {
-            break;
-        }
-        window.tab(&mut app, false);
-    }
-    assert_eq!(format!("{:?}", ring_at(&app).2), toggle, "reached");
-    window.key(&mut app, Key::Named(Named::Enter), none);
-    assert!(!app.show_left_sidebar, "hidden");
-    assert_eq!(format!("{:?}", ring_at(&app).2), toggle, "still on it");
-    window.key(&mut app, Key::Named(Named::Enter), none);
-    assert!(app.show_left_sidebar, "shown again, not the window closed");
-    assert_eq!(format!("{:?}", ring_at(&app).2), toggle, "and still on it");
-}
-
-/// The messages `task` sends, run to its end: for a task that ends by
-/// itself (a message sent on), never one that waits on the world.
-fn task_sends(task: iced::Task<Message>) -> Vec<Message> {
-    use iced_test::futures::futures::StreamExt;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime");
-    let _inside = runtime.enter();
-    let Some(stream) = iced_test::runtime::task::into_stream(task) else {
-        return Vec::new();
-    };
-    let actions: Vec<_> = runtime.block_on(stream.collect());
-    actions
-        .into_iter()
-        .filter_map(|action| match action {
-            iced_test::runtime::Action::Output(message) => Some(message),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Enter on the window's Close, the ring on it, closes the window as a
-/// click does: the press goes to the shell, which asks about unsaved edits
-/// and lets the window go — not to the App, which takes no Close.
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn enter_on_the_rings_close_closes_the_window() {
-    let none = keyboard::Modifiers::empty();
-    let mut app = tree_app();
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, true);
-    let (_, count, _) = ring_at(&app);
-    for _ in 0..count {
-        if matches!(ring_at(&app).2, Some(Message::Window(WindowMsg::Close))) {
-            break;
-        }
-        window.tab(&mut app, true);
-    }
-    assert!(matches!(
-        ring_at(&app).2,
-        Some(Message::Window(WindowMsg::Close))
-    ));
-    let task = app.update(Message::Editor(EditorMsg::KeyPressed(
-        keyboard::Key::Named(keyboard::key::Named::Enter),
-        none,
-    )));
-    let sent = task_sends(task);
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Window(WindowMsg::Close))),
-        "sent on, to the shell: {sent:?}"
-    );
-}
-
-/// Esc puts the ring away, and the keys go back where they were — the
-/// code, its reading keys at work again; so does any other key, doing what
-/// it does.
-#[test]
-fn the_ring_put_away_gives_the_keys_back() {
-    use keyboard::Key;
-    use keyboard::key::Named;
-    let none = keyboard::Modifiers::empty();
-    let mut app = reader_app();
-    app.code_focused = true;
-    let line = |app: &App| app.active_viewer().unwrap().caret.map_or(0, |(l, _)| l);
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
-    assert!(!app.code_focused);
-    window.key(&mut app, Key::Named(Named::Escape), none);
-    assert_eq!(app.ring, None);
-    assert!(app.code_focused, "the code's again");
-    let before = line(&app);
-    window.key(&mut app, Key::Character("j".into()), none);
-    assert_eq!(line(&app), before + 1, "j reads on");
-    // Another key: the ring goes, and the key does what it does.
-    window.tab(&mut app, false);
-    window.key(&mut app, Key::Character("j".into()), none);
-    assert_eq!(app.ring, None);
-    assert_eq!(line(&app), before + 2, "j read on, the ring gone");
-}
-
-/// A field taking the keys — a press that focuses one — puts the ring away:
-/// its arrows are the field's, not the ring's.
-#[test]
-fn a_field_taking_the_keys_puts_the_ring_away() {
-    use keyboard::Key;
-    use keyboard::key::Named;
+fn tab_goes_between_the_input_boxes_alone() {
     let mut app = tree_app();
     app.sidebar = crate::SidebarTab::Search;
     app.code_focused = true;
-    let line = |app: &App| app.active_viewer().unwrap().caret.map_or(0, |(l, _)| l);
-    let before = line(&app);
     let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
+    for back in [false, true] {
+        assert_eq!(window.tab(&mut app, back), iced::event::Status::Captured);
+        assert_eq!(window.focused(&app), None, "the code keeps the keys");
+        assert!(app.code_focused && app.ring.is_none());
+    }
+    // From the search: the files to look in, those to leave out, round.
     window.focus(&app, super::search_input_id());
-    let status = window.key(
-        &mut app,
-        Key::Named(Named::ArrowDown),
-        keyboard::Modifiers::empty(),
-    );
-    assert_eq!(app.ring, None, "put away");
-    // The keys are the field's: the arrow went nowhere near the code.
-    assert!(!app.code_focused);
-    assert_eq!(line(&app), before, "the code's caret stayed");
-    assert_ne!(
-        ring_at_or_none(&app),
-        Some(1),
-        "the arrow did not move it: {status:?}"
-    );
-}
-
-fn ring_at_or_none(app: &App) -> Option<usize> {
-    crate::ui::jump::ring_placed(app.main_window).and_then(|(at, _, _)| at)
-}
-
-/// Tab from a field the pointer gave the keys to goes on to the stop after
-/// it — the filter's next is the tree.
-#[test]
-fn tab_from_a_field_goes_on_from_it() {
-    let mut app = tree_app();
+    app.code_focused = false;
+    let first = window.focused_at(&app).expect("the search");
+    let mut reached = vec![first];
+    loop {
+        window.tab(&mut app, false);
+        assert!(app.ring.is_none(), "no button is gone to");
+        assert_eq!(app.status, "", "and none is named");
+        let at = window.focused_at(&app).expect("a field holds the keys");
+        if at == first {
+            break;
+        }
+        assert!(!reached.contains(&at), "{at} twice: {reached:?}");
+        reached.push(at);
+    }
+    assert!(reached.len() >= 3, "the view's three fields: {reached:?}");
+    // And back the same way.
+    for at in reached.iter().rev() {
+        window.tab(&mut app, true);
+        assert_eq!(window.focused_at(&app), Some(*at));
+    }
+    // The one field there is keeps the keys: the tree is none.
+    app.sidebar = crate::SidebarTab::Files;
     let mut window = Driven::new(&app);
     window.focus(&app, super::file_filter_id());
+    for back in [false, true] {
+        window.tab(&mut app, back);
+        assert_eq!(window.focused(&app), Some(super::file_filter_id()));
+    }
+    // From the tree, nowhere: its own keys walk it.
+    window.focus(&app, super::files_tree_keys_id());
     window.tab(&mut app, false);
     assert_eq!(window.focused(&app), Some(super::files_tree_keys_id()));
-    window.tab(&mut app, true);
-    assert_eq!(
-        window.focused(&app),
-        Some(super::file_filter_id()),
-        "and back"
-    );
 }
 
-/// A dialog come up takes the ring to its own first stop, and only its
-/// own; closed, the ring is back on what opened it.
+/// Any key but the ring's own puts it away and does what it does: ⌘P opens
+/// the command bar from a menu, at its first press. The keys go back where
+/// they were, to the code.
 #[test]
-fn a_dialog_takes_the_ring_and_gives_it_back() {
+fn a_shortcut_on_a_menu_does_what_it_does() {
+    use keyboard::Key;
     let mut app = reader_app();
+    app.code_focused = true;
     let mut window = Driven::new(&app);
-    for _ in 0..4 {
-        window.tab(&mut app, false);
-    }
-    let (under, window_count, press) = ring_at(&app);
-    let _ = app.update(Message::Settings(crate::SettingsMsg::Open));
-    let _ = window.send(&mut app, &[]);
-    let (at, count, _) = ring_at(&app);
-    assert_eq!(at, Some(0), "the dialog's first");
-    assert_ne!(count, window_count, "the dialog's own stops");
-    window.tab(&mut app, false);
-    assert_eq!(ring_at(&app).0, Some(1));
-    let _ = app.update(Message::Settings(crate::SettingsMsg::Close));
-    let _ = window.send(&mut app, &[]);
-    let (back, _, back_press) = ring_at(&app);
-    assert_eq!(back, under, "back on what it was on");
-    assert_eq!(format!("{back_press:?}"), format!("{press:?}"));
+    walk_app_menu(&mut window, &mut app);
+    assert!(!app.code_focused, "the keys are the menu's");
+    window.key(
+        &mut app,
+        Key::Character("p".into()),
+        keyboard::Modifiers::COMMAND,
+    );
+    assert!(app.ring.is_none());
+    assert!(app.proj.finder.open, "the command bar is up");
 }
 
-/// Tab is each window's own: a field holding the keys in another window
-/// does not keep this one from ringing its controls, and its ring going
-/// round leaves the other's where it is.
+/// The app's menu up, and the ring on its first row.
+fn walk_app_menu(window: &mut Driven, app: &mut App) {
+    app.show_app_menu = true;
+    let _ = window.send(app, &[]);
+    window.key(
+        app,
+        keyboard::Key::Named(keyboard::key::Named::ArrowDown),
+        keyboard::Modifiers::empty(),
+    );
+    assert!(app.ring.is_some(), "walked");
+    assert_eq!(ring_at(app).0, Some(0));
+}
+
+/// In a dialog Tab goes between its own input boxes: to the first, with
+/// none of them holding the keys, and never to a button of it or to a field
+/// of the window under it. With no field in it, Tab does nothing.
 #[test]
-fn tab_is_each_windows_own() {
+fn tab_in_a_dialog_goes_between_its_fields() {
+    let mut app = tree_app();
+    let mut window = Driven::new(&app);
+    let _ = app.update(Message::Connect(crate::ConnectMsg::Open));
+    let _ = window.send(&mut app, &[]);
+    window.focus(&app, Id::new("none"));
+    let under = {
+        let app = tree_app();
+        let mut window = Driven::new(&app);
+        window.focus(&app, super::file_filter_id());
+        window.focused_at(&app).expect("the window's search")
+    };
+    let mut reached: Vec<usize> = Vec::new();
+    loop {
+        window.tab(&mut app, false);
+        assert!(app.ring.is_none());
+        let at = window.focused_at(&app).expect("a field of the dialog's");
+        assert_ne!(at, under, "the window's own, under it");
+        if reached.first() == Some(&at) {
+            break;
+        }
+        assert!(reached.len() < 20, "never round: {reached:?}");
+        reached.push(at);
+    }
+    assert!(reached.len() > 1, "{reached:?}");
+    assert!(reached.is_sorted(), "top to bottom: {reached:?}");
+    // Settings' appearance has none.
+    let mut app = tree_app();
+    let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(
+        crate::SettingsPage::Appearance,
+    )));
+    let mut window = Driven::new(&app);
+    window.tab(&mut app, false);
+    assert_eq!(window.focused_at(&app), None);
+    assert!(app.ring.is_none());
+}
+
+/// A menu's ring is its own window's: walked in one, the other's stays.
+#[test]
+fn a_menus_ring_is_its_windows_own() {
     let mut first = tree_app();
     first.main_window = Some(iced::window::Id::unique());
     let mut second = tree_app();
     second.main_window = Some(iced::window::Id::unique());
     let mut one = Driven::new(&first);
     let mut two = Driven::new(&second);
-    one.focus(&first, super::file_filter_id());
-    two.tab(&mut second, false);
-    assert_eq!(
-        second.ring,
-        Some(crate::ui::RingAsk::Kept),
-        "rung, from its own first stop"
-    );
-    assert_eq!(ring_at(&second).0, Some(0));
-    // Both up: the second's Tab moves the second's alone.
-    one.tab(&mut first, true);
-    one.tab(&mut first, true);
-    let (at, _, press) = ring_at(&first);
-    for _ in 0..3 {
-        two.tab(&mut second, false);
+    walk_app_menu(&mut one, &mut first);
+    walk_app_menu(&mut two, &mut second);
+    let down = keyboard::Key::Named(keyboard::key::Named::ArrowDown);
+    for _ in 0..2 {
+        two.key(&mut second, down.clone(), keyboard::Modifiers::empty());
     }
-    assert_eq!(ring_at(&second).0, Some(3));
-    let (still, _, still_press) = ring_at(&first);
-    assert_eq!(still, at, "the first window's ring stayed");
-    assert_eq!(format!("{still_press:?}"), format!("{press:?}"));
+    assert_eq!(ring_at(&second).0, Some(2));
+    assert_eq!(ring_at(&first).0, Some(0), "the first window's stayed");
 }
 
 /// A press of the pointer puts the ring away, the keys where it puts them.
 #[test]
 fn a_press_of_the_pointer_puts_the_ring_away() {
     let mut app = tree_app();
-    app.code_focused = true;
     let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
-    assert!(app.ring.is_some());
+    walk_app_menu(&mut window, &mut app);
     let _ = window.send(
         &mut app,
         &[Event::Mouse(mouse::Event::ButtonPressed(
@@ -2675,7 +2544,7 @@ fn a_press_of_the_pointer_puts_the_ring_away() {
     assert_eq!(app.ring, None, "put away");
 }
 
-/// The tutorial's keys are its own: Tab puts up no ring over it.
+/// The tutorial's keys are its own, Tab too.
 #[test]
 fn the_tutorial_keeps_tab() {
     let mut app = reader_app();
@@ -2686,172 +2555,45 @@ fn the_tutorial_keeps_tab() {
     assert_eq!(app.ring, None);
 }
 
-/// Put away with Esc under a dialog the ring's control opened, the keys
-/// are not the code's — its reading keys would act under the dialog — and
-/// a control that gave the code the keys gives them for good: Esc then
-/// leaves them there.
+/// A dialog opened from a menu's row with Enter has the keys while it is
+/// up — the code's reading keys do not act under it — and the code has them
+/// again once it is gone, as after a click on that row: they were nowhere.
 #[test]
-fn the_keys_go_back_where_they_are_now() {
+fn the_keys_come_back_from_a_dialog_a_menu_opened() {
     use keyboard::Key;
     use keyboard::key::Named;
     let none = keyboard::Modifiers::empty();
     let line = |app: &App| app.active_viewer().unwrap().caret.map_or(0, |(l, _)| l);
-    // A dialog came up over the code since the ring came up.
-    let mut app = reader_app();
+    // Narrow enough for the tools to be in their menu.
+    let size = Size::new(1000.0, 640.0);
+    let mut app = sidebar_app(size);
     app.code_focused = true;
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
-    let _ = app.update(Message::Settings(crate::SettingsMsg::Open));
+    if let Some(v) = app.proj.panes[0].as_mut() {
+        v.caret = Some((2, 0));
+    }
+    let mut window = Driven::sized(&app, size);
+    app.show_tools_menu = true;
     let _ = window.send(&mut app, &[]);
-    window.key(&mut app, Key::Named(Named::Escape), none);
-    assert_eq!(app.ring, None);
-    assert!(app.settings.open, "the dialog stays");
+    window.key(&mut app, Key::Named(Named::ArrowDown), none);
+    assert!(app.ring.is_some(), "walked");
+    // Its row opened a dialog in its place: one that takes no field's keys.
+    app.show_tools_menu = false;
+    window.deliver(
+        &mut app,
+        Message::Graph(GraphMsg::OpenOverlay(crate::Overlay::ProjectImports)),
+    );
+    let dialog = super::active_overlay(&app).expect("a dialog");
+    assert!(dialog.holds_keys() && !dialog.is_menu());
+    assert!(app.ring.is_none(), "the ring went with the menu");
     assert!(!app.code_focused, "not the code's, under the dialog");
     let before = line(&app);
     window.key(&mut app, Key::Character("j".into()), none);
     assert_eq!(line(&app), before, "j moved nothing under it");
-    // The dialog's ×, pressed by the ring, gave the code the keys back.
-    let mut app = reader_app();
-    app.code_focused = true;
-    let _ = app.update(Message::Settings(crate::SettingsMsg::Open));
-    assert!(!app.code_focused);
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
-    let (_, count, _) = ring_at(&app);
-    for _ in 0..count {
-        if matches!(
-            ring_at(&app).2,
-            Some(Message::Settings(crate::SettingsMsg::Close))
-        ) {
-            break;
-        }
-        window.tab(&mut app, false);
-    }
-    assert!(
-        matches!(
-            ring_at(&app).2,
-            Some(Message::Settings(crate::SettingsMsg::Close))
-        ),
-        "on its ×: {:?}",
-        ring_at(&app).2
-    );
-    window.key(&mut app, Key::Named(Named::Enter), none);
-    assert!(!app.settings.open, "closed");
     window.key(&mut app, Key::Named(Named::Escape), none);
-    assert_eq!(app.ring, None);
-    assert!(app.code_focused, "the code's, as the × gave them");
-    let before = line(&app);
+    assert!(super::active_overlay(&app).is_none(), "closed");
+    assert!(app.code_focused, "the code's again");
     window.key(&mut app, Key::Character("j".into()), none);
     assert_eq!(line(&app), before + 1, "j reads on");
-}
-
-/// The ring come up from a field and put away by Esc gives the field the
-/// keys back: they are not left nowhere.
-#[test]
-fn the_ring_put_away_gives_a_field_its_keys_back() {
-    use keyboard::Key;
-    use keyboard::key::Named;
-    let mut app = tree_app();
-    let mut window = Driven::new(&app);
-    window.focus(&app, super::file_filter_id());
-    app.code_focused = false;
-    window.tab(&mut app, true);
-    assert_eq!(window.focused(&app), None, "back to a control: no field");
-    window.key(
-        &mut app,
-        Key::Named(Named::Escape),
-        keyboard::Modifiers::empty(),
-    );
-    assert_eq!(app.ring, None);
-    assert_eq!(
-        window.focused(&app),
-        Some(super::file_filter_id()),
-        "the filter's again"
-    );
-}
-
-/// The ring come up from a field, and a dialog over the field since: Esc
-/// puts the ring away without giving the keys back to the field behind the
-/// dialog — what was typed next went into it, unseen.
-#[test]
-fn esc_on_the_ring_gives_no_field_under_a_dialog_the_keys() {
-    use keyboard::Key;
-    use keyboard::key::Named;
-    let mut app = tree_app();
-    let mut window = Driven::new(&app);
-    window.focus(&app, super::file_filter_id());
-    app.code_focused = false;
-    window.tab(&mut app, true);
-    assert_eq!(window.focused(&app), None, "on a control: no field");
-    let _ = app.update(Message::Settings(crate::SettingsMsg::Open));
-    let _ = window.send(&mut app, &[]);
-    window.key(
-        &mut app,
-        Key::Named(Named::Escape),
-        keyboard::Modifiers::empty(),
-    );
-    assert_eq!(app.ring, None);
-    assert_ne!(
-        window.focused(&app),
-        Some(super::file_filter_id()),
-        "the filter is under the dialog"
-    );
-}
-
-/// The window changed under a dialog — the sidebar put away, its controls
-/// with it — the ring is given back on the control it was on, found by
-/// what it is, not on whatever came to stand at its old place.
-#[test]
-fn a_dialog_gone_gives_the_ring_back_on_the_same_control() {
-    let mut app = tree_app();
-    app.show_left_sidebar = true;
-    let mut window = Driven::new(&app);
-    // From the end: a control after the sidebar's.
-    window.tab(&mut app, true);
-    window.tab(&mut app, true);
-    let (under, _, press) = ring_at(&app);
-    assert!(press.is_some());
-    let _ = app.update(Message::Settings(crate::SettingsMsg::Open));
-    let _ = window.send(&mut app, &[]);
-    app.show_left_sidebar = false;
-    let _ = app.update(Message::Settings(crate::SettingsMsg::Close));
-    let _ = window.send(&mut app, &[]);
-    let (back, _, back_press) = ring_at(&app);
-    assert_ne!(back, under, "the sidebar's stops are gone: it moved up");
-    assert_eq!(format!("{back_press:?}"), format!("{press:?}"));
-}
-
-/// A shortcut pressed with the ring up from a field puts the ring away and
-/// does what it does, at once: Ctrl-P opened nothing, and had to be pressed
-/// again.
-#[test]
-fn a_shortcut_with_the_ring_up_does_what_it_does() {
-    use keyboard::Key;
-    let mut app = tree_app();
-    let mut window = Driven::new(&app);
-    window.focus(&app, super::file_filter_id());
-    app.code_focused = false;
-    window.tab(&mut app, true);
-    assert!(app.ring.is_some());
-    let p = Key::Character("p".into());
-    let task = app.update(Message::Editor(EditorMsg::KeyPressed(
-        p,
-        keyboard::Modifiers::COMMAND,
-    )));
-    assert_eq!(app.ring, None);
-    let next = task_sends(task);
-    assert!(
-        next.iter().any(|m| matches!(
-            m,
-            Message::Editor(EditorMsg::KeyPressed(Key::Character(c), mods))
-                if c.as_str() == "p" && mods.command()
-        )),
-        "{next:?}"
-    );
-    for m in next {
-        let _ = app.update(m);
-    }
-    assert!(app.proj.finder.open, "the command bar is up");
 }
 
 /// Page Up and Page Down, Home and End — and with Ctrl (Cmd) the file's
@@ -2908,28 +2650,6 @@ fn a_fold_key_that_folds_nothing_leaves_the_view() {
         )));
     }
     assert_eq!(app.active_viewer().unwrap().scroll_y, 333.0);
-}
-
-/// Ask made large holds the keys as a dialog does: the ring put away from
-/// over it does not give them to the code under it.
-#[test]
-fn the_ring_put_away_over_a_large_ask_leaves_the_code_without_the_keys() {
-    use keyboard::Key;
-    use keyboard::key::Named;
-    let mut app = reader_app();
-    app.code_focused = true;
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
-    let _ = app.update(Message::Ask(AskMsg::Toggle));
-    app.ask_view = crate::AskView::Expanded;
-    let _ = window.send(&mut app, &[]);
-    window.key(
-        &mut app,
-        Key::Named(Named::Escape),
-        keyboard::Modifiers::empty(),
-    );
-    assert_eq!(app.ring, None);
-    assert!(!app.code_focused, "Ask, large, has them");
 }
 
 /// F6 opened the chat, then its × put it away: opened again by hand, F6
@@ -3004,10 +2724,10 @@ fn a_control_made_an_element_late_keeps_its_own_name() {
         ui.into_cache(),
         &mut renderer,
     );
-    let tab = keyboard::Key::Named(keyboard::key::Named::Tab);
+    let down = keyboard::Key::Named(keyboard::key::Named::ArrowDown);
     let mut sent = Vec::new();
     let _ = ui.update(
-        &[press(tab.clone(), tab, keyboard::Modifiers::empty())],
+        &[press(down.clone(), down, keyboard::Modifiers::empty())],
         mouse::Cursor::Unavailable,
         &mut renderer,
         &mut clipboard::Null,
@@ -3025,64 +2745,70 @@ fn a_control_made_an_element_late_keeps_its_own_name() {
     super::jump::forget(None);
 }
 
-/// A dialog with no control of its own — the finder with nothing found —
-/// keeps the ring in it, as one with controls does: Tab does not go on to
-/// the window under it.
+/// The code's reading keys are not its while a dialog is up over it, a
+/// click in the code the last thing done before it came: j moved the caret
+/// under the cost sheet Explain All asks with.
 #[test]
-fn a_dialog_with_no_controls_keeps_the_ring() {
+fn the_reading_keys_do_nothing_under_a_dialog() {
     let mut app = reader_app();
+    let caret = |app: &App| app.active_viewer().unwrap().caret;
+    let mut window = Driven::new(&app);
+    let j = keyboard::Key::Character("j".into());
+    app.code_focused = true;
+    app.setup = Some(crate::app::setup::ProjectSetup {
+        language: "English".into(),
+        mode: crate::app::setup::SetupMode::Explain,
+        root: app.proj.project.as_ref().unwrap().root.clone(),
+        servers: false,
+        servers_declined: false,
+        explain: true,
+        census: Some(Default::default()),
+        no_code: false,
+    });
+    let before = caret(&app);
+    window.key(&mut app, j.clone(), keyboard::Modifiers::empty());
+    assert_eq!(caret(&app), before, "moved under the sheet");
+    app.setup = None;
+    window.key(&mut app, j, keyboard::Modifiers::empty());
+    assert_ne!(caret(&app), before, "the code's again");
+}
+
+/// The command bar's one field keeps the keys: Tab does not go on to a
+/// field of the window under it.
+#[test]
+fn tab_in_the_command_bar_stays_in_it() {
+    let mut app = tree_app();
     let _ = app.update(Message::Nav(NavMsg::FinderOpened(
         crate::session::finder::FinderMode::Files,
     )));
-    let _ = app.update(Message::Nav(NavMsg::FinderQueryChanged(":".into())));
     let mut window = Driven::new(&app);
     window.focus(&app, super::finder_input_id());
-    window.tab(&mut app, false);
-    let (_, count, press) = ring_at(&app);
-    assert_eq!(count, 1, "the finder's field alone");
-    assert!(press.is_none(), "nothing under it: {press:?}");
-    assert_eq!(window.focused(&app), Some(super::finder_input_id()));
-}
-
-/// Another dialog come up in the place of the one the ring was in takes
-/// the ring to its own first stop.
-#[test]
-fn a_dialog_in_anothers_place_starts_the_ring_over() {
-    let mut app = reader_app();
-    app.show_app_menu = true;
-    let mut window = Driven::new(&app);
-    for _ in 0..4 {
-        window.tab(&mut app, false);
+    for back in [false, true] {
+        window.tab(&mut app, back);
+        assert_eq!(window.focused(&app), Some(super::finder_input_id()));
     }
-    assert_eq!(ring_at(&app).0, Some(3));
-    // The menu's item opened a dialog in its place.
-    let _ = app.update(Message::Settings(crate::SettingsMsg::Open));
-    let _ = window.send(&mut app, &[]);
-    assert!(app.settings.open);
-    let (at, _, press) = ring_at(&app);
-    assert_eq!(at, Some(0), "the dialog's first stop: {press:?}");
 }
 
-/// The codes or the tour, begun while the ring is up — by a menu's
-/// command, as the menu bar sends ⌘J on macOS — put the ring away: it does
-/// not come back once they are done.
+/// The codes or the tour, begun while the ring is up — by the menu bar's
+/// command, as it sends ⌘J on macOS — put the ring away: it does not come
+/// back once they are done.
 #[test]
 fn the_codes_and_the_tour_put_the_ring_away() {
-    let mut app = tree_app();
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
+    let walked = || {
+        let mut app = tree_app();
+        let mut window = Driven::new(&app);
+        walk_app_menu(&mut window, &mut app);
+        app
+    };
+    let mut app = walked();
     let _ = app.on_menu_action(crate::keymap::Action::Jump);
     assert!(app.jump.is_some());
     assert_eq!(app.ring, None);
     // Any command of the menu bar's.
-    let mut app = tree_app();
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
+    let mut app = walked();
     let _ = app.on_menu_action(crate::keymap::Action::ZoomIn);
     assert_eq!(app.ring, None);
-    let mut app = tree_app();
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
+    let mut app = walked();
     let _ = app.update(Message::Tutorial(crate::TutorialMsg::Begin));
     assert_eq!(app.ring, None);
 }
@@ -3096,98 +2822,57 @@ fn the_ring_takes_away_only_what_it_said() {
     let none = keyboard::Modifiers::empty();
     let mut app = tree_app();
     let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
+    walk_app_menu(&mut window, &mut app);
     assert!(!app.status.is_empty(), "named");
     window.key(&mut app, Key::Named(Named::Escape), none);
     assert!(app.status.is_empty(), "its name went with it");
-    window.tab(&mut app, false);
+    walk_app_menu(&mut window, &mut app);
     app.status = "Could not save shortcuts".into();
     window.key(&mut app, Key::Named(Named::Escape), none);
     assert_eq!(app.status, "Could not save shortcuts");
 }
 
-/// Esc on a field the ring is on in a dialog puts the ring away, as it does
-/// on a button there: it does not close the dialog as well.
+/// Every row of a menu the ring reaches says its own name in the status
+/// bar.
 #[test]
-fn esc_on_a_ringed_field_puts_away_the_ring_alone() {
-    use keyboard::Key;
-    use keyboard::key::Named;
-    let mut app = reader_app();
-    let _ = app.update(Message::Connect(crate::ConnectMsg::Open));
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
-    let (_, count, _) = ring_at(&app);
-    // A field: a stop the ring presses nothing on.
-    for _ in 0..count {
-        if ring_at(&app).2.is_none() {
-            break;
-        }
-        window.tab(&mut app, false);
-    }
-    assert!(ring_at(&app).2.is_none(), "on a field");
-    window.key(
-        &mut app,
-        Key::Named(Named::Escape),
-        keyboard::Modifiers::empty(),
-    );
-    assert_eq!(app.ring, None, "put away");
-    assert!(app.connect.is_some(), "the dialog stays");
-}
-
-/// Every control the ring reaches says its own name in the status bar —
-/// a switch its name, not "On" or "Off"; one of two controls pressing the
-/// same thing its own, not the other's.
-#[test]
-fn the_ring_says_each_controls_own_name() {
+fn the_ring_says_each_rows_own_name() {
     let mut app = tree_app();
-    app.code_focused = true;
     let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
+    walk_app_menu(&mut window, &mut app);
     let (_, count, _) = ring_at(&app);
-    let mut unnamed = Vec::new();
-    for _ in 0..count {
-        let (_, _, press) = ring_at(&app);
-        if press.is_some() && app.status.is_empty() {
-            unnamed.push(format!("{press:?}"));
-        }
-        window.tab(&mut app, false);
-    }
-    assert!(unnamed.is_empty(), "said no name: {unnamed:#?}");
-    // A switch, by its name alone.
-    let mut app = reader_app();
-    let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(
-        crate::SettingsPage::Voice,
-    )));
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
-    let (_, count, _) = ring_at(&app);
+    assert!(count > 1, "{count} rows");
     let mut said = Vec::new();
     for _ in 0..count {
         said.push(app.status.clone());
-        window.tab(&mut app, false);
+        window.key(
+            &mut app,
+            keyboard::Key::Named(keyboard::key::Named::ArrowDown),
+            keyboard::Modifiers::empty(),
+        );
     }
-    assert!(
-        !said
-            .iter()
-            .any(|s| s.ends_with(": On") || s.ends_with(": Off")),
-        "a switch said as one of its states: {said:#?}"
-    );
-    assert!(
-        said.iter()
-            .any(|s| s == "Start Listening When You Say “Hey, Clew”"),
-        "a switch, by its name: {said:#?}"
-    );
+    assert_eq!(ring_at(&app).0, Some(0), "round to the first");
+    assert!(said.iter().all(|s| !s.is_empty()), "{said:#?}");
+    let mut names = said.clone();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), said.len(), "one said for another: {said:#?}");
 }
 
-/// A drop-down is worked from the keyboard as from the pointer: the ring
-/// names it by its field and the value it shows; Enter opens its list, the
-/// value as it was; the arrows, Home and End and a letter walk the rows; Esc
-/// puts the list away and leaves Settings up; Tab puts it away and moves
-/// on; Enter picks. Pressed from the ring it moved on to the next value at
-/// each Enter — Display language went to French, then Chinese, then
-/// Korean — and the ring named it by the value it would switch to.
+/// `shown`, the drop-down on screen showing it, pressed: its list opens.
+fn open_drop_down(driven: &mut Driven, app: &mut App, shown: &str) {
+    let open = click(sim_of(app), shown)
+        .into_iter()
+        .find(|m| matches!(m, Message::Picker(crate::app::pickers::PickerMsg::Open(_))))
+        .expect("a click opens it");
+    driven.deliver(app, open);
+    assert!(app.picker.is_some(), "open");
+}
+
+/// A drop-down is worked from the keyboard once it is open: the arrows,
+/// Home and End and a letter walk the rows; Esc puts the list away and
+/// leaves Settings up, and so does Tab, which goes nowhere; Enter picks.
 #[test]
-fn a_drop_down_opens_and_is_walked_from_the_keyboard() {
+fn a_drop_down_is_walked_from_the_keyboard() {
     use crate::llm::Provider;
     use keyboard::Key;
     use keyboard::key::Named;
@@ -3200,25 +2885,8 @@ fn a_drop_down_opens_and_is_walked_from_the_keyboard() {
         Provider::Anthropic,
     )));
     let mut driven = Driven::new(&app);
-    let to_provider = |driven: &mut Driven, app: &mut App| {
-        let mut steps = 0;
-        while !app.status.starts_with("Provider") {
-            let _ = driven.tab(app, false);
-            steps += 1;
-            assert!(
-                steps < 80,
-                "the ring never reached Provider: {}",
-                app.status
-            );
-        }
-    };
-    to_provider(&mut driven, &mut app);
-    assert_eq!(
-        app.status, "Provider: Anthropic",
-        "named by field and value"
-    );
-    // Enter opens the list, and changes nothing.
-    let _ = driven.key(&mut app, Key::Named(Named::Enter), none);
+    // Its press opens the list, and changes nothing.
+    open_drop_down(&mut driven, &mut app, "Anthropic");
     let at = |app: &App| app.picker.as_ref().map(|p| p.at);
     assert_eq!(at(&app), Some(0), "open, on the value shown");
     // Under its well, as wide as its rows: laid out as wide as the
@@ -3233,16 +2901,11 @@ fn a_drop_down_opens_and_is_walked_from_the_keyboard() {
         );
         assert!(row.y > well.y, "{row:?} {well:?}");
     }
-    assert_eq!(
-        app.settings.provider,
-        Provider::Anthropic,
-        "Enter changed it"
-    );
-    // The arrows walk its rows, not the ring.
+    assert_eq!(app.settings.provider, Provider::Anthropic);
+    // The arrows walk its rows.
     let _ = driven.key(&mut app, Key::Named(Named::ArrowDown), none);
     let _ = driven.key(&mut app, Key::Named(Named::ArrowDown), none);
     assert_eq!(at(&app), Some(2));
-    assert_eq!(app.status, "Provider: Anthropic", "the ring moved");
     let _ = driven.key(&mut app, Key::Named(Named::End), none);
     assert_eq!(at(&app), Some(3));
     let _ = driven.key(&mut app, Key::Named(Named::ArrowDown), none);
@@ -3256,33 +2919,23 @@ fn a_drop_down_opens_and_is_walked_from_the_keyboard() {
     assert!(app.picker.is_none(), "Esc left the list up");
     assert!(app.settings.open, "Esc closed Settings with the list");
     assert_eq!(app.settings.provider, Provider::Anthropic);
-    // Tab puts it away too, and moves on.
-    let _ = driven.key(&mut app, Key::Named(Named::Enter), none);
-    assert!(app.picker.is_some());
+    // Tab puts it away too, and that is all.
+    open_drop_down(&mut driven, &mut app, "Anthropic");
     let _ = driven.tab(&mut app, false);
     assert!(app.picker.is_none(), "Tab left the list up");
-    assert!(
-        !app.status.starts_with("Provider"),
-        "Tab stayed: {}",
-        app.status
-    );
+    assert!(app.ring.is_none() && app.settings.open);
+    assert_eq!(driven.focused_at(&app), None, "and went to a field");
+    assert_eq!(app.settings.provider, Provider::Anthropic);
     // Enter picks the row the keys are on.
-    let _ = driven.tab(&mut app, true);
-    to_provider(&mut driven, &mut app);
-    let _ = driven.key(&mut app, Key::Named(Named::Enter), none);
+    open_drop_down(&mut driven, &mut app, "Anthropic");
     let _ = driven.key(&mut app, Key::Named(Named::ArrowDown), none);
     let _ = driven.key(&mut app, Key::Named(Named::ArrowDown), none);
     let _ = driven.key(&mut app, Key::Named(Named::Enter), none);
     assert!(app.picker.is_none(), "picked, and put away");
     assert_eq!(app.settings.provider, Provider::DeepSeek);
     assert!(app.settings.open);
-    assert_eq!(
-        app.status, "Provider: DeepSeek",
-        "the ring on it, named anew"
-    );
     // Settings closed under an open list: the next key is not the list's.
-    let _ = driven.key(&mut app, Key::Named(Named::Enter), none);
-    assert!(app.picker.is_some());
+    open_drop_down(&mut driven, &mut app, "DeepSeek");
     app.settings.open = false;
     let _ = driven.key(&mut app, Key::Named(Named::ArrowDown), none);
     assert!(app.picker.is_none(), "a list not drawn held the keys");
@@ -3306,14 +2959,7 @@ fn a_drop_down_whose_rows_went_is_not_the_keys() {
         Provider::Anthropic,
     )));
     let mut driven = Driven::new(&app);
-    let mut steps = 0;
-    while !app.status.starts_with("Provider") {
-        let _ = driven.tab(&mut app, false);
-        steps += 1;
-        assert!(steps < 80, "the ring never reached Provider");
-    }
-    let _ = driven.key(&mut app, Key::Named(Named::Enter), none);
-    assert!(app.picker.is_some());
+    open_drop_down(&mut driven, &mut app, "Anthropic");
     // Said by voice: picked, and put away.
     driven.deliver(
         &mut app,
@@ -3322,7 +2968,7 @@ fn a_drop_down_whose_rows_went_is_not_the_keys() {
     assert!(app.picker.is_none(), "picked by voice, the list stood open");
     assert_eq!(app.settings.provider, Provider::DeepSeek);
     // Open again, the keys on another row; then its rows change under it.
-    let _ = driven.key(&mut app, Key::Named(Named::Enter), none);
+    open_drop_down(&mut driven, &mut app, "DeepSeek");
     let _ = driven.key(&mut app, Key::Named(Named::ArrowDown), none);
     let picker = app.picker.as_mut().expect("open again");
     picker.key ^= 1;
@@ -3332,67 +2978,6 @@ fn a_drop_down_whose_rows_went_is_not_the_keys() {
         Provider::DeepSeek,
         "Enter picked from a list no longer drawn"
     );
-}
-
-/// Tab from a drop-down the pointer opened puts it away and moves on from
-/// it, as from one the ring opened: the ring went back to the window's
-/// first stop.
-#[test]
-fn tab_from_a_drop_down_the_pointer_opened_moves_on_from_it() {
-    use crate::llm::Provider;
-    let mut app = reader_app();
-    let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(
-        crate::SettingsPage::LanguageModel,
-    )));
-    let _ = app.update(Message::Settings(crate::SettingsMsg::ProviderPicked(
-        Provider::Anthropic,
-    )));
-    let mut driven = Driven::new(&app);
-    let open = click(sim_of(&app), "Anthropic")
-        .into_iter()
-        .find(|m| matches!(m, Message::Picker(crate::app::pickers::PickerMsg::Open(_))))
-        .expect("a click opens it");
-    driven.deliver(&mut app, open);
-    assert!(app.picker.is_some());
-    let _ = driven.tab(&mut app, false);
-    assert!(app.picker.is_none(), "Tab left it open");
-    assert!(
-        !app.status.starts_with("Provider"),
-        "Tab stayed on it: {}",
-        app.status
-    );
-    let _ = driven.tab(&mut app, true);
-    assert_eq!(
-        app.status, "Provider: Anthropic",
-        "Tab did not move on from it"
-    );
-}
-
-/// Ask's agent drop-down opens with Enter from the ring, as every other
-/// one does: reached from its field, Enter did nothing there.
-#[test]
-fn asks_agent_drop_down_opens_with_enter() {
-    use keyboard::Key;
-    use keyboard::key::Named;
-    let none = keyboard::Modifiers::empty();
-    let mut app = reader_app();
-    app.acp_agents = vec![clew_core::acp::AgentConfig {
-        name: "fake".into(),
-        launch: clew_core::linerpc::Launch::default(),
-        share_mcp: false,
-    }];
-    app.ask_view = crate::AskView::Compact;
-    let mut driven = Driven::new(&app);
-    driven.focus(&app, super::ask_input_id());
-    let mut steps = 0;
-    while !app.status.starts_with("Agent") {
-        let _ = driven.tab(&mut app, true);
-        steps += 1;
-        assert!(steps < 40, "the ring never reached Agent: {}", app.status);
-    }
-    assert_eq!(app.status, "Agent: Clew");
-    let _ = driven.key(&mut app, Key::Named(Named::Enter), none);
-    assert!(app.picker.is_some(), "Enter did not open it");
 }
 
 /// A control built as a dialog is laid out (a `responsive`'s) is in the
@@ -3492,49 +3077,58 @@ fn skim_keeps_the_code_in_view() {
     assert_eq!(top, 440, "f110 at the top still");
 }
 
-/// A control scrolled out of sight is scrolled to when the ring reaches
-/// it; a picker and a tick are stops, pressed by Enter as by a click.
+/// An input box scrolled out of sight is scrolled to when Tab reaches it.
 #[test]
-fn the_ring_reaches_what_is_scrolled_away_and_the_pickers() {
-    use crate::SettingsPage;
-    let mut app = reader_app();
-    let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(
-        SettingsPage::Appearance,
-    )));
-    let mut window = Driven::new(&app);
-    window.tab(&mut app, false);
-    let (_, count, _) = ring_at(&app);
-    let mut presses = Vec::new();
-    for _ in 0..count {
-        presses.push(format!("{:?}", ring_at(&app).2));
-        window.tab(&mut app, false);
+fn tab_scrolls_to_the_field_it_reaches() {
+    use iced::widget::{column, scrollable, space, text_input};
+    let scroll = || Id::new("page");
+    let view = || -> Element<'static, Message> {
+        super::jump::begin(false);
+        let field = |v: &'static str| text_input("", v).on_input(|_| Message::Noop);
+        let page = scrollable(column![field("a"), space().height(900.0), field("b")]).id(scroll());
+        super::jump::root(
+            super::jump::scope(
+                page,
+                super::ring::ScopeTag::Layer(super::heard::Layer::Overlay),
+            ),
+            None,
+            false,
+            None,
+            true,
+            super::jump::OnTop {
+                layer: super::heard::Layer::Overlay,
+                scene: None,
+            },
+        )
+    };
+    let mut renderer = renderer();
+    let size = Size::new(400.0, 300.0);
+    let mut ui = UserInterface::build(view(), size, Cache::default(), &mut renderer);
+    let mut offsets = Vec::new();
+    for _ in 0..3 {
+        let tab = keyboard::Key::Named(keyboard::key::Named::Tab);
+        let mut sent = Vec::new();
+        let _ = ui.update(
+            &[press(tab.clone(), tab, keyboard::Modifiers::empty())],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut sent,
+        );
+        assert!(
+            matches!(sent[..], [Message::Window(WindowMsg::InputTabbed)]),
+            "{sent:?}"
+        );
+        let mut probe = ScrollProbe {
+            target: scroll(),
+            found: None,
+        };
+        ui.operate(&renderer, &mut probe);
+        offsets.push(probe.found.expect("the page").y);
     }
-    // Its press opens its list (whose rows set the language): pressed from
-    // the ring it moved on to the next language.
-    assert!(
-        presses
-            .iter()
-            .any(|p| p.contains("Picker(Open(") && p.contains("SetLanguage")),
-        "the display language's picker: {presses:#?}"
-    );
-    // A page longer than the window: its last stops are scrolled to.
-    let mut app = reader_app();
-    app.window_height = 520.0;
-    let _ = app.update(Message::Settings(crate::SettingsMsg::OpenAt(
-        SettingsPage::Voice,
-    )));
-    let mut window = Driven::sized(&app, Size::new(1000.0, 520.0));
-    window.tab(&mut app, false);
-    let top = window
-        .scrolled(&app, super::settings_scroll_id())
-        .expect("the page");
-    assert_eq!(top.y, 0.0);
-    window.tab(&mut app, true);
-    window.tab(&mut app, true);
-    let low = window
-        .scrolled(&app, super::settings_scroll_id())
-        .expect("the page");
-    assert!(low.y > 0.0, "scrolled to the page's last stops: {low:?}");
+    assert_eq!(offsets[0], 0.0, "the first, in sight");
+    assert!(offsets[1] > 500.0, "down to the last: {offsets:?}");
+    assert!(offsets[2] < 50.0, "and up to the first: {offsets:?}");
 }
 
 /// A file's row in the Files view's tree is counted as the tree lays its
@@ -7600,6 +7194,7 @@ fn the_setup_sheet_says_what_each_choice_takes() {
     app.embed_available = true;
     let root = PathBuf::from("/nonexistent/iced");
     app.setup = Some(ProjectSetup {
+        language: "English".into(),
         mode: SetupMode::Open,
         root: root.clone(),
         servers: true,
@@ -7697,6 +7292,7 @@ fn the_setup_sheets_apply_answers_no_question() {
     let mut app = reader_app();
     let root = PathBuf::from("/nonexistent/iced");
     app.setup = Some(ProjectSetup {
+        language: "English".into(),
         mode: SetupMode::Manage,
         root: root.clone(),
         servers: true,
@@ -7779,6 +7375,7 @@ fn explain_alls_sheet_stands_still_while_it_counts() {
     app.llm_available = true;
     let root = PathBuf::from("/nonexistent/iced");
     app.setup = Some(ProjectSetup {
+        language: "English".into(),
         mode: SetupMode::Explain,
         root: root.clone(),
         servers: false,
@@ -7849,6 +7446,135 @@ fn explain_alls_sheet_stands_still_while_it_counts() {
     assert!(click(sim_elem(sheet(&app, &root)), "Explain").is_empty());
 }
 
+/// Explain All's sheet chooses the language it writes in, and stands still
+/// as it does: with nothing left in one, its figures come for another, and
+/// its Explain is pressed.
+#[test]
+fn explain_alls_sheet_chooses_its_language() {
+    use crate::app::setup::{Census, ProjectSetup, SetupMode};
+    let mut app = reader_app();
+    app.llm_available = true;
+    let root = PathBuf::from("/nonexistent/iced");
+    app.setup = Some(ProjectSetup {
+        language: "English".into(),
+        mode: SetupMode::Explain,
+        root: root.clone(),
+        servers: false,
+        servers_declined: false,
+        explain: true,
+        no_code: false,
+        census: Some(Census {
+            servers: Vec::new(),
+            calls: Some(0),
+            left: None,
+            nodes: 0,
+        }),
+    });
+    let said = |app: &App, language: &str| {
+        crate::ui::heard::gather_of(|| {
+            super::setup::setup_sheet(app, &root, app.setup.as_ref(), true)
+        })
+        .into_iter()
+        .any(|t| t.shown.contains(language))
+    };
+    let at = |app: &App, what: &str| {
+        let mut sim = sim_elem(super::setup::setup_sheet(
+            app,
+            &root,
+            app.setup.as_ref(),
+            true,
+        ));
+        text_at(&mut sim, |t| t == what, 0)
+    };
+    let explain = at(&app, "Explain").expect("Explain");
+    assert!(at(&app, "Language").is_some() && at(&app, "English").is_some());
+    assert!(said(&app, "Language"), "nothing to open it by name");
+    let setup = app.setup.as_mut().unwrap();
+    setup.language = "Japanese".into();
+    setup.census.as_mut().unwrap().calls = Some(40);
+    assert!(at(&app, "日本語").is_some() && at(&app, "AI Calls").is_some());
+    assert_eq!(at(&app, "Explain"), Some(explain), "the sheet moved");
+}
+
+/// The sparkle on a filled button is as faint as its words: on the faded
+/// Explain it stayed in the full accent. Beside words on the window's own
+/// ground it is the accent, or faded with them.
+#[test]
+fn a_sparkle_fades_with_its_words() {
+    use super::toolbar::sparkle_ink;
+    for light in [false, true] {
+        crate::theme::set_light(light);
+        let on_accent = super::toolbar::ai_button_ink(true);
+        let faded = super::toolbar::ai_button_ink(false);
+        assert!(on_accent.a == 1.0 && faded.a < 1.0);
+        for same in [on_accent, faded, crate::theme::dim()] {
+            assert_eq!(sparkle_ink(same), same);
+        }
+        assert_eq!(sparkle_ink(crate::theme::fg()), crate::theme::accent());
+    }
+    crate::theme::set_light(false);
+}
+
+/// Probe: Explain All's sheet, lit, faded and with its languages open, to
+/// `SHEET_SHOT`. Not a test of anything: a way to look at it.
+#[test]
+#[ignore = "a probe: writes screenshots to SHEET_SHOT"]
+fn probe_explain_alls_sheet() {
+    use crate::app::setup::{Census, ProjectSetup, SetupMode};
+    let Some(shots) = std::env::var_os("SHEET_SHOT").map(PathBuf::from) else {
+        eprintln!("skipped: SHEET_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&shots).unwrap();
+    let mut app = reader_app();
+    app.llm_available = true;
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    for light in [false, true] {
+        for (state, calls) in [
+            ("left", Some(Some(1240))),
+            ("none", Some(Some(0))),
+            ("wait", None),
+        ] {
+            app.setup = Some(ProjectSetup {
+                language: if state == "left" {
+                    "Japanese"
+                } else {
+                    "English"
+                }
+                .into(),
+                mode: SetupMode::Explain,
+                root: root.clone(),
+                servers: false,
+                servers_declined: false,
+                explain: true,
+                no_code: false,
+                census: calls.map(|calls| Census {
+                    servers: Vec::new(),
+                    calls,
+                    left: None,
+                    nodes: 80,
+                }),
+            });
+            crate::app::tests::isolated_data_dir();
+            crate::fonts::load();
+            crate::theme::set_light(light);
+            let theme = app.theme();
+            let mut sim = iced_test::Simulator::with_size(
+                iced::Settings {
+                    default_font: crate::fonts::UI,
+                    ..Default::default()
+                },
+                Size::new(760.0, 420.0),
+                super::setup::setup_sheet(&app, &root, app.setup.as_ref(), true),
+            );
+            let shot = sim.snapshot(&theme).expect("a snapshot");
+            let name = format!("{state}-{}", if light { "light" } else { "dark" });
+            assert!(shot.matches_image(shots.join(name)).expect("saved"));
+        }
+    }
+    crate::theme::set_light(false);
+}
+
 /// Servers whose toolchain is not installed are listed with how to get it
 /// and nothing to tick: ticked over those alone, Apply was lit, and pressed,
 /// set nothing up. With one Clew can set up beside them, the row is ticked
@@ -7866,6 +7592,7 @@ fn a_missing_toolchain_is_said_and_not_ticked() {
         builds: false,
     };
     app.setup = Some(ProjectSetup {
+        language: "English".into(),
         mode: SetupMode::Manage,
         root: root.clone(),
         servers: false,
@@ -7925,6 +7652,7 @@ fn the_setup_sheet_holds_still_while_it_looks() {
     let mut app = reader_app();
     let root = PathBuf::from("/nonexistent/iced");
     app.setup = Some(ProjectSetup {
+        language: "English".into(),
         mode: SetupMode::Open,
         root: root.clone(),
         servers: true,
@@ -9050,6 +8778,7 @@ fn a_questions_answers_look_the_same_through_every_wait() {
     let _ = app.update(Message::Window(crate::WindowMsg::FocusChanged(false)));
     app.pending_consent = Some(folder.clone());
     app.setup = Some(ProjectSetup {
+        language: "English".into(),
         mode: SetupMode::Open,
         root: folder.clone(),
         servers: true,
@@ -11627,6 +11356,7 @@ fn the_explain_children_follow_the_cache_generation() {
         prompt_hash: crate::incremental::content_hash(s.as_bytes()),
         detail: None,
         basis: None,
+        language: None,
     };
     app.explain_cache_mut()
         .insert(explain_file(&root, "b.rs"), cached("Second file."));
@@ -11673,6 +11403,7 @@ fn an_unchecked_summary_is_marked_where_it_is_shown() {
             unchecked: true,
             recipe: crate::explain::BASIS_RECIPE,
         }),
+        language: None,
     };
     app.explain_cache_mut()
         .insert(explain_file(&root, "src/lib.rs"), unchecked);
@@ -11785,6 +11516,7 @@ fn probe_the_rows_with_a_line_under_their_name() {
                 prompt_hash: 1,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
     }
@@ -11934,6 +11666,7 @@ fn probe_the_top_of_the_code() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.window_width = size.width;
@@ -11972,7 +11705,7 @@ fn probe_the_top_of_the_code() {
                 "**Sets up.** Builds the point at zero.\n\n**Hands back.** Returns it to the caller."
                     .into(),
             ),
-            basis: None,
+            basis: None, language: None,
         },
     );
     let _ = app.update(Message::Explain(crate::ExplainMsg::ToggleBlocks));
@@ -11996,6 +11729,7 @@ fn a_note_asked_for_is_shown_from_any_page_of_the_margin() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.show_right_panel = true;
@@ -12035,6 +11769,7 @@ fn an_unchecked_summary_is_marked_in_the_outline_and_the_call_flow() {
             unchecked: true,
             recipe: crate::explain::BASIS_RECIPE,
         }),
+        language: None,
     };
     app.explain_cache_mut()
         .insert(node("line_0"), unchecked.clone());
@@ -15658,6 +15393,7 @@ fn the_glossary_page_lists_terms_by_kind() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.explain_cache_mut().insert(
@@ -15668,6 +15404,7 @@ fn the_glossary_page_lists_terms_by_kind() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.update(Message::Glossary(GlossaryMsg::Open));
@@ -15843,6 +15580,7 @@ fn the_glossary_page_is_redrawn_over_itself_as_its_list_changes() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.update(Message::Glossary(GlossaryMsg::Open));
@@ -15921,6 +15659,7 @@ fn a_long_glossary_lists_every_term_and_builds_the_rows_in_view() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.update(Message::Glossary(GlossaryMsg::Open));
@@ -16922,6 +16661,7 @@ fn a_margin_note_sits_level_with_its_function() {
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: None,
             basis: None,
+            language: None,
         },
     );
     // `origin` runs from the file's third line to its fifth.
@@ -17025,6 +16765,7 @@ fn a_plain_note_ends_in_an_ellipsis_and_keeps_its_head_whole() {
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.proj.panes[0].as_mut().unwrap().symbols = vec![crate::outline::Symbol {
@@ -17231,6 +16972,7 @@ fn a_diff_in_the_codes_place_leaves_the_margin_its_raised_note_alone() {
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let margin = |app: &App| {
@@ -17339,6 +17081,7 @@ fn the_explanation_in_blocks_has_the_margin_to_be_read_in() {
                     .into(),
             ),
             basis: None,
+            language: None,
         },
     );
     // Where the card ends: its actions' row, the lowest "Calls".
@@ -17396,6 +17139,7 @@ fn the_raised_card_holds_a_long_explanation_whole() {
                 prompt_hash: crate::incremental::content_hash(b"t"),
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
         let _ = app.show_explanation(node.clone());
@@ -19405,6 +19149,7 @@ fn blocks_are_the_view_menus_not_the_notes() {
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: Some("**Block 1.** Builds the point.".into()),
             basis: None,
+            language: None,
         },
     );
     app.proj.explain.view = Some(node);
@@ -19920,6 +19665,7 @@ fn what_is_missing_to_make_embeddings_is_shown() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.refresh_embeddings();
@@ -20641,11 +20387,11 @@ fn the_status_bar_is_one_line_at_any_width() {
 }
 
 /// In a window too narrow for the status bar's chip, the chip is left
-/// out — not laid out clipped to nothing, an invisible control the ring
-/// stopped on (its ring two brackets of a pixel).
+/// out — not laid out clipped to nothing, an invisible control the keyboard
+/// could still reach.
 #[test]
-fn a_chip_with_no_room_is_no_stop() {
-    let presses_setup = |width: f32| {
+fn a_chip_with_no_room_is_not_there() {
+    let there = |width: f32| {
         let mut app = reader_app();
         app.window_width = width;
         app.window_height = 520.0;
@@ -20655,22 +20401,26 @@ fn a_chip_with_no_room_is_no_stop() {
             fetch: crate::app::setup::Fetch::Download,
             builds: false,
         }];
-        let mut window = Driven::sized(&app, Size::new(width, 520.0));
-        window.tab(&mut app, false);
-        let (_, count, _) = ring_at(&app);
-        (0..count).any(|_| {
-            let on = matches!(
-                ring_at(&app).2,
-                Some(Message::Project(ProjectMsg::SetupShow(_)))
-            );
-            window.tab(&mut app, false);
-            on
-        })
+        // Marked, as the window is while the codes are up.
+        app.jump = Some(String::new());
+        let mut renderer = renderer();
+        let mut ui = UserInterface::build(
+            super::view(&app),
+            Size::new(width, 520.0),
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut census = super::ring::Census::default();
+        ui.operate(&renderer, &mut census);
+        census
+            .stops
+            .iter()
+            .any(|s| matches!(s.press, Some(Message::Project(ProjectMsg::SetupShow(_)))))
     };
-    assert!(presses_setup(1280.0), "a stop where there is room");
+    assert!(there(1280.0), "where there is room");
     // Its right side's words — the language, the server, the caret — took
     // the room a window shows them in; here, the window's own narrowness.
-    assert!(!presses_setup(330.0), "none where there is not");
+    assert!(!there(330.0), "not where there is not");
 }
 
 /// What the status bar lays out for its room — the chip that sets up
@@ -20830,6 +20580,7 @@ fn an_unexplained_note_offers_explain_all() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.show_explanation(node);
@@ -21299,6 +21050,7 @@ fn settings_opened_from_the_projects_sheet_is_over_it() {
     ));
     app.pending_consent = None;
     app.setup = Some(ProjectSetup {
+        language: "English".into(),
         root,
         mode: SetupMode::Manage,
         servers: true,
@@ -21357,6 +21109,7 @@ fn the_set_up_sheet_says_nothing_beside_a_faded_apply() {
         nodes: 0,
     };
     let setup = |servers: bool, explain: bool, census: Census| ProjectSetup {
+        language: "English".into(),
         mode: SetupMode::Manage,
         root: root.clone(),
         servers,
@@ -21459,6 +21212,7 @@ fn explain_with_nothing_to_explain_says_so_once() {
         n
     };
     app.setup = Some(ProjectSetup {
+        language: "English".into(),
         mode: SetupMode::Explain,
         root: root.clone(),
         servers: false,
@@ -22664,6 +22418,7 @@ fn semantic_search_says_what_it_waits_for() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     // Notes, a model, and the index on its way.
@@ -22794,6 +22549,7 @@ fn a_found_rows_long_name_and_note_are_cut_to_the_row() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.proj.semantic_results = vec![(node, 0.9)];
@@ -23397,6 +23153,7 @@ fn a_picked_node_is_said_beside_the_map_which_fills_the_window() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     assert!(shows(&mut sim_sized(&app, size), about));
@@ -23941,6 +23698,7 @@ fn a_files_card_offers_no_calls() {
             prompt_hash: crate::incremental::content_hash(b"test"),
             detail: None,
             basis: None,
+            language: None,
         },
     );
     app.proj.explain.view = Some(crate::explain::Node::File(abs));
@@ -24081,6 +23839,7 @@ fn outline_of_long_rows() -> (App, &'static str) {
                 prompt_hash: 1,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
     }
@@ -24327,7 +24086,9 @@ fn a_rust_outline_heads_each_impl_blocks_items() {
     // The follow counts the two block rows above `fmt`: Point, impl Point,
     // new, impl Display, then fmt.
     let v = app.active_viewer().unwrap();
-    let y = app.outline_offset(v, "fmt", 0).expect("fmt in the outline");
+    let y = app
+        .outline_offset(v, "fmt", crate::explain::As::Function(0))
+        .expect("fmt in the outline");
     assert!((y - 4.0 * 28.0).abs() < 0.5, "{y}");
 }
 
@@ -24569,6 +24330,7 @@ fn the_headers_explain_shows_the_note_then_writes_it_again() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     assert!(explains(&press_file_tool(&app, 0)));
@@ -28688,10 +28450,10 @@ fn a_menu_opened_from_the_keys_opens_on_its_first_row() {
 
 /// Where the keys are once a menu worked from the keyboard has gone: the
 /// opened file's after Open on the tree's menu (they went back to the tree
-/// the ring came up from, and j walked the tree); the code's after a menu
-/// the ring opened (Enter on View) is put away with Esc, and after the
-/// ring on a menu is put away by another key and the menu then with Esc —
-/// both left the keys nowhere.
+/// the ring came up from, and j walked the tree); the code's after the
+/// View menu, walked, is put away with Esc, and after the ring on a menu is
+/// put away by another key and the menu then with Esc — both left the keys
+/// nowhere.
 #[test]
 fn the_keys_land_where_a_keyboard_menu_leaves_them() {
     use keyboard::Key;
@@ -28730,21 +28492,15 @@ fn the_keys_land_where_a_keyboard_menu_leaves_them() {
     );
     assert!(!app.tree_focused, "not the tree the menu was opened from");
 
-    // A menu the ring opened: Enter on View, then Esc.
+    // The View menu, walked, then Esc.
     app.code_focused = true;
     if let Some(v) = app.proj.panes[0].as_mut() {
         v.caret = Some((2, 0));
     }
+    app.show_view_menu = true;
     let _ = driven.send(&mut app, &[]);
-    let _ = driven.key(&mut app, Key::Named(Named::Tab), none);
-    let mut steps = 0;
-    while app.status != "View" {
-        let _ = driven.key(&mut app, Key::Named(Named::Tab), none);
-        steps += 1;
-        assert!(steps < 80, "the ring never reached View");
-    }
-    let _ = driven.key(&mut app, Key::Named(Named::Enter), none);
-    assert!(app.show_view_menu, "the View menu, from the ring");
+    let _ = driven.key(&mut app, Key::Named(Named::ArrowDown), none);
+    assert!(app.show_view_menu && app.ring.is_some(), "walked");
     let _ = driven.key(&mut app, Key::Named(Named::Escape), none);
     assert!(!app.show_view_menu, "Esc put the menu away");
     assert!(app.ring.is_none());
@@ -30887,6 +30643,70 @@ fn the_terminal_in_the_panel_takes_what_is_typed() {
     assert_eq!(typed, b"ls");
 }
 
+/// Tab in the terminal is its shell's, which completes what is typed with
+/// it, and Shift-Tab too: the window took it, and the keys went to a
+/// button. Nor does Tab go into the terminal from elsewhere.
+#[test]
+fn tab_in_the_terminal_is_its_shells() {
+    use keyboard::key::Named;
+    use keyboard::{Key, Modifiers};
+    let mut app = reader_app();
+    let _ = app.update(Message::Terminal(crate::TerminalMsg::New));
+    let inside = Point::new(
+        WINDOW.width / 2.0,
+        WINDOW.height - super::STATUSBAR_H - app.bottom_shown_height() / 2.0,
+    );
+    let terminal = super::terminal::view_id();
+    let mut drag = Dragging::over(&app);
+    drag.press(&mut app, inside);
+    drag.release(&mut app);
+    assert!(app.terminal_has_keys());
+    let window = &mut drag.window;
+    for back in [false, true] {
+        assert_eq!(window.tab(&mut app, back), iced::event::Status::Captured);
+        assert!(app.ring.is_none(), "no ring");
+        assert_eq!(window.focused(&app), Some(terminal.clone()));
+    }
+    // What the shell is sent.
+    let mut sim = sim_of(&app);
+    sim.point_at(inside);
+    let _ = sim.simulate(iced_test::simulator::click());
+    let tab = Key::Named(Named::Tab);
+    let _ = sim.simulate([
+        press(tab.clone(), tab.clone(), Modifiers::empty()),
+        press(tab.clone(), tab, Modifiers::SHIFT),
+    ]);
+    let typed: Vec<u8> = sent_by(sim)
+        .into_iter()
+        .filter_map(|m| match m {
+            Message::Terminal(crate::TerminalMsg::Typed { tab: 1, bytes }) => Some(bytes),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(typed, b"\t\x1b[Z");
+
+    // From a field of the window, Tab never goes into it.
+    let mut app = tree_app();
+    app.sidebar = crate::SidebarTab::Search;
+    let mut drag = Dragging::over(&app);
+    drag.window
+        .deliver(&mut app, Message::Terminal(crate::TerminalMsg::New));
+    assert_eq!(drag.window.focused(&app), Some(terminal.clone()));
+    drag.wait(&mut app, 1);
+    drag.press(&mut app, Point::new(400.0, 200.0));
+    drag.release(&mut app);
+    assert!(app.code_focused && !app.terminal_has_keys());
+    let window = &mut drag.window;
+    window.focus(&app, super::search_input_id());
+    for _ in 0..8 {
+        window.tab(&mut app, false);
+        assert!(window.focused_at(&app).is_some(), "a field has the keys");
+        assert_ne!(window.focused(&app), Some(terminal.clone()));
+        assert!(!app.terminal_has_keys());
+    }
+}
+
 /// The views that said what they were doing in words, or counted
 /// themselves on a line of their own, each drawn as it waits or counts
 /// now, to a PNG in `CLEAR_SHOT` (the window at `PROBE_SIZE`, light with
@@ -32134,6 +31954,7 @@ fn probe_the_themes() {
                 prompt_hash: 1,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
         let _ = app.show_explanation(total);
@@ -34369,6 +34190,7 @@ fn blocks_are_asked_for_from_the_caret_with_the_margin_away() {
             prompt_hash: crate::incremental::content_hash(b"t"),
             detail: Some("**Block 1.** Builds the point.".into()),
             basis: None,
+            language: None,
         },
     );
     assert!(!app.blocks_cost());
@@ -34517,7 +34339,10 @@ fn the_outline_follows_past_rows_with_summaries_at_their_height() {
     let plain = super::outline_row_h(false);
     let pair = super::outline_row_h(true);
     assert!(pair > plain, "{pair} over {plain}");
-    assert_eq!(app.outline_offset(v, "second", 0), Some(2.0 * plain));
+    assert_eq!(
+        app.outline_offset(v, "second", crate::explain::As::Function(0)),
+        Some(2.0 * plain)
+    );
     for node in [
         crate::explain::Node::Type {
             file: abs.clone(),
@@ -34538,11 +34363,15 @@ fn the_outline_follows_past_rows_with_summaries_at_their_height() {
                 prompt_hash: 1,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
     }
     let v = app.proj.panes[0].as_ref().unwrap();
-    assert_eq!(app.outline_offset(v, "second", 0), Some(2.0 * pair));
+    assert_eq!(
+        app.outline_offset(v, "second", crate::explain::As::Function(0)),
+        Some(2.0 * pair)
+    );
 }
 
 /// A summary's first sentence is of its first line: one that breaks before
@@ -34689,6 +34518,7 @@ fn probe_the_margin() {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     let long = "Runs a top-`k` similarity search over `self.storage`: it normalizes `query` with \
                 `normalize`, scores every row through `dot_product`, drops the ones under \
@@ -34906,6 +34736,7 @@ fn a_summary_full_of_code_is_whole_in_a_narrow_margin() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.show_explanation(node.clone());
@@ -34930,6 +34761,7 @@ fn a_summary_full_of_code_is_whole_in_a_narrow_margin() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.show_explanation(node);
@@ -34953,6 +34785,7 @@ fn a_summary_longer_than_the_margin_scrolls_over_its_actions() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.show_explanation(node);
@@ -35011,6 +34844,7 @@ fn the_carets_card_is_not_pushed_down_by_the_note_above() {
                 prompt_hash: 1,
                 detail: None,
                 basis: None,
+                language: None,
             },
         );
     }
@@ -35150,6 +34984,7 @@ fn a_folders_card_has_the_raised_cards_actions() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let mut sim = sim_elem(super::explain_content(&app));
@@ -35229,6 +35064,7 @@ fn probe_explain_all_and_set_up() {
     };
     let sheet = |mode: SetupMode, servers: bool, explain: bool, census: Option<Census>| {
         Some(ProjectSetup {
+            language: "English".into(),
             mode,
             root: root.clone(),
             servers,
@@ -36350,6 +36186,7 @@ fn readme_overview_pressed(dir: &std::path::Path) {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     app.explain_cache_mut().insert(checkout.clone(), said);
     let _ = app.install_overview(readme_overview());
@@ -36760,6 +36597,7 @@ fn readme_weak_spot_pressed(dir: &std::path::Path) {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     app.explain_cache_mut().insert(node.clone(), said);
     let _ = app.show_explanation(node);
@@ -36832,6 +36670,7 @@ fn readme_links_said(
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     let to = links.to.iter();
     let to = to.map(|to| reason(to.explained.as_ref().expect("explained"), &to.name));
@@ -36948,6 +36787,7 @@ fn readme_fake_run(dir: &std::path::Path) {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     app.explain_cache_mut().insert(node, said);
     // A model that cannot be reached, behind a server that answers nothing:
@@ -37187,6 +37027,7 @@ fn readme_jump(dir: &std::path::Path) {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         };
         app.explain_cache_mut().insert(node, said);
     }
@@ -37432,6 +37273,7 @@ fn readme_walkthrough(dir: &std::path::Path) {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         };
         app.explain_cache_mut().insert(node, said);
     }
@@ -37689,6 +37531,7 @@ fn probe_the_readme_pictures() {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
 
     // ------------------------------------------------------------ hero
@@ -39098,6 +38941,7 @@ fn by_hand_the_roadmap_page_drawn_to_pictures() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         };
         let mut files: Vec<PathBuf> = app.proj.symbol_index_by_file.keys().cloned().collect();
         files.sort();
@@ -39642,4 +39486,520 @@ fn the_roadmap_page_draws_every_state_over_itself() {
     let _ = app.update(Message::Road(RoadMsg::Enter(stop)));
     assert_eq!(app.proj.road.path.len(), 1, "inside the stop pressed");
     assert_eq!(app.proj.road.trail.len(), 2);
+}
+
+/// The pointer over a window, its left button pressed and let go and the
+/// frames that pass with it still, sixty a second: what a drag is made of.
+struct Dragging {
+    window: Driven,
+    now: std::time::Instant,
+    at: Point,
+}
+
+impl Dragging {
+    fn over(app: &App) -> Dragging {
+        Dragging {
+            window: Driven::new(app),
+            now: std::time::Instant::now(),
+            at: Point::ORIGIN,
+        }
+    }
+
+    fn send(&mut self, app: &mut App, events: &[Event]) {
+        self.now += std::time::Duration::from_millis(16);
+        let cursor = mouse::Cursor::Available(self.at);
+        let _ = self.window.send_at(app, events, cursor, self.now);
+    }
+
+    fn press(&mut self, app: &mut App, at: Point) {
+        self.at = at;
+        let pressed = mouse::Event::ButtonPressed(mouse::Button::Left);
+        self.send(app, &[Event::Mouse(pressed)]);
+    }
+
+    fn move_to(&mut self, app: &mut App, at: Point) {
+        self.at = at;
+        self.send(
+            app,
+            &[Event::Mouse(mouse::Event::CursorMoved { position: at })],
+        );
+    }
+
+    fn release(&mut self, app: &mut App) {
+        let up = mouse::Event::ButtonReleased(mouse::Button::Left);
+        self.send(app, &[Event::Mouse(up)]);
+        // As the window's own listener tells it (`shell`).
+        let _ = app.update(Message::Editor(EditorMsg::SelectEnd));
+    }
+
+    /// `frames` pass, the pointer still.
+    fn wait(&mut self, app: &mut App, frames: usize) {
+        for _ in 0..frames {
+            self.send(app, &[]);
+        }
+    }
+
+    fn scrolled(&mut self, app: &App) -> Vector {
+        let code = super::code_scroll_id(app.proj.active);
+        self.window.scrolled(app, code).expect("the code on screen")
+    }
+}
+
+/// The lines (from 0) of `app`'s code a selection runs from and to.
+fn selected(app: &App) -> Option<((usize, usize), (usize, usize))> {
+    app.active_viewer().and_then(|v| v.selection_ordered())
+}
+
+/// Text dragged over past the code's edge goes on: the view scrolls after
+/// the pointer held there — out of the window, still — and what scrolls in
+/// is selected, down to the file's last line and back up to its first. The
+/// drag did nothing there: the pointer out of the code was one it was not
+/// told the place of.
+#[test]
+fn a_drag_past_the_codes_edge_scrolls_on_and_selects() {
+    let mut app = reader_app();
+    let mut drag = Dragging::over(&app);
+    drag.press(&mut app, Point::new(400.0, 300.0));
+    let from = app.active_viewer().unwrap().caret.expect("placed");
+    drag.move_to(&mut app, Point::new(420.0, 400.0));
+    drag.wait(&mut app, 5);
+    assert_eq!(drag.scrolled(&app).y, 0.0, "inside, it is still");
+
+    // Under the window, held.
+    drag.move_to(&mut app, Point::new(420.0, WINDOW.height + 20.0));
+    drag.wait(&mut app, 30);
+    let (half, reached) = (drag.scrolled(&app).y, selected(&app).unwrap());
+    assert!(half > 60.0, "it went on by itself: {half}");
+    assert_eq!(reached.0, from, "from where it began");
+    let lh = app.line_height();
+    let v = app.active_viewer().unwrap();
+    let foot = ((half + v.viewport_h) / lh) as usize;
+    assert!(
+        reached.1.0.abs_diff(foot) <= 2,
+        "to the last line in view: {reached:?}, {foot}"
+    );
+    assert_eq!(reached.1.1, v.line_len(reached.1.0), "the whole of it");
+
+    // Further past the edge, faster.
+    drag.move_to(&mut app, Point::new(420.0, WINDOW.height + 300.0));
+    drag.wait(&mut app, 30);
+    let faster = drag.scrolled(&app).y - half;
+    assert!(faster > 2.0 * half, "{faster} after {half}");
+
+    // To the end of the file, and no further: not on into the room after.
+    drag.wait(&mut app, 400);
+    let last = app.active_viewer().unwrap().lines.len() - 1;
+    let end = (last, app.active_viewer().unwrap().line_len(last));
+    assert_eq!(selected(&app), Some((from, end)));
+    let v = app.active_viewer().unwrap();
+    let foot = drag.scrolled(&app).y + v.viewport_h;
+    let height = (last + 1) as f32 * lh;
+    assert!((foot - height).abs() < 1.0, "{foot} of {height}");
+
+    // And up, to the first.
+    drag.move_to(&mut app, Point::new(420.0, -300.0));
+    drag.wait(&mut app, 600);
+    assert_eq!(drag.scrolled(&app).y, 0.0);
+    assert_eq!(selected(&app), Some(((0, 0), from)));
+
+    // Let go, it is over.
+    drag.move_to(&mut app, Point::new(420.0, WINDOW.height + 300.0));
+    drag.release(&mut app);
+    let (at, held) = (drag.scrolled(&app), selected(&app));
+    drag.wait(&mut app, 10);
+    assert_eq!((drag.scrolled(&app), selected(&app)), (at, held));
+}
+
+/// The wheel turned with the button held takes the selection along, the
+/// pointer still; a press alone selects nothing, however the view then
+/// moves under it.
+#[test]
+fn the_wheel_takes_a_held_selection_along() {
+    let wheel = |y: f32| {
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y },
+        })
+    };
+    let mut app = reader_app();
+    let mut drag = Dragging::over(&app);
+    drag.press(&mut app, Point::new(400.0, 300.0));
+    let from = app.active_viewer().unwrap().caret.expect("placed");
+    drag.wait(&mut app, 3);
+    assert_eq!(selected(&app), None, "a press places the caret");
+    // The app's own scroll under a press: still no selection.
+    drag.window.deliver(
+        &mut app,
+        Message::Editor(EditorMsg::MinimapScrolled {
+            pane: 0,
+            fraction: 0.2,
+        }),
+    );
+    drag.wait(&mut app, 3);
+    assert!(drag.scrolled(&app).y > 0.0);
+    assert_eq!(selected(&app), None);
+
+    drag.send(&mut app, &[wheel(-600.0)]);
+    drag.wait(&mut app, 3);
+    let (a, b) = selected(&app).expect("the code scrolled in under it");
+    assert_eq!(a, from);
+    assert!(b.0 > from.0 + 20, "{b:?} from {from:?}");
+    drag.release(&mut app);
+
+    // Let go, the wheel only scrolls.
+    let held = selected(&app);
+    drag.send(&mut app, &[wheel(-600.0)]);
+    drag.wait(&mut app, 3);
+    assert_eq!(selected(&app), held);
+}
+
+/// A line longer than the view is gone along the same way, to its end and
+/// no further; and over a line that ends in view, nothing moves.
+#[test]
+fn a_drag_past_the_side_goes_along_a_long_line() {
+    let mut app = reader_app();
+    let long = format!("let long = \"{}\";", "x".repeat(400));
+    let source = format!("let short = 1;\n{long}\n");
+    let abs = app.active_viewer().unwrap().abs.clone();
+    let lines = crate::highlight::plain_lines(&source);
+    let viewer = Viewer::new(
+        abs,
+        "src/lib.rs".into(),
+        Some("rust"),
+        Arc::new(source),
+        lines,
+    );
+    app.proj.panes[0] = Some(viewer);
+    let mut drag = Dragging::over(&app);
+    // The first line's place, by where a press on it lands.
+    let top = (80..300)
+        .step_by(4)
+        .find(|&y| {
+            drag.press(&mut app, Point::new(400.0, y as f32));
+            drag.release(&mut app);
+            app.active_viewer().unwrap().caret.is_some()
+        })
+        .expect("a line") as f32
+        + 2.0;
+    let lh = app.line_height();
+    let side = WINDOW.width + 60.0;
+    drag.press(&mut app, Point::new(100.0, top));
+    drag.move_to(&mut app, Point::new(side, top));
+    drag.wait(&mut app, 60);
+    assert_eq!(drag.scrolled(&app).x, 0.0, "it ends in view");
+    assert_eq!(selected(&app).unwrap().1, (0, "let short = 1;".len()));
+    drag.move_to(&mut app, Point::new(side, top + lh));
+    drag.wait(&mut app, 600);
+    assert_eq!(selected(&app).unwrap().1, (1, long.len()));
+    let along = drag.scrolled(&app).x;
+    assert!(along > 1000.0, "{along}");
+    drag.wait(&mut app, 10);
+    assert_eq!(drag.scrolled(&app).x, along, "no further");
+    drag.move_to(&mut app, Point::new(-200.0, top + lh));
+    drag.wait(&mut app, 600);
+    assert_eq!(drag.scrolled(&app).x, 0.0);
+}
+
+/// A past revision's text is dragged over as the file's is.
+#[test]
+fn a_drag_past_the_edge_of_a_past_revision_scrolls_it() {
+    let mut app = split_with_history();
+    assert!(crate::ui::time_travel_on_screen(&app).is_some());
+    let mut drag = Dragging::over(&app);
+    drag.press(&mut app, Point::new(320.0, 300.0));
+    drag.move_to(&mut app, Point::new(330.0, WINDOW.height + 40.0));
+    drag.wait(&mut app, 40);
+    assert!(drag.scrolled(&app).y > 60.0);
+    let past = app.proj.time_travel.as_ref().unwrap().viewer.as_ref();
+    let (a, b) = past.unwrap().selection_ordered().expect("selected");
+    assert!(b.0 > a.0 + 20, "{a:?} to {b:?}");
+}
+
+/// ⌘A selects the whole file, where it stays, and a field's ⌘A is the
+/// field's own.
+#[test]
+fn select_all_takes_the_file_and_leaves_a_field_its_own() {
+    use keyboard::{Key, Modifiers};
+    let select_all = |window: &mut Driven, app: &mut App| {
+        window.key(app, Key::Character("a".into()), Modifiers::COMMAND)
+    };
+    let mut app = reader_app();
+    let mut window = Driven::new(&app);
+    window.deliver(
+        &mut app,
+        Message::Editor(EditorMsg::MinimapScrolled {
+            pane: 0,
+            fraction: 0.5,
+        }),
+    );
+    let at = window.scrolled(&app, super::code_scroll_id(0));
+    select_all(&mut window, &mut app);
+    let v = app.active_viewer().unwrap();
+    let last = v.lines.len() - 1;
+    assert_eq!(selected(&app), Some(((0, 0), (last, v.line_len(last)))));
+    assert_eq!(v.selected_text().as_deref(), Some(v.source.as_str()));
+    assert_eq!(window.scrolled(&app, super::code_scroll_id(0)), at);
+
+    // In the find bar, its own text is what is selected.
+    app.active_viewer_mut().unwrap().selection = None;
+    window.deliver(&mut app, Message::Editor(EditorMsg::FindOpened));
+    window.deliver(
+        &mut app,
+        Message::Editor(EditorMsg::FindQueryChanged("value".into())),
+    );
+    window.focus(&app, super::find_input_id());
+    let status = select_all(&mut window, &mut app);
+    assert_eq!(status, iced::event::Status::Captured);
+    assert_eq!(selected(&app), None, "the code behind the field");
+}
+
+/// A little Lean file with one of everything Clew explains in it.
+const LEAN_OF_ALL: &str = "\
+/-- The numbers. -/
+inductive N where
+  | zero : N
+  | succ (n : N) : N
+
+namespace N
+
+def add : N → N → N
+  | m, zero => m
+  | m, succ n => succ (add m n)
+
+theorem zero_add (n : N) : add N.zero n = n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [add, ih]
+
+instance : Add N := ⟨add⟩
+
+axiom choose : N
+
+example : add zero zero = zero := rfl
+
+example : add zero (succ zero) = succ zero := rfl
+
+notation \"𝟎\" => N.zero
+
+end N
+";
+
+/// A theorem, an inductive type and every other block of a Lean file is
+/// explained from its code as a function is: the caret in it shows its
+/// note, under its own kind, and Explain there is of it — between two, of
+/// the file. Only functions were looked for: of a theorem the menu said
+/// there was no function to explain.
+#[tokio::test]
+async fn every_block_of_a_lean_file_is_explained_from_the_code() {
+    use crate::explain::Node;
+    let (mut app, abs) = lean_reader(LEAN_OF_ALL, (0, 0)).await;
+    let viewer = app.proj.panes[0].as_mut().unwrap();
+    viewer.symbols = clew_core::outline::extract(LEAN_OF_ALL, "lean");
+    viewer.viewport_h = 700.0;
+    app.lean_goals_offered = true;
+    app.margin_tab = crate::MarginTab::Notes;
+    let fun = |name: &str| Node::Function {
+        file: abs.clone(),
+        name: name.into(),
+        ordinal: 0,
+    };
+    let of_type = |name: &str, ordinal| Node::Type {
+        file: abs.clone(),
+        name: name.into(),
+        ordinal,
+    };
+    let file = Node::File(abs.clone());
+    // The start of a line in it, what it is, what its note says it is.
+    let cases = [
+        ("  | zero : N", of_type("N", 0), "inductive type, line 2"),
+        ("  | m, zero", fun("add"), "function, line 8"),
+        ("  induction n", fun("zero_add"), "theorem, line 12"),
+        ("instance", of_type("Add N", 0), "instance, line 17"),
+        ("axiom", of_type("choose", 0), "axiom, line 19"),
+        (
+            "example : add zero zero",
+            of_type("example", 0),
+            "example, line 21",
+        ),
+        (
+            "example : add zero (",
+            of_type("example", 1),
+            "example, line 23",
+        ),
+        ("notation", of_type("𝟎", 0), "notation, line 25"),
+        ("namespace", file.clone(), ""),
+    ];
+    for (_, node, _) in &cases {
+        let cached = crate::explain::Cached {
+            calls: Vec::new(),
+            summary: format!("Said of {node:?}."),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+            language: None,
+        };
+        app.proj.explain.cache.insert(node.clone(), cached);
+    }
+    for (start, node, said) in &cases {
+        let line = LEAN_OF_ALL
+            .lines()
+            .position(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("{start}"));
+        app.proj.panes[0].as_mut().unwrap().caret = Some((line, 0));
+        assert_eq!(app.cursor_target().as_ref(), Some(node), "{start}");
+        // The note beside it, by its kind.
+        let _ = app.sync_reading_context();
+        assert_eq!(app.proj.explain.view.as_ref(), Some(node), "{start}");
+        if !said.is_empty() {
+            let mut sim = sim_of(&app);
+            assert!(shows(&mut sim, said), "{said}");
+            // A type is called by nothing: its note offers no Calls.
+            let calls = matches!(node, Node::Function { .. });
+            assert_eq!(shows(&mut sim, "Calls"), calls, "{start}");
+        }
+        // And Explain in the menu over it.
+        app.proj.explain.view = None;
+        app.status.clear();
+        let _ = app.explain_symbol_at(abs.clone(), line + 1);
+        assert_eq!(app.proj.explain.view.as_ref(), Some(node), "{start}");
+        assert_eq!(app.status, "", "{start}");
+    }
+}
+
+/// The blocks of every language are explained from the code, not Lean's
+/// alone: the caret in a struct, an interface, a macro, a module gives that
+/// one's note, under its own word; in a Rust `impl`, between its methods,
+/// the note of the type it is of.
+#[test]
+fn every_languages_blocks_are_explained_from_the_code() {
+    use crate::explain::Node;
+    const RUST: &str = "struct S {\n    a: u8,\n}\n\nimpl S {\n    // Between its methods.\n\n    fn f(&self) {\n        g();\n    }\n}\n\nimpl std::fmt::Debug for Elsewhere {\n    // Not of a type here.\n}\n\nmacro_rules! m {\n    () => {};\n}\n\nmod inner {\n    use super::S;\n\n    pub enum E {\n        A,\n    }\n}\n";
+    const TS: &str = "interface Shape {\n  sides: number;\n}\n\ntype Pair = {\n  left: number;\n};\n\nenum Kind {\n  Round,\n}\n\nclass Box {\n  open() {\n    return 1;\n  }\n}\n\nconst table = {\n  a: 1,\n  b: 2,\n};\n";
+    const GO: &str = "package p\n\ntype S struct {\n\tA int\n}\n\ntype I interface {\n\tF()\n}\n";
+    const SWIFT: &str =
+        "struct S {\n  var a: Int\n}\n\nextension S {\n  // Adds.\n  func k() {}\n}\n";
+    // A line in it, what it is and which of its name; what its note says.
+    type Block = (&'static str, &'static str, u32, &'static str);
+    let cases: [(&str, &str, &str, &[Block]); 4] = [
+        (
+            "a.rs",
+            "rust",
+            RUST,
+            &[
+                ("    a: u8", "S", 0, "struct, line 1"),
+                ("    // Between", "S", 0, ""),
+                ("    () => {}", "m", 0, "macro, line 17"),
+                ("    use super", "inner", 0, "module, line 21"),
+                ("        A,", "E", 0, "enum, line 24"),
+            ],
+        ),
+        (
+            "a.ts",
+            "typescript",
+            TS,
+            &[
+                ("  sides", "Shape", 0, "interface, line 1"),
+                ("  left", "Pair", 0, "type, line 5"),
+                ("  Round", "Kind", 0, "enum, line 9"),
+                ("class Box", "Box", 0, "class, line 13"),
+                ("  b: 2", "table", 0, "constant, line 19"),
+            ],
+        ),
+        (
+            "a.go",
+            "go",
+            GO,
+            &[
+                ("\tA int", "S", 0, "type, line 3"),
+                ("\tF()", "I", 0, "type, line 7"),
+            ],
+        ),
+        (
+            "a.swift",
+            "swift",
+            SWIFT,
+            &[
+                ("  var a", "S", 0, "struct, line 1"),
+                ("  // Adds", "S", 1, "extension, line 5"),
+            ],
+        ),
+    ];
+    for (file, lang, source, blocks) in cases {
+        let mut app = reader_app();
+        app.show_right_panel = true;
+        let abs = app.active_viewer().unwrap().abs.with_file_name(file);
+        let lines = crate::highlight::plain_lines(source);
+        let mut viewer = Viewer::new(
+            abs.clone(),
+            file.into(),
+            Some(lang),
+            Arc::new(source.to_string()),
+            lines,
+        );
+        viewer.symbols = clew_core::outline::extract(source, lang);
+        viewer.viewport_h = 700.0;
+        app.proj.panes[0] = Some(viewer);
+        app.margin_tab = crate::MarginTab::Notes;
+        for (start, name, ordinal, said) in blocks {
+            let node = Node::Type {
+                file: abs.clone(),
+                name: (*name).into(),
+                ordinal: *ordinal,
+            };
+            let cached = crate::explain::Cached {
+                calls: Vec::new(),
+                summary: format!("Said of {name} {ordinal}."),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+                language: None,
+            };
+            app.proj.explain.cache.insert(node.clone(), cached);
+            let line = source.lines().position(|l| l.starts_with(start));
+            let line = line.unwrap_or_else(|| panic!("{file}: {start}"));
+            app.proj.panes[0].as_mut().unwrap().caret = Some((line, 0));
+            assert_eq!(app.cursor_target(), Some(node.clone()), "{file}: {start}");
+            let _ = app.sync_reading_context();
+            assert_eq!(app.proj.explain.view, Some(node), "{file}: {start}");
+            if !said.is_empty() {
+                let mut sim = sim_of(&app);
+                assert!(shows(&mut sim, said), "{file}: {said}");
+            }
+        }
+        // The implementation of a type declared elsewhere: the file's.
+        if let Some(line) = source.lines().position(|l| l.starts_with("    // Not of")) {
+            app.proj.panes[0].as_mut().unwrap().caret = Some((line, 0));
+            assert_eq!(app.cursor_target(), Some(Node::File(abs)), "{file}");
+        }
+    }
+}
+
+/// `N.zero` is one name, drawn in one hand: in what a theorem states, where
+/// the file tells that `N` is defined, and in a goal, where its own
+/// variables do. *N* was drawn slanted, a variable, and `.zero` upright.
+#[tokio::test]
+async fn a_name_of_the_files_own_is_drawn_in_one_hand() {
+    use clew_core::lsp::client::LeanGoal;
+    let line = LEAN_OF_ALL
+        .lines()
+        .position(|l| l.starts_with("theorem"))
+        .unwrap();
+    let (mut app, abs) = lean_reader(LEAN_OF_ALL, (line, 2)).await;
+    app.proj.panes[0].as_mut().unwrap().symbols = clew_core::outline::extract(LEAN_OF_ALL, "lean");
+    let _ = app.update(Message::Noop);
+    let _ = app.math_settle();
+    let rows = app.proj.lean_statement.as_ref().unwrap().rows();
+    let (_, states) = rows.last().expect("a target");
+    assert_eq!(states.lean, "add N.zero n = n");
+    let tex = states.tex().expect("read");
+    assert!(tex.contains("\\mathrm{N}.\\mathrm{zero}"), "{tex}");
+    assert!(tex.contains("n"), "{tex}");
+
+    app.proj.lean_goals = Some(asking_goals(&abs, (line, 2), 7));
+    let goal = "case succ\nn : N\nih : add N.zero n = n\n⊢ add N.zero (N.succ n) = N.succ n";
+    let answer = LeanGoal::Tactic(vec![goal.into()], None);
+    for (_, term) in app.lean_math.answer_rows(&answer) {
+        let tex = term.tex().expect("read");
+        assert!(tex.contains("\\mathrm{N}"), "{tex}");
+        assert!(!tex.contains("N."), "{tex}");
+    }
 }

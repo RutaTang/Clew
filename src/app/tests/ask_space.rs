@@ -25,6 +25,7 @@ fn indexed_ask(tag: &str) -> (App, embed::Space, DataDirOverride) {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     (app, space, hold)

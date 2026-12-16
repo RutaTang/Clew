@@ -16,9 +16,9 @@
 //! holds is kept only while the codes are up, or while [`heard::gather`]
 //! reads the window.
 //!
-//! The same marks are the stops of the keyboard's ring ([`super::ring`]):
-//! the window, at the root of its view ([`root`]), takes Tab and moves the
-//! ring among them and its fields.
+//! The same marks are the rows a menu's ring walks ([`super::ring`]): the
+//! window, at the root of its view ([`root`]), moves it among them with the
+//! arrows, and takes Tab, which goes between its input boxes.
 //!
 //! [`heard::gather`]: crate::ui::heard::gather
 
@@ -135,7 +135,7 @@ impl Reach {
 /// Each window's codes on screen, with what each does.
 type Dealt = HashMap<Option<window::Id>, Vec<(String, Message)>>;
 
-/// What the marks are up for: codes to type, or the keyboard's ring.
+/// What the marks are up for: codes to type, or a menu's ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Up<'a> {
     /// Jump mode's codes, with what has been typed of one.
@@ -282,7 +282,7 @@ pub(crate) fn layer(layer: Layer) {
 
 /// Whether what a control is called is kept as it is built
 /// ([`super::heard::name_of`]): while the codes or the ring are up, for the
-/// ring to say the name of the control it is on.
+/// ring to say the name of the row it is on.
 pub(crate) fn naming() -> bool {
     BUILD.with(|b| b.borrow().on)
 }
@@ -310,35 +310,6 @@ pub(crate) fn mark_named<'a>(
     message: Message,
     name: Option<String>,
 ) -> Element<'a, Message> {
-    mark_as(content, message, name, false)
-}
-
-/// [`mark`], for a control that shows a value — a drop-down — named by the
-/// field it is in and the value it shows ("Display language: English"),
-/// or by `label` and its value outside a field.
-pub(crate) fn mark_field<'a>(
-    content: impl Into<Element<'a, Message>>,
-    message: Message,
-    value: String,
-    label: Option<String>,
-) -> Element<'a, Message> {
-    let named = label.is_none();
-    let name = match label {
-        Some(label) if value.is_empty() => label,
-        Some(label) => crate::tr!("{label}: {value}", label = label, value = value),
-        None => value,
-    };
-    mark_as(content, message, Some(name), named)
-}
-
-/// A mark, `name`d — or by its press, as built — and, `in_field`, named by
-/// the field round it ahead of that.
-fn mark_as<'a>(
-    content: impl Into<Element<'a, Message>>,
-    message: Message,
-    name: Option<String>,
-    in_field: bool,
-) -> Element<'a, Message> {
     let content = content.into();
     if !wanted() {
         return content;
@@ -360,12 +331,11 @@ fn mark_as<'a>(
         layer,
         id,
         name,
-        in_field,
     })
 }
 
 /// `content`, said to be the part `tag` of the window — a layer, the
-/// title bar, the Files view's tree — for the ring's order ([`ring`]).
+/// Files view's tree — for the census of it ([`ring`]).
 pub(crate) fn scope<'a>(
     content: impl Into<Element<'a, Message>>,
     tag: ring::ScopeTag,
@@ -373,24 +343,6 @@ pub(crate) fn scope<'a>(
     Element::new(Scope {
         content: content.into(),
         tag,
-    })
-}
-
-/// `field`, named for the ring by what it asks for (`name`, its
-/// placeholder): the ring says it in the status bar as it says a
-/// control's name. Wrapped only while names are kept ([`naming`]); the
-/// same tree either way.
-pub(crate) fn field_named<'a>(
-    field: impl Into<Element<'a, Message>>,
-    name: &str,
-) -> Element<'a, Message> {
-    let content = field.into();
-    if !naming() || name.trim().is_empty() {
-        return content;
-    }
-    Element::new(FieldName {
-        content,
-        name: name.trim().to_string(),
     })
 }
 
@@ -405,9 +357,9 @@ pub(crate) struct OnTop {
 /// `view`, the whole of `window`, drawn with a code on each mark on screen
 /// while the codes are `up` — or the ring round the one it is on;
 /// `ask_large`, whether Ask is large over the window, leaving nothing under
-/// it to press; `tab`, whether the window's Tab is the ring's (not while
-/// the tutorial holds the keys, a shortcut is being typed for a command,
-/// or jump mode's codes are up); `top`, what is on top of it — what a
+/// it to press; `tab`, whether Tab and the arrows are the window's (not while
+/// the tutorial or a terminal holds the keys, a shortcut is being typed for
+/// a command, or jump mode's codes are up); `top`, what is on top of it — what a
 /// press reaches, a dialog with no control of its own as well as one with.
 pub(crate) fn root<'a>(
     view: Element<'a, Message>,
@@ -444,7 +396,6 @@ pub(crate) fn root<'a>(
         typed,
         ring,
         tab,
-        top,
         scene,
         reach,
         len: code_len(marks),
@@ -457,8 +408,8 @@ pub(crate) fn root<'a>(
     })
 }
 
-/// What pressing the control `window`'s ring is on sends, as its click
-/// sends; nothing while it is on a field (which holds the keys) or not up.
+/// What pressing the row `window`'s ring is on sends, as its click sends;
+/// nothing while it is not up.
 pub(crate) fn ring_press(window: Option<window::Id>) -> Option<Message> {
     PLACED.with(|p| {
         p.borrow()
@@ -467,25 +418,14 @@ pub(crate) fn ring_press(window: Option<window::Id>) -> Option<Message> {
     })
 }
 
-/// The field that held the keys in `window` when its ring came up from it
-/// — while the ring reaches it still: not under a dialog come up since.
-pub(crate) fn ring_from(window: Option<window::Id>) -> Option<iced::widget::Id> {
-    PLACED.with(|p| {
-        p.borrow()
-            .get(&window)
-            .filter(|placed| placed.from_here)
-            .and_then(|placed| placed.from.clone())
-    })
-}
-
-/// Which stop `window`'s ring is on.
+/// Which mark `window`'s ring is on.
 #[cfg(test)]
 pub(crate) fn ring_target(window: Option<window::Id>) -> Option<ring::StopKind> {
     PLACED.with(|p| p.borrow().get(&window).and_then(|placed| placed.target))
 }
 
-/// Where `window`'s ring is: its place among the stops, how many there
-/// are, and what pressing it sends.
+/// Where `window`'s ring is: its place among the rows, how many there are,
+/// and what pressing it sends.
 #[cfg(test)]
 pub(crate) fn ring_placed(
     window: Option<window::Id>,
@@ -568,7 +508,7 @@ pub(crate) fn dealt(window: Option<window::Id>) -> Vec<(String, Message)> {
 }
 
 /// The window, dealing codes to its marks as it is drawn; and the
-/// keyboard's ring, placed as it is laid out and moved by its Tab.
+/// keyboard's ring, placed as it is laid out and moved by its arrows.
 struct Root<'a> {
     content: Element<'a, Message>,
     window: Option<window::Id>,
@@ -576,15 +516,14 @@ struct Root<'a> {
     typed: Option<String>,
     /// The ring's: where the window asks it to be ([`Up::Ring`]).
     ring: Option<RingAsk>,
-    /// Whether the window's Tab is the ring's.
+    /// Whether Tab and the arrows are the window's.
     tab: bool,
-    /// The layer on top, whose marks a press reaches, and the dialog there.
-    top: Layer,
+    /// The dialog or menu on top, and the layers a press reaches.
     scene: Option<String>,
     reach: Reach,
     len: usize,
     /// A drop-down is open: the arrows walk its rows, not the ring; Tab
-    /// puts it away as the ring moves on.
+    /// puts it away.
     choosing: bool,
     /// Jump mode's: a menu is dropped over the window, whose rows alone
     /// have the codes (read as the window is laid out).
@@ -634,18 +573,9 @@ struct Mark<'a> {
     /// What its control is called, as it said when built (while the ring
     /// or the codes are up).
     name: Option<String>,
-    /// Whether the field round it names it, ahead of `name`
-    /// ([`mark_field`]).
-    in_field: bool,
 }
 
-/// A field, named to the ring's census ([`field_named`]).
-struct FieldName<'a> {
-    content: Element<'a, Message>,
-    name: String,
-}
-
-/// A part of the window, said to the ring's operations ([`scope`]).
+/// A part of the window, said to the census of it ([`scope`]).
 struct Scope<'a> {
     content: Element<'a, Message>,
     tag: ring::ScopeTag,
@@ -776,23 +706,86 @@ macro_rules! transparent_update {
 }
 
 impl Root<'_> {
-    /// The ring's stops in the window as laid out (`layout`), in its order.
-    fn stops(
+    /// What the keyboard goes between in the window as laid out (`layout`),
+    /// where a click reaches.
+    fn census(
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
         renderer: &iced::Renderer,
-    ) -> Vec<ring::Stop> {
+    ) -> ring::Census {
         let mut census = ring::Census::default();
         self.content
             .as_widget_mut()
             .operate(tree, layout, renderer, &mut census);
         let reach = self.reach;
-        ring::order(census.stops, |layer| reach.reaches(layer))
+        census.stops.retain(|s| reach.reaches(s.layer));
+        census
     }
 
-    /// The ring put on `stops[at]`: a field reached takes the keys (and
-    /// every other gives them up); a stop scrolled away is scrolled to.
+    /// The rows of the menu on top, which its ring walks.
+    fn rows(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+    ) -> Vec<ring::Stop> {
+        let mut stops = self.census(tree, layout, renderer).stops;
+        stops.retain(|s| matches!(s.kind, StopKind::Mark(_)));
+        stops
+    }
+
+    /// The input boxes Tab goes between: not the Files view's tree or the
+    /// terminal, which take keys as a field does, nor one under what floats
+    /// over the window.
+    fn inputs(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+    ) -> Vec<ring::Stop> {
+        let census = self.census(tree, layout, renderer);
+        let others = [super::files_tree_keys_id(), super::terminal::view_id()];
+        let mut stops = census.stops;
+        stops.retain(|s| match s.kind {
+            StopKind::Field { index, focused } => {
+                !s.id.as_ref().is_some_and(|id| others.contains(id))
+                    && (focused || !census.covered_fields.contains(&index))
+            }
+            StopKind::Mark(_) => false,
+        });
+        stops
+    }
+
+    /// Tab, or Shift-Tab (`forward` or not): from the input box holding the
+    /// keys to the next. With none holding them, the first of what is on
+    /// top and holds the window — a dialog; the window itself has the code
+    /// to read then, and Tab takes the keys from it for nothing.
+    fn tab(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        forward: bool,
+    ) -> bool {
+        let inputs = self.inputs(tree, layout, renderer);
+        let held = ring::focused(&inputs);
+        let to = match held {
+            Some(at) => ring::step(at, forward, inputs.len()),
+            None if self.reach.only.is_some() && !inputs.is_empty() => {
+                ring::start(forward, inputs.len())
+            }
+            None => return false,
+        };
+        if held == Some(to) {
+            return false;
+        }
+        self.put_on(tree, layout, renderer, &inputs[to]);
+        true
+    }
+
+    /// The keyboard put on `stop`: a field takes the keys, and every other
+    /// gives them up; one scrolled away is scrolled to.
     fn put_on(
         &mut self,
         tree: &mut Tree,
@@ -815,35 +808,20 @@ impl Root<'_> {
         }
     }
 
-    /// The ring kept at `at` among `stops`, asked `ask`, come up from the
-    /// field `from`: the window told where it is when `announce`.
-    fn keep(
-        &self,
-        ask: RingAsk,
-        at: Option<usize>,
-        stops: &[ring::Stop],
-        saved: Vec<ring::Saved>,
-        from: Option<iced::widget::Id>,
-        announce: bool,
-    ) {
-        let stop = at.and_then(|at| stops.get(at));
-        let from_here = from
-            .as_ref()
-            .is_some_and(|id| stops.iter().any(|s| s.id.as_ref() == Some(id)));
+    /// The ring kept at `at` among `rows`, asked `ask`: the window told
+    /// where it is when `announce`.
+    fn keep(&self, ask: RingAsk, at: Option<usize>, rows: &[ring::Stop], announce: bool) {
+        let row = at.and_then(|at| rows.get(at));
         let placed = ring::Placed {
             ask,
             at,
             #[cfg(test)]
-            count: stops.len(),
-            top: self.top,
-            saved,
-            target: stop.map(|s| s.kind),
-            key: at.and_then(|at| ring::key_at(stops, at)),
+            count: rows.len(),
+            target: row.map(|s| s.kind),
+            key: at.and_then(|at| ring::key_at(rows, at)),
             scene: self.scene.clone(),
-            from,
-            from_here,
-            press: stop.and_then(|s| s.press.clone()),
-            name: stop.and_then(|s| s.name.clone()),
+            press: row.and_then(|s| s.press.clone()),
+            name: row.and_then(|s| s.name.clone()),
             announce,
         };
         PLACED.with(|p| p.borrow_mut().insert(self.window, placed));
@@ -1053,35 +1031,24 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Root<'_> {
         let Some(ask) = self.ring else {
             return node;
         };
-        let stops = self.stops(tree, at, renderer);
+        let rows = self.rows(tree, at, renderer);
         let last = PLACED.with(|p| p.borrow().get(&self.window).cloned());
-        let (place, saved) =
-            ring::resolve(ask, &stops, self.top, self.scene.as_deref(), last.as_ref());
-        let key = place.and_then(|i| ring::key_at(&stops, i));
-        // Moved: on another stop, or asked anew (a first Tab). Asked to keep
-        // it where it is, it has not: a field the pointer focused since keeps
-        // the keys.
+        let place = ring::resolve(ask, &rows, self.scene.as_deref(), last.as_ref());
+        let key = place.and_then(|i| ring::key_at(&rows, i));
+        // Moved: on another row, or asked anew (↓ in a menu).
         let moved = last
             .as_ref()
             .is_none_or(|l| l.key != key || (ask != RingAsk::Kept && l.ask != ask));
-        // The same stop at another place (rows came in above it in a list
-        // scrolled to it): brought into view again, not said again.
+        // The same row at another place (rows came in above it): brought
+        // into view again, not said again.
         let shifted = last.as_ref().is_some_and(|l| l.at != place);
         if (moved || shifted)
-            && let Some(stop) = place.and_then(|i| stops.get(i)).cloned()
+            && let Some(row) = place.and_then(|i| rows.get(i)).cloned()
         {
-            self.put_on(tree, at, renderer, &stop);
+            self.put_on(tree, at, renderer, &row);
         }
-        // Come up from a field: the keys go back to it when the ring is put
-        // away by a key.
-        let from = match ask {
-            RingAsk::AfterFocused { .. } if last.as_ref().is_none_or(|l| l.ask != ask) => {
-                ring::focused(&stops).and_then(|f| stops[f].id.clone())
-            }
-            _ => last.as_ref().and_then(|l| l.from.clone()),
-        };
         let announce = moved || last.is_some_and(|l| l.announce);
-        self.keep(ask, place, &stops, saved, from, announce);
+        self.keep(ask, place, &rows, announce);
         node
     }
 
@@ -1104,80 +1071,37 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Root<'_> {
                 if self.tab && !(modifiers.command() || modifiers.control() || modifiers.alt()) =>
             {
                 let step = match key.as_ref() {
-                    keyboard::Key::Named(Named::Tab) => Some(!modifiers.shift()),
-                    // The arrows move the ring too, while no field holds
-                    // the keys (they are the field's then), nor a
-                    // drop-down is open (they walk its rows).
-                    keyboard::Key::Named(Named::ArrowDown | Named::ArrowRight)
-                        if !self.choosing =>
-                    {
-                        Some(true)
-                    }
-                    keyboard::Key::Named(Named::ArrowUp | Named::ArrowLeft) if !self.choosing => {
-                        Some(false)
-                    }
-                    _ => None,
-                };
-                let is_tab = matches!(key.as_ref(), keyboard::Key::Named(Named::Tab));
-                match (self.ring, step) {
-                    // The first Tab: the window puts the ring up — after the
-                    // field holding the keys, if one does, or the drop-down
-                    // open (`App::on_tab`), which it puts away.
-                    (None, Some(forward)) if is_tab => {
-                        let stops = self.stops(tree, layout, renderer);
-                        let field = ring::focused(&stops).is_some();
-                        shell.publish(Message::Window(crate::WindowMsg::TabPressed {
-                            forward,
-                            field,
-                        }));
+                    keyboard::Key::Named(Named::Tab) => {
+                        // An open drop-down is put away, nothing picked.
                         if self.choosing {
                             shell.publish(Message::Picker(crate::app::pickers::PickerMsg::Close));
+                        } else if self.tab(tree, layout, renderer, !modifiers.shift()) {
+                            shell.publish(Message::Window(crate::WindowMsg::InputTabbed));
+                            shell.request_redraw();
                         }
                         shell.capture_event();
                         return;
                     }
-                    // Tab from an open drop-down puts it away, nothing
-                    // picked, and moves on from it.
-                    _ if is_tab && self.choosing => {
-                        shell.publish(Message::Picker(crate::app::pickers::PickerMsg::Close));
+                    // The arrows walk the menu the ring is in, unless a
+                    // drop-down is open: they walk its rows then.
+                    _ if self.ring.is_none() || self.choosing => None,
+                    keyboard::Key::Named(Named::ArrowDown | Named::ArrowRight) => Some(true),
+                    keyboard::Key::Named(Named::ArrowUp | Named::ArrowLeft) => Some(false),
+                    _ => None,
+                };
+                if let Some(forward) = step {
+                    let rows = self.rows(tree, layout, renderer);
+                    if !rows.is_empty() {
+                        let from = PLACED.with(|p| p.borrow().get(&self.window)?.at);
+                        let to = from.map_or_else(
+                            || ring::start(forward, rows.len()),
+                            |at| ring::step(at, forward, rows.len()),
+                        );
+                        self.put_on(tree, layout, renderer, &rows[to]);
+                        self.keep(RingAsk::Kept, Some(to), &rows, true);
                     }
-                    _ => {}
-                }
-                if let Some(ask) = self.ring {
-                    let stops = self.stops(tree, layout, renderer);
-                    let held = ring::focused(&stops);
-                    match step {
-                        Some(forward) if is_tab || held.is_none() => {
-                            let last = PLACED.with(|p| p.borrow().get(&self.window).cloned());
-                            if !stops.is_empty() {
-                                let from = held.or(last.as_ref().and_then(|l| l.at));
-                                let to = from
-                                    .map_or(if forward { 0 } else { stops.len() - 1 }, |f| {
-                                        ring::step(f, forward, stops.len())
-                                    });
-                                let stop = stops[to].clone();
-                                self.put_on(tree, layout, renderer, &stop);
-                                let (saved, from) =
-                                    last.map(|l| (l.saved, l.from)).unwrap_or_default();
-                                self.keep(RingAsk::Kept, Some(to), &stops, saved, from, true);
-                                let _ = ask;
-                            }
-                            shell.capture_event();
-                            shell.request_redraw();
-                        }
-                        // A field holds the keys: what is typed is its,
-                        // and the ring is put away. Not Esc: that puts the
-                        // ring away and does nothing else, wherever the
-                        // ring is (the window's key handler, which the
-                        // field passes it on to).
-                        _ if held.is_some()
-                            && !matches!(key.as_ref(), keyboard::Key::Named(Named::Escape)) =>
-                        {
-                            shell.publish(Message::Window(crate::WindowMsg::RingEnd));
-                            ended = true;
-                        }
-                        _ => {}
-                    }
+                    shell.capture_event();
+                    shell.request_redraw();
                 }
             }
             // A press of the pointer puts the codes away, as it does the
@@ -1465,28 +1389,6 @@ impl overlay::Overlay<Message, iced::Theme, iced::Renderer> for Over<'_> {
     }
 }
 
-impl Widget<Message, iced::Theme, iced::Renderer> for FieldName<'_> {
-    transparent!();
-    transparent_layout!();
-    transparent_update!();
-    transparent_draw!();
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &iced::Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        let bounds = layout.bounds();
-        operation.custom(None, bounds, &mut ring::FieldNamed(Some(self.name.clone())));
-        self.content
-            .as_widget_mut()
-            .operate(tree, layout, renderer, operation);
-        operation.custom(None, bounds, &mut ring::FieldNamed(None));
-    }
-}
-
 impl Widget<Message, iced::Theme, iced::Renderer> for Scope<'_> {
     transparent!();
     transparent_update!();
@@ -1546,7 +1448,6 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Mark<'_> {
                 layer: self.layer,
                 press: self.message.clone(),
                 name: self.name.clone(),
-                in_field: self.in_field,
             },
         );
         self.content

@@ -2031,7 +2031,7 @@ fn route(event: iced::Event, status: iced::event::Status, window: window::Id) ->
             learn_latin(&modified_key, physical_key);
             // A held Enter presses once: its repeats pressed again what the
             // first had just put up — the sheet a command opened, its main
-            // button, unread — or the ring's control over and over.
+            // button, unread — or a menu's row over and over.
             if repeat
                 && matches!(
                     key.as_ref(),

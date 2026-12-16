@@ -303,7 +303,7 @@ impl App {
         let enclosing = |line1: usize| {
             v.symbols
                 .iter()
-                .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
+                .filter(|s| outline::is_callable(&s.kind))
                 .filter(|s| s.line <= line1 && line1 <= s.end_line)
                 .min_by_key(|s| s.end_line.saturating_sub(s.line))
                 .map(|s| (s.line, s.name.clone()))
@@ -1805,6 +1805,39 @@ impl App {
         Task::none()
     }
 
+    /// The code goes on after a selection dragged past its edge: in the
+    /// pane, or in the past revision that stands in it, which scrolls by
+    /// the same name.
+    fn on_drag_scrolled(&mut self, pane: usize, by: iced::Vector) -> Task<Message> {
+        if !self.selecting || pane != self.proj.active {
+            return Task::none();
+        }
+        operation::scroll_by(
+            ui::code_scroll_id(pane),
+            AbsoluteOffset { x: by.x, y: by.y },
+        )
+    }
+
+    /// All of the file in view selected — the past revision's, where one
+    /// stands in its place. The caret and the view stay where they are.
+    fn on_select_all(&mut self) -> Task<Message> {
+        if !ui::code_on_screen(self) {
+            return Task::none();
+        }
+        if ui::time_travel_on_screen(self).is_some() {
+            let past = self.proj.time_travel.as_mut();
+            if let Some(v) = past.and_then(|t| t.viewer.as_mut()) {
+                v.select_all();
+            }
+            return self.reader_selected_in_history();
+        }
+        self.code_jump = None;
+        if let Some(v) = self.active_viewer_mut() {
+            v.select_all();
+        }
+        Task::none()
+    }
+
     pub(crate) fn on_copy_selection(&mut self) -> Task<Message> {
         // In time travel, copy the historical selection, not the live one —
         // while the session is on screen: off it, the reader is copying from
@@ -2504,6 +2537,7 @@ impl App {
             EditorMsg::ClosePane(pane) => self.on_close_pane(pane),
             EditorMsg::SelectStart { pane, line, col } => self.on_select_start(pane, line, col),
             EditorMsg::SelectDrag { pane, line, col } => self.on_select_drag(pane, line, col),
+            EditorMsg::DragScrolled { pane, by } => self.on_drag_scrolled(pane, by),
             EditorMsg::SelectEnd => {
                 self.selecting = false;
                 Task::none()
@@ -2516,6 +2550,7 @@ impl App {
                 self.reader_moved_caret(pane);
                 Task::none()
             }
+            EditorMsg::SelectAll => self.on_select_all(),
             EditorMsg::CopySelection => self.on_copy_selection(),
             EditorMsg::ToggleDiff => self.on_toggle_diff(),
             EditorMsg::DiffLoaded {

@@ -367,6 +367,7 @@ fn going_back_to_the_service_finds_its_index() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let nodes = app.gather_embed_nodes();
@@ -438,6 +439,7 @@ fn choosing_another_source_stops_the_build_running() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let build = app.update(Message::Semantic(SemanticMsg::BuildIndex));

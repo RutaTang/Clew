@@ -483,6 +483,7 @@ fn an_explained_type_says_what_it_is_and_what_each_use_is_for() {
         prompt_hash: 1,
         detail: None,
         basis: None,
+        language: None,
     };
     let why = |file: &Path, name: &str, why: &str| explain::CallWhy {
         to: explain::call_key(file, name, 0),

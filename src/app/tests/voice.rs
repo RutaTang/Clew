@@ -3258,6 +3258,7 @@ fn a_button_said_before_it_can_be_pressed_says_why() {
     let (mut app, script, _) = voice_app("voice-setup-looking", "");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     app.setup = Some(ProjectSetup {
+        language: "English".into(),
         mode: SetupMode::Manage,
         root: root.clone(),
         servers: true,

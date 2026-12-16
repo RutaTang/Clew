@@ -1895,7 +1895,9 @@ fn kind_ink(t: &TokenColors, kind: &str) -> Option<u32> {
         "module" | "implementation" | "instance" | "suite" => Some(t.keyword),
         "rule" => Some(t.type_),
         "field" => Some(t.property),
-        "constant" | "static" | "variant" | "theorem" | "example" | "axiom" => Some(t.number),
+        "constant" | "static" | "variant" | "constructor" | "theorem" | "example" | "axiom" => {
+            Some(t.number)
+        }
         _ => None,
     }
 }

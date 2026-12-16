@@ -96,6 +96,7 @@ impl App {
         };
         // What waited in a pass this session waits no more (`explain::Pass`).
         let waited = self.proj.explain.waited.clone();
+        let language = self.explain_language();
         let ai = self.ai_client();
         let stop = crate::app::tasks::StopPass::default();
         self.proj.explain.stop = Some(stop.clone());
@@ -164,7 +165,7 @@ impl App {
                         }
                         None => gather_explain_inputs(listed, gather_root, &prev),
                     };
-                    inputs.map(|inputs| (inputs, prev))
+                    inputs.map(|inputs| (explain::Inputs { language, ..inputs }, prev))
                 })
                 .await
                 .unwrap_or_else(|_| {
@@ -187,6 +188,19 @@ impl App {
             previous.abort();
         }
         task
+    }
+
+    /// The language this project's explanations are written in, by its
+    /// English name: the one chosen for Explain All, else the one most of
+    /// them are in, else the interface's. A code change, or Explain on one
+    /// note, writes in it too: a project's notes are in one language.
+    pub(crate) fn explain_language(&self) -> String {
+        let explain = &self.proj.explain;
+        explain
+            .language
+            .clone()
+            .or_else(|| explain::languages_of(&explain.cache).into_iter().next())
+            .unwrap_or_else(|| crate::i18n::current().english_name().to_string())
     }
 
     /// Cancel the running explain pass: it makes no more calls, and what it
@@ -847,7 +861,7 @@ impl App {
         let sym = v
             .symbols
             .iter()
-            .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
+            .filter(|s| outline::is_callable(&s.kind))
             .filter(|s| s.line <= line1 && line1 <= s.end_line)
             .min_by_key(|s| s.end_line.saturating_sub(s.line))?;
         let added = (sym.line.saturating_sub(1)..sym.end_line)
@@ -855,32 +869,47 @@ impl App {
         added.then(|| sym.name.clone())
     }
 
-    /// The explanation target for the active pane's caret: the innermost
-    /// function/method it sits in, or the file itself when it's between
-    /// functions. Drives the always-on explanation panel.
+    /// The explanation target for the active pane's caret: what it sits in
+    /// that has an explanation of its own ([`explain::explained_as`]) — a
+    /// function, a theorem, a type — or the file itself when it's between
+    /// them. Drives the always-on explanation panel.
     pub(crate) fn cursor_target(&self) -> Option<explain::Node> {
         let v = self.active_viewer()?;
         let line1 = v.caret.map(|(l, _)| l + 1)?;
-        let sym = v
-            .symbols
-            .iter()
-            .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
-            .filter(|s| s.line <= line1 && line1 <= s.end_line)
-            .min_by_key(|s| s.end_line.saturating_sub(s.line));
-        Some(match sym {
-            Some(sym) => explain::Node::Function {
-                file: v.abs.clone(),
-                name: sym.name.clone(),
-                ordinal: outline::fn_ordinal(&v.symbols, sym),
-            },
-            None => explain::Node::File(v.abs.clone()),
-        })
+        Some(self.node_at(v, line1))
     }
 
-    /// Show the pre-built explanation for the innermost function/method whose
-    /// span contains `line1` (1-based) in `file`. Used by the Outline Cmd+click
-    /// and the code context menu. Everything is explained at project startup, so
-    /// this is a pure show — no on-demand generation.
+    /// What line `line1` (1-based) of `v` is in that has an explanation of
+    /// its own, or the file. In a Rust `impl` or a Haskell `instance`,
+    /// between its methods, the type it is of, where the file declares it:
+    /// the block has no explanation but its methods' and that.
+    fn node_at(&self, v: &Viewer, line1: usize) -> explain::Node {
+        if let Some((index, explained)) = explain::explained_at(&v.abs, &v.symbols, line1) {
+            return explained.node(&v.abs, &v.symbols[index].name);
+        }
+        let groups = self.outline_groups(v);
+        let of = groups
+            .iter()
+            .filter(|block| (block.line..=block.end_line).contains(&line1))
+            .min_by_key(|block| block.end_line - block.line)
+            .map(|block| type_of_block(&block.label));
+        of.and_then(|name| {
+            let index = v
+                .symbols
+                .iter()
+                .position(|s| s.name == name && outline::TYPE_KINDS.contains(&s.kind.as_str()))?;
+            explain::explained_as(&v.abs, &v.symbols)[index]
+                .map(|explained| explained.node(&v.abs, name))
+        })
+        .unwrap_or_else(|| explain::Node::File(v.abs.clone()))
+    }
+
+    /// Explain what line `line1` (1-based) of `file` is in, as the margin
+    /// follows the caret ([`cursor_target`](Self::cursor_target)): the
+    /// function, the theorem or the type, or the file where it is in none.
+    /// Used by the Outline Cmd+click and the code context menu. (Only a
+    /// function was looked for: of a Lean theorem, an inductive type or a
+    /// class, the menu said there was no function here to explain.)
     pub(crate) fn explain_symbol_at(&mut self, file: PathBuf, line1: usize) -> Task<Message> {
         self.show_right_panel = true; // explicit action → reveal the panel
         let found = self
@@ -889,34 +918,14 @@ impl App {
             .iter()
             .flatten()
             .find(|v| v.abs == file)
-            .and_then(|v| {
-                v.symbols
-                    .iter()
-                    .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
-                    .filter(|s| s.line <= line1 && line1 <= s.end_line)
-                    .min_by_key(|s| s.end_line.saturating_sub(s.line)) // innermost span
-                    .map(|s| (s.name.clone(), outline::fn_ordinal(&v.symbols, s)))
-            });
-        match found {
-            Some((name, ordinal)) => {
-                let node = explain::Node::Function {
-                    file,
-                    name,
-                    ordinal,
-                };
-                // Its explanation, as the file's Explain gives the file's:
-                // shown, and written — this function alone, one call — when
-                // it has none. It used to write the block walkthrough, which
-                // the card showed under the function's name as if it were
-                // the function's explanation, a few lines of it, cut off; the
-                // walkthrough is View → Explanation in blocks.
-                self.on_explain_node(node)
-            }
-            None => {
-                self.status = tr!("No function here to explain").into();
-                Task::none()
-            }
-        }
+            .map(|v| self.node_at(v, line1));
+        // Its explanation, as the file's Explain gives the file's: shown,
+        // and written — this function alone, one call — when it has none.
+        // It used to write the block walkthrough, which the card showed
+        // under the function's name as if it were the function's
+        // explanation, a few lines of it, cut off; the walkthrough is
+        // View → Explanation in blocks.
+        self.on_explain_node(found.unwrap_or(explain::Node::File(file)))
     }
 
     /// The explanation on screen once more, when Clew wrote some of it — the
@@ -1148,6 +1157,7 @@ impl App {
             }
         }
         self.status = tr!("Explaining blocks…").into();
+        let system = written_in(EXPLAIN_BLOCKS_SYSTEM, &self.explain_language());
         let ai = self.ai_client();
         // Remote: the function's source comes over the protocol, never from
         // a same-pathed local file.
@@ -1170,9 +1180,9 @@ impl App {
                             let (_, content) = &files[0];
                             match gather_fn_detail_from(&file, content, &name, ordinal, &summaries)
                             {
-                                Some((sig, body, callees)) => {
-                                    Ok(explain::detail_prompt(&name, &sig, &body, &callees))
-                                }
+                                Some((theorem, sig, body, callees)) => Ok(explain::detail_prompt(
+                                    &name, theorem, &sig, &body, &callees,
+                                )),
                                 None => Err(tr!("function body not found").to_string()),
                             }
                         }
@@ -1182,14 +1192,16 @@ impl App {
                         let Some(root) = root else {
                             return Err::<String, String>(tr!("no project open").to_string());
                         };
-                        let Some((sig, body, callees)) =
+                        let Some((theorem, sig, body, callees)) =
                             gather_fn_detail_input(&root, file, &name, ordinal, &summaries)
                         else {
                             return Err::<String, String>(
                                 tr!("function body not found").to_string(),
                             );
                         };
-                        Ok(explain::detail_prompt(&name, &sig, &body, &callees))
+                        Ok(explain::detail_prompt(
+                            &name, theorem, &sig, &body, &callees,
+                        ))
                     })
                     .await
                     .unwrap_or_else(|_| Err(tr!("an internal task failed").into())),
@@ -1198,13 +1210,7 @@ impl App {
                     // A failed call says what failed and what to do, as a
                     // pass does (`ExplainFailure`).
                     Ok(p) => ai
-                        .complete_typed(
-                            cfg,
-                            crate::app::usage::EXPLAIN,
-                            EXPLAIN_BLOCKS_SYSTEM,
-                            p,
-                            1024,
-                        )
+                        .complete_typed(cfg, crate::app::usage::EXPLAIN, &system, p, 1024)
                         .await
                         .map_err(|e| ExplainFailure::of_call(&e, &model).describe()),
                     Err(e) => Err(e),
@@ -1484,11 +1490,35 @@ fn refused_note(why: explain::Refusal, file: &str) -> String {
     }
 }
 
-/// A node as the status line names it: a function with its brackets, a
-/// type by its name, a file or folder by its own.
-fn node_said(node: &explain::Node) -> String {
+/// The type the block `label` heads is of: `Point` for Rust's `impl Display
+/// for Point<T>`, `Pandoc` for Haskell's `instance HasMeta Pandoc`.
+fn type_of_block(label: &str) -> &str {
+    let named = match label.rsplit_once(" for ") {
+        Some((_, ty)) => ty,
+        None => label.split_once(' ').map_or(label, |(_, ty)| ty),
+    };
+    let start = named.find(|c: char| c.is_alphabetic() || c == '_');
+    let named = &named[start.unwrap_or(0)..];
+    let end = named.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+    &named[..end.unwrap_or(named.len())]
+}
+
+/// The function `name` of `file` as the app says it where its name stands
+/// alone: with its brackets (`total()`), which tell it from a module or a
+/// field of that name — but not in Lean, which writes none: `add`, and the
+/// theorem `zero_add`, by their names.
+pub(crate) fn called_said(file: &Path, name: &str) -> String {
+    match highlight::detect(file) {
+        Some("lean") => name.to_string(),
+        _ => format!("{name}()"),
+    }
+}
+
+/// A node as the status line names it: a function as it is said
+/// ([`called_said`]), a type by its name, a file or folder by its own.
+pub(crate) fn node_said(node: &explain::Node) -> String {
     match node {
-        explain::Node::Function { name, .. } => format!("{name}()"),
+        explain::Node::Function { file, name, .. } => called_said(file, name),
         explain::Node::Type { name, .. } => name.clone(),
         explain::Node::File(path) | explain::Node::Folder(path) => path.file_name().map_or_else(
             || path.display().to_string(),

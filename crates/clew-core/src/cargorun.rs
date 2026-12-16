@@ -2472,6 +2472,9 @@ mod tests {
     /// its example is; a line with none is said to have none.
     #[test]
     fn one_doctest_runs_alone() {
+        // It builds: not while another test points the developer tools at a
+        // folder that is not there.
+        let _env = crate::testutil::EnvVars::new();
         let Some(cargo) = find_cargo() else {
             eprintln!("no cargo here: skipped");
             return;
@@ -2594,6 +2597,9 @@ mod tests {
     /// item's two whose line ends in the other's (15 and 5).
     #[test]
     fn a_members_doctest_runs_alone() {
+        // It builds: not while another test points the developer tools at a
+        // folder that is not there.
+        let _env = crate::testutil::EnvVars::new();
         let Some(cargo) = find_cargo() else {
             eprintln!("no cargo here: skipped");
             return;

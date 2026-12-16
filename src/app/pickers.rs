@@ -115,8 +115,7 @@ impl App {
     }
 
     /// A key while a drop-down is open: its rows'. `None` when it is not
-    /// its — the drop-down put away under it (its dialog gone), Tab (which
-    /// puts it away and moves the ring on), a shortcut.
+    /// its — the drop-down put away under it (its dialog gone), a shortcut.
     pub(crate) fn picker_key(
         &mut self,
         key: &keyboard::Key,
@@ -150,10 +149,6 @@ impl App {
             Key::Named(Named::Escape) => {
                 self.picker = None;
                 return Some(Task::none());
-            }
-            Key::Named(Named::Tab) => {
-                self.picker = None;
-                return None;
             }
             // A letter: the next row beginning with it, round the end.
             Key::Character(typed) => {

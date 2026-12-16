@@ -941,11 +941,24 @@ are apart from the explanation and its sentences.",
     clew_core::untrusted_text_rule!()
 );
 
+/// `system`, for an explanation written in `language` (its English name) —
+/// in the interface's, where it is empty.
+pub(crate) fn written_in(system: &str, language: &str) -> String {
+    if language.is_empty() {
+        return system.to_string();
+    }
+    format!(
+        "{system}\n\n{}",
+        clew_core::llm::reply_language_rule(language)
+    )
+}
+
 /// System prompt for the on-demand per-block walkthrough (the `Explain blocks`
 /// drill-down). Unlike [`EXPLAIN_SYSTEM`] this asks for structured Markdown.
 pub(crate) const EXPLAIN_BLOCKS_SYSTEM: &str = concat!(
     "You are an expert code explainer. Walk \
-through the given function block by block, in the order the code executes. For \
+through the given function block by block, in the order the code executes — or the \
+given theorem, what it states and then its proof, step by step. For \
 each logical block write a short bold Markdown heading naming what it does, then \
 one or two sentences on how and why, quoting key lines with inline code. Be \
 precise and concise; do not restate every line. Output GitHub-flavored Markdown.",
@@ -1508,6 +1521,8 @@ const TYPE_DOC_CHARS: usize = 600;
 ///
 /// With each type the arrows of the project's graphs (`maps`) that start
 /// at it ([`type_links`]): what it derives, implements, extends.
+///
+/// After them the blocks that are no type ([`blocks_besides`]).
 pub(crate) fn explain_types(
     analyzed: &[(PathBuf, String, outline::Analysis)],
     root: &Path,
@@ -1547,6 +1562,7 @@ pub(crate) fn explain_types(
         .collect();
     let graph = TypeGraph::build(root, &files, &Default::default());
     let mut links = type_links(root, &graph, maps);
+    let blocks = blocks_besides(analyzed);
     graph
         .nodes
         .iter()
@@ -1592,7 +1608,99 @@ pub(crate) fn explain_types(
                 links: links.remove(&id).unwrap_or_default(),
             }
         })
+        .chain(blocks)
         .collect()
+}
+
+/// The blocks of the project's files that are neither a type nor run — an
+/// extension, a macro, a module, a Lean instance — as Explain All explains
+/// each: its doc comment, and its code, whole; a module by its members, a
+/// line each, as a type is (its code is theirs, explained with them).
+/// Numbered as the views find it again (`explain::explained_as`).
+fn blocks_besides(analyzed: &[(PathBuf, String, outline::Analysis)]) -> Vec<explain::TypeInput> {
+    /// A file that has any: its text, and each with its number.
+    struct Found<'a> {
+        path: &'a PathBuf,
+        text: &'a str,
+        lang: &'static str,
+        blocks: Vec<(outline::Symbol, u32)>,
+    }
+    /// Every item, by its line.
+    fn by_line<'a>(
+        items: &'a [clew_protocol::DocItem],
+        into: &mut HashMap<usize, &'a clew_protocol::DocItem>,
+    ) {
+        for item in items {
+            into.entry(item.line).or_insert(item);
+            by_line(&item.children, into);
+        }
+    }
+    let mut found: Vec<Found> = Vec::new();
+    for (path, text, analysis) in analyzed {
+        let lang = analysis.lang.key();
+        let symbols: Vec<outline::Symbol> =
+            analysis.symbols.iter().map(|l| l.symbol.clone()).collect();
+        if !symbols.iter().any(|s| outline::is_block(lang, &symbols, s)) {
+            continue;
+        }
+        let blocks: Vec<(outline::Symbol, u32)> = symbols
+            .iter()
+            .zip(explain::explained_as(path, &symbols))
+            .filter(|(s, _)| outline::is_block(lang, &symbols, s))
+            .filter_map(|(s, explained)| match explained? {
+                explain::As::Type(ordinal) => Some((s.clone(), ordinal)),
+                explain::As::Function(_) => None,
+            })
+            .collect();
+        if !blocks.is_empty() {
+            found.push(Found {
+                path,
+                text,
+                lang,
+                blocks,
+            });
+        }
+    }
+    let items = on_threads(&found, |f| clew_core::apidoc::build_file(f.text, f.lang));
+    let mut out = Vec::new();
+    for (f, items) in found.iter().zip(&items) {
+        let mut documented = HashMap::new();
+        by_line(items, &mut documented);
+        let lines: Vec<&str> = f.text.lines().collect();
+        for (s, ordinal) in &f.blocks {
+            let item = documented.get(&s.line);
+            let mut text: String = item
+                .map(|item| item.doc.trim())
+                .filter(|doc| !doc.is_empty())
+                .map(|doc| doc.chars().take(TYPE_DOC_CHARS).collect::<String>() + "\n")
+                .unwrap_or_default();
+            match item.filter(|_| s.kind == "module") {
+                Some(item) => {
+                    let one_line =
+                        |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    text.push_str(&one_line(&item.signature));
+                    for member in &item.children {
+                        text.push_str("\n  ");
+                        text.push_str(&one_line(&member.signature));
+                    }
+                }
+                None => {
+                    let end = s.end_line.min(lines.len());
+                    text.push_str(&lines[s.line.saturating_sub(1).min(end)..end].join("\n"));
+                }
+            }
+            out.push(explain::TypeInput {
+                file: f.path.clone(),
+                name: s.name.clone(),
+                ordinal: *ordinal,
+                kind: outline::block_word(f.lang, &s.kind).to_string(),
+                text,
+                uses: Vec::new(),
+                links: Vec::new(),
+            });
+        }
+    }
+    out
 }
 
 /// The files an Explain All pass read, as the project's graphs are built
@@ -1850,6 +1958,7 @@ pub(crate) fn gather_explain_inputs_with(
                 ordinal,
                 signature,
                 body,
+                theorem: s.kind == "theorem",
                 callees,
             });
             fn_keys.push(key);
@@ -1914,6 +2023,8 @@ pub(crate) fn gather_explain_inputs_with(
         .collect();
 
     explain::Inputs {
+        // Told by the pass.
+        language: String::new(),
         root,
         functions,
         files: file_inputs,
@@ -2062,7 +2173,7 @@ pub(crate) fn gather_fn_detail_from(
         }
     }
     callees.sort();
-    Some((signature, body, callees))
+    Some((item.symbol.kind == "theorem", signature, body, callees))
 }
 
 /// The `ordinal`th callable named `name` in `analysis` (of the file split into
@@ -4212,18 +4323,15 @@ pub(crate) async fn explain_stream(
     use iced::futures::SinkExt;
 
     let model = CallModel::of(&cfg);
+    let language = gathered.as_ref().map_or("", |(inputs, _)| &inputs.language);
+    let system: Arc<str> = written_in(EXPLAIN_SYSTEM, language).into();
     let complete = move |prompt: String, room: u32| {
         let ai = ai.clone();
         let cfg = cfg.clone();
+        let system = system.clone();
         async move {
-            ai.complete_typed(
-                cfg,
-                crate::app::usage::EXPLAIN,
-                EXPLAIN_SYSTEM,
-                prompt,
-                room,
-            )
-            .await
+            ai.complete_typed(cfg, crate::app::usage::EXPLAIN, &system, prompt, room)
+                .await
         }
     };
     let outcome = match gathered {
@@ -4764,6 +4872,127 @@ mod tests {
         assert_eq!(short("main::$_0::operator()() const"), "operator()");
     }
 
+    /// What a Lean file declares that is neither a function, a theorem nor
+    /// a type is gathered for Explain All with the types, each whole and
+    /// under its doc comment — and under the number the views look it up
+    /// by, two examples told apart.
+    #[test]
+    fn a_lean_files_blocks_are_gathered_with_its_types() {
+        use crate::explain::{self, Node};
+        use std::path::{Path, PathBuf};
+        let source = "\
+structure Pair where
+  left : Nat
+
+/-- Pairs add side by side. -/
+instance : Add Pair := ⟨fun a b => ⟨a.left + b.left⟩⟩
+
+axiom choose : Nat
+
+example : 1 + 1 = 2 := rfl
+
+example : 2 + 2 = 4 := by
+  rfl
+
+theorem one : 1 = 1 := rfl
+";
+        let path = PathBuf::from("/p/Basic.lean");
+        let analysis = crate::outline::analyze(source, "lean").expect("read");
+        let symbols: Vec<_> = analysis.symbols.iter().map(|l| l.symbol.clone()).collect();
+        let analyzed = [(path.clone(), source.to_string(), analysis)];
+        let types = super::explain_types(&analyzed, Path::new("/p"), &[]);
+        let gathered: Vec<(&str, &str, u32)> = types
+            .iter()
+            .map(|t| (t.kind.as_str(), t.name.as_str(), t.ordinal))
+            .collect();
+        assert_eq!(
+            gathered,
+            [
+                ("struct", "Pair", 0),
+                ("instance", "Add Pair", 0),
+                ("axiom", "choose", 0),
+                ("example", "example", 0),
+                ("example", "example", 1),
+            ]
+        );
+        let texts: Vec<&str> = types.iter().map(|t| t.text.as_str()).collect();
+        assert!(texts[1].starts_with("Pairs add side by side."), "{texts:?}");
+        assert!(texts[1].contains("instance : Add Pair"), "{texts:?}");
+        assert_eq!(texts[4], "example : 2 + 2 = 4 := by\n  rfl");
+        // As the views number them.
+        let mut seen: Vec<Node> = symbols
+            .iter()
+            .zip(explain::explained_as(&path, &symbols))
+            .filter_map(|(s, explained)| Some(explained?.node(&path, &s.name)))
+            .filter(|node| matches!(node, Node::Type { .. }))
+            .collect();
+        for t in &types {
+            let node = explain::As::Type(t.ordinal).node(&t.file, &t.name);
+            let at = seen.iter().position(|n| *n == node);
+            seen.remove(at.unwrap_or_else(|| panic!("{node:?} is looked up by no view")));
+        }
+        assert!(seen.is_empty(), "never gathered: {seen:?}");
+    }
+
+    /// The blocks of other languages that are no type are gathered too, each
+    /// under the word its language has for it: an extension and a macro by
+    /// their code, a module by its members; not a file's `mod tests`, nor
+    /// the module a whole file is.
+    #[test]
+    fn other_languages_blocks_are_gathered_with_their_types() {
+        use crate::explain;
+        use std::path::{Path, PathBuf};
+        let swift = "struct S {\n  var a: Int\n}\n/// Adds to S.\nextension S {\n  func k() -> Int {\n    1\n  }\n}\n";
+        let rust = "macro_rules! twice {\n    ($x:expr) => { $x * 2 };\n}\n\npub mod shapes {\n    pub struct Round;\n    pub fn area() -> u8 {\n        41\n    }\n}\n\nmod tests {\n    fn t() {}\n}\n";
+        let ruby = "module Whole\n  class Inner\n    def f\n    end\n  end\nend\n";
+        let files = [
+            ("/p/a.swift", "swift", swift),
+            ("/p/a.rs", "rust", rust),
+            ("/p/a.rb", "ruby", ruby),
+        ];
+        let analyzed: Vec<_> = files
+            .iter()
+            .map(|(path, lang, source)| {
+                let analysis = crate::outline::analyze(source, lang).expect("read");
+                (PathBuf::from(path), source.to_string(), analysis)
+            })
+            .collect();
+        let types = super::explain_types(&analyzed, Path::new("/p"), &[]);
+        let text_of = |kind: &str, name: &str| {
+            let found = types.iter().find(|t| t.kind == kind && t.name == name);
+            let found = found.unwrap_or_else(|| panic!("no {kind} {name}: {types:#?}"));
+            found.text.clone()
+        };
+        let extension = text_of("extension", "S");
+        assert!(extension.starts_with("Adds to S.\n"), "{extension}");
+        assert!(
+            extension.contains("func k() -> Int {\n    1"),
+            "{extension}"
+        );
+        assert!(text_of("macro", "twice").contains("$x * 2"));
+        // A module by its members: their code is explained with them.
+        let module = text_of("module", "shapes");
+        assert!(module.contains("area"), "{module}");
+        assert!(!module.contains("41"), "{module}");
+        for absent in ["tests", "Whole"] {
+            assert!(types.iter().all(|t| t.name != absent), "{types:#?}");
+        }
+        // One text a node, and each the views look up.
+        for (path, _, analysis) in &analyzed {
+            let symbols: Vec<_> = analysis.symbols.iter().map(|l| l.symbol.clone()).collect();
+            let seen: Vec<_> = symbols
+                .iter()
+                .zip(explain::explained_as(path, &symbols))
+                .filter_map(|(s, explained)| Some(explained?.node(path, &s.name)))
+                .collect();
+            for t in types.iter().filter(|t| t.file == *path) {
+                let node = explain::As::Type(t.ordinal).node(&t.file, &t.name);
+                let times = seen.iter().filter(|n| **n == node).count();
+                assert_eq!(times, 1, "{node:?}: {seen:#?}");
+            }
+        }
+    }
+
     /// An answer has room for its explanation, and for a reason for each
     /// call its prompt asks one for: none more where it asks for none.
     #[test]
@@ -5091,6 +5320,7 @@ mod tests {
                 prompt_hash: 1,
                 detail: None,
                 basis: None,
+                language: None,
             },
         )]);
         let unread = gather_explain_inputs_from(
@@ -5207,6 +5437,16 @@ mod pass_tests {
         reply: impl Fn(&str) -> Result<String, CallError> + Clone + Send + 'static,
     ) -> (ExplainOutcome, usize) {
         pass_as(explain::Reuse::SamePrompt, inputs, prev, model, reply)
+    }
+
+    /// An explanation is asked for in the language the pass writes in, which
+    /// the interface's does not then override.
+    #[test]
+    fn an_explanation_is_asked_for_in_its_language() {
+        let asked = super::written_in(EXPLAIN_SYSTEM, "Japanese");
+        assert!(asked.starts_with(EXPLAIN_SYSTEM));
+        assert!(asked.ends_with(&clew_core::llm::reply_language_rule("Japanese")));
+        assert_eq!(super::written_in(EXPLAIN_SYSTEM, ""), EXPLAIN_SYSTEM);
     }
 
     /// [`pass_with`], the pass keeping what `reuse` says.
@@ -6132,14 +6372,14 @@ mod pass_tests {
             ("beta".to_string(), Some("does b".to_string())),
         ]);
         let file = Path::new("/p/src/lib.rs");
-        let (_, body, callees) =
+        let (_, _, body, callees) =
             gather_fn_detail_from(file, src, "new", 1, &summaries).expect("B::new");
         assert!(
             body.contains("beta()") && !body.contains("alpha()"),
             "{body}"
         );
         assert_eq!(callees, vec![("beta".to_string(), "does b".to_string())]);
-        let (_, _, callees) =
+        let (_, _, _, callees) =
             gather_fn_detail_from(file, src, "new", 0, &summaries).expect("A::new");
         assert_eq!(callees, vec![("alpha".to_string(), "does a".to_string())]);
     }
@@ -6152,7 +6392,7 @@ mod pass_tests {
         let src = "Future<void> initializeRust(\n  AssignRustSignal<String, dynamic> sig, {\n  \
                    String? compiledLibPath,\n}) async {\n  if (compiledLibPath != null) {\n    \
                    setPath(compiledLibPath);\n  }\n}\nvoid next() {}\n";
-        let (_, body, _) = gather_fn_detail_from(
+        let (_, _, body, _) = gather_fn_detail_from(
             Path::new("/p/lib/main.dart"),
             src,
             "initializeRust",

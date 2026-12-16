@@ -227,13 +227,9 @@ pub(crate) fn item_full<'a>(
     wrong: bool,
     control: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    // A field in the row is named by it, for the ring: its placeholder is
-    // an example, not what it is.
-    let name = name.into();
-    let control = super::jump::field_named(control, &name);
     row![
-        container(label_full(name, info, about, wrong)).width(Fill),
-        control,
+        container(label_full(name.into(), info, about, wrong)).width(Fill),
+        control.into(),
     ]
     .spacing(16)
     .align_y(iced::Center)
@@ -263,10 +259,8 @@ pub(crate) fn field<'a>(
     about: Option<String>,
     control: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let name = name.into();
-    let control = super::jump::field_named(control, &name);
     row![
-        container(label(name, about))
+        container(label(name.into(), about))
             .width(LABEL_W)
             .padding(Padding {
                 top: VALUE_TOP,
@@ -285,10 +279,8 @@ pub(crate) fn field_info<'a>(
     info: impl Into<String>,
     control: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let name = name.into();
-    let control = super::jump::field_named(control, &name);
     row![
-        container(label_full(name, Some(info.into()), None, false))
+        container(label_full(name.into(), Some(info.into()), None, false))
             .width(LABEL_W)
             .padding(Padding {
                 top: VALUE_TOP,
@@ -321,10 +313,8 @@ pub(crate) fn field_wrong<'a>(
     problem: String,
     control: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let name = name.into();
-    let control = super::jump::field_named(control, &name);
     row![
-        container(label_saying(name, Some(problem), true))
+        container(label_saying(name.into(), Some(problem), true))
             .width(LABEL_W)
             .padding(Padding {
                 top: VALUE_TOP,
@@ -663,8 +653,8 @@ where
     V: std::borrow::Borrow<T> + 'a,
 {
     // The keyboard opens it and walks its rows as the pointer does
-    // (`ui::picker`): pressed from the ring, iced's own moved on to the next
-    // value, and was named by it.
+    // (`ui::picker`): pressed from the keyboard, iced's own moved on to the
+    // next value.
     let mut list = super::picker::picker(options, selected, on_select)
         .label(label)
         .text_size(ts::BASE)

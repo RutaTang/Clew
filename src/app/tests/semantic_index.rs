@@ -25,6 +25,7 @@ fn note(app: &mut App, root: &Path, summary: &str) {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
 }

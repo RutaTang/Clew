@@ -64,7 +64,7 @@ mod debug;
 mod docs;
 mod editor;
 pub(crate) mod embedding;
-mod explain;
+pub(crate) mod explain;
 pub(crate) mod fakerun;
 pub(crate) mod flow;
 pub(crate) mod glossary;

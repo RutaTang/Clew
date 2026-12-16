@@ -630,23 +630,28 @@ impl App {
         }))
     }
 
-    /// Generate the overview: all of it, in the language it was last written
-    /// in — or, asked for before the project was explained, what was asked
-    /// for then.
+    /// Generate the overview: all of it, in the language Explain All was just
+    /// asked for, else the one it was last written in — or, asked for before
+    /// the project was explained, what was asked for then. A first one is
+    /// in the explanations' language.
     pub(crate) fn on_generate_overview(&mut self) -> Task<Message> {
+        let next = self.proj.overview.next_language.clone();
         let asked = if self.proj.overview.after_explain {
-            self.proj.overview.asked.clone()
+            let mut asked = self.proj.overview.asked.clone();
+            asked.language = asked
+                .language
+                .or(next)
+                .or_else(|| Some(self.explain_language()));
+            asked
         } else {
             // The architecture with it, read from the project as it is now.
             self.refresh_architecture();
             crate::app::state::Asked {
                 parts: overview::Parts::ALL,
-                language: self
-                    .proj
-                    .overview
-                    .content
-                    .as_ref()
-                    .and_then(|o| o.language.clone()),
+                language: match &self.proj.overview.content {
+                    Some(written) => next.or_else(|| written.language.clone()),
+                    None => Some(self.explain_language()),
+                },
             }
         };
         self.generate_overview(asked)
@@ -815,6 +820,7 @@ impl App {
                 // What was not written again kept as it was.
                 let asked = self.proj.overview.asked.clone();
                 written.language = asked.language;
+                self.proj.overview.next_language = None;
                 let written =
                     overview::merge(self.proj.overview.content.as_deref(), written, asked.parts);
                 // Persist what was written; the architecture is drawn live

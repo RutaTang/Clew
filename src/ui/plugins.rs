@@ -2095,7 +2095,7 @@ fn connection_row<'a>(
             .on_submit_maybe(connect.clone())
             .style(style(failed.is_some_and(|failed| failed.address)))
             .width(form::PICK_W);
-        fields = fields.push(super::jump::field_named(field, tr!("Address")));
+        fields = fields.push(field);
     }
     let of = id.clone();
     let hint = if own {
@@ -2113,7 +2113,7 @@ fn connection_row<'a>(
         .on_submit_maybe(connect.clone())
         .style(style(failed.is_some_and(|failed| !failed.address)))
         .width(form::PICK_W);
-    fields = fields.push(super::jump::field_named(field, title));
+    fields = fields.push(field);
     let mark: Element<'a, Message> = match asking {
         true => super::late::working(id),
         false => space().into(),

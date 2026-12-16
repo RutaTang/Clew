@@ -1087,6 +1087,13 @@ impl Viewer {
         })
     }
 
+    /// Select the whole document, from its first character to its last.
+    pub fn select_all(&mut self) {
+        let last = self.lines.len().saturating_sub(1);
+        self.visual = None;
+        self.selection = Some(((0, 0), (last, self.line_len(last))));
+    }
+
     /// Selection endpoints in document order (start ≤ end), if non-empty.
     pub fn selection_ordered(&self) -> Option<(Pos, Pos)> {
         let (a, b) = self.selection?;
@@ -1117,6 +1124,12 @@ impl Viewer {
                 out.push('\n');
                 out.push_str(line);
             }
+        }
+        // All of it is the file as it is: its last line end too, which no
+        // line shown has.
+        let all = (sl, sc) == (0, 0) && el + 1 == self.lines.len() && ec == self.line_len(el);
+        if all && self.source.ends_with('\n') {
+            out.push('\n');
         }
         Some(out)
     }

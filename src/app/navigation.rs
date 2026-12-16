@@ -333,7 +333,16 @@ pub(crate) const LIVE_SEARCH_PAUSE: std::time::Duration = std::time::Duration::f
 pub(crate) fn names_trail_stops(kind: &str) -> bool {
     matches!(
         kind,
-        "function" | "method" | "class" | "struct" | "enum" | "trait" | "interface" | "type"
+        "function"
+            | "method"
+            | "theorem"
+            | "class"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "interface"
+            | "type"
+            | "inductive"
     )
 }
 
@@ -1171,7 +1180,7 @@ impl App {
         };
         v.symbols
             .iter()
-            .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
+            .filter(|s| outline::is_callable(&s.kind))
             .filter(|s| s.line <= line1 && line1 <= s.end_line)
             .min_by_key(|s| s.end_line.saturating_sub(s.line))
             .map(|s| s.name.clone())

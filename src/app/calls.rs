@@ -42,7 +42,8 @@ impl App {
         self.show_left_sidebar && self.sidebar == SidebarTab::Calls
     }
 
-    /// The innermost function or method the active pane's caret is in.
+    /// The innermost function, method or theorem the active pane's caret is
+    /// in.
     pub(crate) fn caret_function(&self) -> Option<CaretFn> {
         let pane = self.proj.active;
         let v = self.active_viewer()?;
@@ -50,7 +51,7 @@ impl App {
         let sym = v
             .symbols
             .iter()
-            .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
+            .filter(|s| outline::is_callable(&s.kind))
             .filter(|s| s.line <= line1 && line1 <= s.end_line)
             .min_by_key(|s| s.end_line.saturating_sub(s.line))?;
         let first = sym.line.checked_sub(1)?;
@@ -308,7 +309,7 @@ impl App {
             let v = v.as_ref().filter(|v| v.abs == file)?;
             let sym = v.symbols.iter().find(|s| {
                 s.name == name
-                    && matches!(s.kind.as_str(), "function" | "method")
+                    && outline::is_callable(&s.kind)
                     && outline::fn_ordinal(&v.symbols, s) == ordinal
             })?;
             let line = sym.line.checked_sub(1)?;

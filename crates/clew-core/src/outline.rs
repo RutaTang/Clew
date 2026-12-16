@@ -125,6 +125,75 @@ pub fn is_callable(kind: &str) -> bool {
     matches!(kind, "function" | "method" | "theorem")
 }
 
+/// The symbol kinds that are types.
+pub const TYPE_KINDS: &[&str] = &[
+    "struct",
+    "class",
+    "enum",
+    "interface",
+    "trait",
+    // A Dart mixin: what a class is declared `with`.
+    "mixin",
+    "type",
+    "union",
+    // A SQL table (or view) is a type of the schema, and its foreign keys
+    // (what it selects from) are its references; a Lean inductive type is an
+    // algebraic data type.
+    "table",
+    "view",
+    "inductive",
+];
+
+/// What else Lean declares: neither run or proved as a function or theorem
+/// is, nor a type — an instance of a class, an axiom, an example, a
+/// notation or macro.
+const LEAN_BLOCK_KINDS: &[&str] = &["instance", "axiom", "example", "constant", "macro"];
+
+/// How many lines a constant has at least to be a block of its own: a
+/// table, a schema, a page of settings — not a number by its name.
+const BLOCK_CONSTANT_LINES: usize = 3;
+
+/// Whether `s` of `symbols`, a `lang` file's, is a block explained as it
+/// stands though it is no type ([`TYPE_KINDS`]) and nothing that runs: what
+/// else Lean declares, an extension or an `impl`, a macro, a trigger, a
+/// constant of several lines, a module. Not a module that is all there is
+/// of its file, which the file's own explanation is of, nor Rust's `mod
+/// tests`.
+pub fn is_block(lang: &str, symbols: &[Symbol], s: &Symbol) -> bool {
+    let kind = s.kind.as_str();
+    if lang == "lean" {
+        return LEAN_BLOCK_KINDS.contains(&kind);
+    }
+    let lines = s.end_line.saturating_sub(s.line) + 1;
+    match kind {
+        "trigger" => true,
+        "impl" | "extension" | "macro" => lines > 1,
+        "constant" | "static" => lines >= BLOCK_CONSTANT_LINES,
+        "module" => {
+            let within = |a: &Symbol, b: &Symbol| b.line <= a.line && a.end_line <= b.end_line;
+            lines > 1
+                && !(lang == "rust" && matches!(s.name.as_str(), "tests" | "test"))
+                && !symbols.iter().all(|o| within(o, s) || within(s, o))
+        }
+        _ => false,
+    }
+}
+
+/// What a block ([`is_block`]) of `kind` is called in `lang`, where its
+/// outline's word for it is another language's: a Lean notation is a macro
+/// to the outline, Swift's extension an `impl`.
+pub fn block_word<'a>(lang: &str, kind: &'a str) -> &'a str {
+    match (kind, lang) {
+        ("macro", "lean") => "notation",
+        ("impl", "swift" | "dart" | "kotlin" | "scala") => "extension",
+        ("impl", _) => "implementation",
+        ("module", "solidity") => "library",
+        ("module", "csharp" | "php" | "cpp" | "typescript" | "tsx") => "namespace",
+        ("static", _) => "constant",
+        _ => kind,
+    }
+}
+
 /// A work counter for the complexity tests: a hot loop reports its units of
 /// work, and a test asserts a bound on the COUNT — which a loaded CI machine
 /// cannot blow the way it can blow a wall-clock budget, and which fails for

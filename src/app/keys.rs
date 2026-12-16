@@ -33,7 +33,7 @@ impl App {
             return self.end_jump(true);
         }
         // The codes put the ring away: a press after them is a code's.
-        let _ = self.end_ring(false);
+        self.end_ring(false);
         self.jump = Some(String::new());
         self.code_jump = None;
         self.clear_pending_keys();
@@ -115,34 +115,24 @@ impl App {
         }
     }
 
-    /// Tab or Shift-Tab, the ring not up: the window puts it up — on the
-    /// first stop (the last, going back), or, a field holding the keys
-    /// (`field`), on the stop after it. The keys it takes are given back
-    /// when the ring is put away by a key.
-    pub(crate) fn on_tab(&mut self, forward: bool, field: bool) -> Task<Message> {
+    /// The menu that is up walked with the keys: the ring on its first row,
+    /// or its last (`forward` or not). The keys it takes are given back
+    /// when it is put away by a key.
+    pub(crate) fn raise_ring(&mut self, forward: bool) -> Task<Message> {
         if self.tutorial.is_some() {
             return Task::none();
         }
         if self.ring.is_none() {
             self.ring_code = self.code_focused;
-            self.ring_menu = ui::active_overlay(self).is_some_and(|o| o.is_menu());
         }
-        self.ring = Some(match &self.picker {
-            Some(picker) if !field => ui::RingAsk::AfterPicker {
-                forward,
-                key: picker.key,
-            },
-            _ if field => ui::RingAsk::AfterFocused { forward },
-            _ => ui::RingAsk::Start { forward },
-        });
+        self.ring = Some(ui::RingAsk::Start { forward });
         self.code_focused = false;
         self.clear_pending_keys();
         Task::none()
     }
 
-    /// The ring is on another stop: what it is called — as its control
-    /// said when built, else as what it presses is offered — said in the
-    /// status bar (a strip's tool is an icon alone); nothing, on a field.
+    /// The ring is on another row: what it is called — as it said when
+    /// built, else as what it presses is offered — said in the status bar.
     pub(crate) fn on_ring_moved(&mut self, press: Option<Message>, name: Option<String>) {
         // Said late, of a ring put away since: it stays away.
         if self.ring.is_none() {
@@ -155,86 +145,76 @@ impl App {
         self.ring_said = self.status.clone();
     }
 
-    /// The ring put away: by a key (`give_back`), the keys go back where
-    /// they were when it came up — to the code, unless a dialog or the
-    /// tutorial holds them now; to the field it came up from, which the
-    /// task returned gives them back — and by the pointer or a field taking
-    /// them, they are where those put them. What the ring said in the
-    /// status bar goes with it.
-    pub(crate) fn end_ring(&mut self, give_back: bool) -> Option<Task<Message>> {
-        self.ring.take()?;
-        self.ring_menu = false;
+    /// The ring put away: by a key (`give_back`), the keys go back to the
+    /// code, if it had them when the ring came up and no dialog or tutorial
+    /// holds them now; by the pointer, they are where it put them. What the
+    /// ring said in the status bar goes with it. Whether it was up.
+    pub(crate) fn end_ring(&mut self, give_back: bool) -> bool {
+        if self.ring.take().is_none() {
+            return false;
+        }
         if self.status == self.ring_said {
             self.status.clear();
         }
         self.ring_said.clear();
-        if !give_back {
-            return None;
+        let code = std::mem::take(&mut self.ring_code);
+        if give_back {
+            // A menu still up holds none: it lets keys through to nothing
+            // and goes with Esc, and counted, the keys were nowhere once it
+            // had gone.
+            let menu = ui::active_overlay(self).is_some_and(|o| o.is_menu());
+            self.code_focused = code && (menu || !self.held_above());
         }
-        // Ask made large holds them too, as a dialog does. A menu still up
-        // does not: it lets keys through to nothing and goes with Esc, and
-        // counted, the keys were nowhere once it had gone.
-        let held_above = ui::active_overlay(self).is_some_and(|o| o.holds_keys() && !o.is_menu())
+        true
+    }
+
+    /// Whether what is on top holds the keys from the window: a dialog, a
+    /// menu, the tutorial, Ask made large.
+    fn held_above(&self) -> bool {
+        ui::active_overlay(self).is_some_and(|o| o.holds_keys())
             || self.tutorial.is_some()
-            || self.ask_view == crate::AskView::Expanded;
-        self.code_focused = self.ring_code && !held_above;
-        if self.ring_code {
-            return None;
-        }
-        ui::jump::ring_from(self.main_window).map(operation::focus)
+            || self.ask_view == crate::AskView::Expanded
     }
 
     /// A menu come up or gone, as the last message left it. Gone: the ring
-    /// that came up on it goes with it, the keys back where they were —
-    /// left up, it went on to a control of the window, whose name took
-    /// the status line from what the menu's row had said there — and the
-    /// tree, which gives up the keys while its menu is up, has them again,
-    /// unless what was picked gave them to the code (a file opened).
-    /// Before, the keys were the tree's when the menu went, and nothing's.
+    /// on it goes with it, the keys back where they were — and the tree,
+    /// which gives up the keys while its menu is up, has them again, unless
+    /// what was picked gave them to the code (a file opened). Before, the
+    /// keys were the tree's when the menu went, and nothing's.
     pub(crate) fn sync_menu_keys(&mut self) -> Option<Task<Message>> {
         let up = ui::active_overlay(self).is_some_and(|o| o.is_menu());
         let was = std::mem::replace(&mut self.menu_up, up);
         if up && !was {
             self.menu_tree_keys = self.tree_focused;
-            // Come up under the ring (Enter on the View button): the ring's
-            // menu as one Tab opened on is — Esc closed the ring alone and
-            // left the menu holding the keys, and a pick left the ring on a
-            // control of the window.
-            if self.ring.is_some() {
-                self.ring_menu = true;
-            }
         }
-        if up || !was {
+        if up {
             return None;
         }
-        let held = ui::active_overlay(self).is_some_and(|o| o.holds_keys())
-            || self.tutorial.is_some()
-            || self.ask_view == crate::AskView::Expanded;
-        // A dialog its row opened in its place: the ring goes on there, on
-        // the dialog's first stop.
-        let ring = if self.ring_menu && !held {
-            // What was picked gave the code the keys (Open, from the tree's
-            // menu): theirs once the ring is put away — it gave them back
-            // to the tree the ring came up from.
-            if self.code_focused {
-                self.ring_code = true;
+        let held = self.held_above();
+        if !was {
+            // The dialog a row opened in the menu's place is gone: the
+            // keys are the code's again, as they were under the menu.
+            if self.ring.is_none() && !held && std::mem::take(&mut self.ring_code) {
+                self.code_focused = !self.tree_focused && !self.terminal_has_keys();
             }
-            self.end_ring(true)
-        } else {
-            self.ring_menu = false;
-            None
-        };
+            return None;
+        }
+        if self.ring.is_some() {
+            // What was picked gave the code the keys (Open, from the tree's
+            // menu): they are its.
+            let code = self.ring_code || self.code_focused;
+            self.ring_code = code;
+            self.end_ring(!held);
+            // A dialog its row opened in its place has them until it goes.
+            self.ring_code = held && code;
+        }
         let tree = std::mem::take(&mut self.menu_tree_keys)
             && !self.code_focused
             && !held
             && self.show_left_sidebar
             && self.sidebar == crate::SidebarTab::Files
             && ui::tree_has_rows(self);
-        let tree = tree.then(|| operation::focus(ui::files_tree_keys_id()));
-        match (ring, tree) {
-            (None, None) => None,
-            (ring, tree) => Some(Task::batch(ring.into_iter().chain(tree))),
-        }
+        tree.then(|| operation::focus(ui::files_tree_keys_id()))
     }
 
     /// What pressing a control sends, sent as its click sends it: through
@@ -260,10 +240,10 @@ impl App {
         }
     }
 
-    /// A key while the keyboard's ring is up (the window took Tab and the
-    /// arrows already): Enter and Space press what it is on, as a click
-    /// does, the ring staying; Esc puts it away. Any other key puts it away
-    /// and is left to do what it does (`None`).
+    /// A key while the keyboard's ring is up (the window took the arrows
+    /// already): Enter and Space press the row it is on, as a click does;
+    /// Esc closes its menu, and the ring with it. Any other key puts the
+    /// ring away and is left to do what it does (`None`).
     fn ring_key(
         &mut self,
         key: &keyboard::Key,
@@ -275,44 +255,20 @@ impl App {
         match key.as_ref() {
             Key::Named(Named::Enter | Named::Space) if plain => {
                 let message = ui::jump::ring_press(self.main_window)?;
-                let task = self.press(message);
-                // The press gave the code the keys (a file opened from a
-                // row): they are its once the ring is put away.
-                if self.ring.is_some() && self.code_focused {
-                    self.ring_code = true;
-                    self.code_focused = false;
-                }
-                Some(task)
+                Some(self.press(message))
             }
-            // On a menu, the menu goes with it, and the keys go back where
-            // they were: put away alone, it left the menu up, holding them,
-            // and the next Esc closed the menu with the keys nowhere.
-            Key::Named(Named::Escape) if self.ring_menu => {
+            // Put away alone, it left the menu up, holding the keys, and
+            // the next Esc closed the menu with the keys nowhere.
+            Key::Named(Named::Escape) => {
                 let closed = ui::escape_message(self).map(|close| self.update(close));
                 // Closing it put the ring away (`sync_menu_keys`) unless it
                 // did not close.
-                let ended = self.end_ring(true);
-                Some(Task::batch(closed.into_iter().chain(ended)))
+                self.end_ring(true);
+                Some(closed.unwrap_or_else(Task::none))
             }
-            Key::Named(Named::Escape) => Some(self.end_ring(true).unwrap_or_else(Task::none)),
-            // Any other key puts the ring away and does what it does. Given
-            // back to the field the ring came up from, what is typed is the
-            // field's to have, and went to no field; a shortcut (with a
-            // modifier, or a function key) does what it does once the field
-            // has the keys again — it only put the ring away, and had to be
-            // pressed twice.
             _ => {
-                let give_back = self.end_ring(true)?;
-                let shortcut =
-                    !plain || matches!(key.as_ref(), Key::Named(named) if is_function_key(named));
-                Some(if shortcut {
-                    give_back.chain(Task::done(Message::Editor(EditorMsg::KeyPressed(
-                        key.clone(),
-                        modifiers,
-                    ))))
-                } else {
-                    give_back
-                })
+                self.end_ring(true);
+                None
             }
         }
     }
@@ -480,9 +436,7 @@ impl App {
         if std::mem::take(&mut self.escape_taken)
             && matches!(key.as_ref(), Key::Named(Named::Escape))
         {
-            // It put the ring away too: the field gave the keys where they
-            // go.
-            let _ = self.end_ring(false);
+            self.end_ring(false);
             return Task::none();
         }
 
@@ -558,8 +512,8 @@ impl App {
                 return self.code_jump_key(&key);
             }
         }
-        // A drop-down is open: its rows are walked and picked from, ahead
-        // of the ring it was opened from (`picker_key`).
+        // A drop-down is open: its rows are walked and picked from
+        // (`picker_key`).
         if self.picker.is_some()
             && let Some(task) = self.picker_key(&key, modifiers)
         {
@@ -605,7 +559,7 @@ impl App {
         // Enter on a sheet presses its main button — as its "yes" by voice
         // does — where that is safe and only once it can be pressed and
         // read (`ActiveOverlay::enter_answers`). Opened from a shortcut,
-        // the cost sheet took no Enter: the ring had nothing on it. A field
+        // the cost sheet took no Enter. A field
         // holding the keys sends its own Enter before it gets here.
         if matches!(key.as_ref(), Key::Named(Named::Enter))
             && !(cmd || modifiers.control() || modifiers.alt() || modifiers.shift())
@@ -634,8 +588,8 @@ impl App {
             }
             return Task::none();
         }
-        // Tab is the window's: it moves the keyboard's ring among the
-        // controls and fields (`ui::ring`) before a key reaches here.
+        // Tab is the window's: it goes between its input boxes
+        // (`ui::jump`) before a key reaches here.
         // F6 / Shift-F6 move the keys between the window's regions — the
         // code, the sidebar's field, the chat — but not out of a dialog
         // holding them.
@@ -894,11 +848,11 @@ impl App {
                 })
             }
             // -------- Vim-style read-only cursor (only when the code view has
-            // focus, so it never steals keys from a text input) --------
+            // focus, so it never steals keys from a text input, and not under
+            // a dialog or a menu) --------
             _ if cmd
-                || self.proj.finder.open
-                || self.proj.context_menu.is_some()
                 || !self.code_focused
+                || ui::active_overlay(self).is_some_and(|o| o.holds_keys())
                 || self.active_viewer().is_none() =>
             {
                 Task::none()
@@ -914,8 +868,7 @@ impl App {
     /// (↓) or its last (↑), from where the arrows walk its rows and Enter
     /// presses one — they did nothing, and a menu was the mouse's alone.
     /// Any other plain key, a menu up, is its to swallow: ←, →, j, k, Enter
-    /// moved and stepped the code under the menu — and once the ring was
-    /// up, ← and → walked the menu instead. A function key or a chord does
+    /// moved and stepped the code under the menu. A function key or a chord does
     /// what it does. `None` when the key is not the overlay's to take.
     fn overlay_key(
         &mut self,
@@ -928,8 +881,8 @@ impl App {
         if overlay.is_menu() && self.ring.is_none() {
             let chord = modifiers.command() || modifiers.control() || modifiers.alt();
             return match key.as_ref() {
-                Key::Named(Named::ArrowDown) => Some(self.on_tab(true, false)),
-                Key::Named(Named::ArrowUp) => Some(self.on_tab(false, false)),
+                Key::Named(Named::ArrowDown) => Some(self.raise_ring(true)),
+                Key::Named(Named::ArrowUp) => Some(self.raise_ring(false)),
                 Key::Named(named) if chord || is_function_key(named) => None,
                 _ if chord => None,
                 _ => Some(Task::none()),
@@ -1035,6 +988,9 @@ impl App {
                 operation::focus(ui::graph_search_id())
             }
             FindInFile => self.update(Message::Editor(EditorMsg::FindOpened)),
+            // Nothing behind a search, or in place of a page that is no code.
+            SelectAll if self.proj.finder.open || !ui::code_on_screen(self) => return None,
+            SelectAll => self.update(Message::Editor(EditorMsg::SelectAll)),
             CopySelection => {
                 if self.proj.finder.open {
                     return None;
@@ -1178,12 +1134,8 @@ impl App {
         }
         // A menu's command (⌘J and every key the menu bar takes on macOS)
         // puts the ring away, as any other key does.
-        let back = self.end_ring(true);
-        let run = self.run_command_action(action).unwrap_or_else(Task::none);
-        match back {
-            Some(back) => Task::batch([back, run]),
-            None => run,
-        }
+        self.end_ring(true);
+        self.run_command_action(action).unwrap_or_else(Task::none)
     }
 
     /// Capture a keypress as the new binding for `target`. Esc cancels; keys

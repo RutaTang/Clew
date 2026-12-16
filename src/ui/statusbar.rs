@@ -28,6 +28,8 @@ pub(crate) fn short_kind(kind: &str) -> &'static str {
         "example" => "ex",
         "instance" => "inst",
         "inductive" => "ind",
+        // One of a Lean inductive type's.
+        "constructor" => "ctor",
         "axiom" => "axiom",
         // A Solidity event and custom error.
         "event" => "event",
@@ -492,7 +494,7 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
                 tr!("Language Servers"),
                 Message::Settings(SettingsMsg::OpenAt(crate::SettingsPage::Languages)),
             );
-            // Named on the ring by what it shows, then where it leads:
+            // Named by what it shows, then where it leads:
             // "Python: pyright ready" was announced "Language Servers".
             lsp_button = lsp_button.on_press(super::heard::said_with(
                 || format!("{said} — {}", tr!("Language Servers")),
@@ -1411,7 +1413,10 @@ fn explain_label(app: &App) -> Option<(String, String)> {
     // whole project — "Explaining 0/45" beside an Explain that said "one
     // AI call" read as 45 paid calls started.
     if let Some(node) = &app.proj.explain.pass_target {
-        let said = tr!("Explaining {name}…", name = node_name(node));
+        let said = tr!(
+            "Explaining {name}…",
+            name = crate::app::explain::node_said(node)
+        );
         return Some((said.clone(), said));
     }
     Some(match app.proj.explain.progress {
@@ -1436,20 +1441,6 @@ fn explain_label(app: &App) -> Option<(String, String)> {
 #[cfg(test)]
 pub(crate) fn explain_label_for_tests(app: &App) -> Option<(String, String)> {
     explain_label(app)
-}
-
-/// A node as the explaining chip names it: a function with its brackets,
-/// a type by its name, a file or folder by its own.
-fn node_name(node: &crate::explain::Node) -> String {
-    use crate::explain::Node;
-    match node {
-        Node::Function { name, .. } => format!("{name}()"),
-        Node::Type { name, .. } => name.clone(),
-        Node::File(path) | Node::Folder(path) => path.file_name().map_or_else(
-            || path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        ),
-    }
 }
 
 /// The explaining chip, `short` (its counter alone, no word, no bar) or

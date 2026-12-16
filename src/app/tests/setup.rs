@@ -369,6 +369,7 @@ fn the_count_leaves_out_what_is_explained() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.update(Message::Project(ProjectMsg::SetupCounted {
@@ -1104,6 +1105,68 @@ fn explain_alls_sheet_counts_what_an_older_build_left_unasked() {
     drive(&mut app, explain, explain_and_save);
     assert_eq!(provider.calls(), asked + summaries, "{}", app.status);
     assert_eq!(left(&mut app), Some(0), "and nothing is left after it");
+}
+
+/// Explain All writes in the language its sheet chose: another than the
+/// project is explained in has all of it left to explain — where the sheet
+/// said "Nothing left to explain." and its Explain was dead — and the
+/// requests ask for it. What is explained after, one note or what changed,
+/// and the overview, follow.
+#[test]
+fn explain_all_writes_in_the_language_its_sheet_chose() {
+    let data = test_dir("setup-data-language");
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    let _env = data_dir_override(&data);
+    let (mut app, root, provider) = explained_project("setup-language");
+    let language = |english: &str| Message::Project(ProjectMsg::SetupLanguage(english.to_string()));
+    let calls = |app: &App| app.setup.as_ref().unwrap().census.as_ref().unwrap().calls;
+    let look = app.show_setup(SetupMode::Explain, root.clone());
+    settle(&mut app, look);
+    assert_eq!(app.setup.as_ref().unwrap().language, "English");
+    assert_eq!(calls(&app), Some(0));
+
+    let all = app.proj.explain.cache.len();
+    app.setup_counted_at = None;
+    let _ = app.update(language("Japanese"));
+    assert_eq!(calls(&app), Some(all), "all of it, in another language");
+    assert!(
+        app.setup_counted_at.is_some(),
+        "figures to read before Enter spends them"
+    );
+    let _ = app.update(language("English"));
+    assert_eq!(calls(&app), Some(0), "and nothing in its own");
+    let _ = app.update(language("Japanese"));
+    assert_eq!(app.explain_language(), "English", "only chosen so far");
+
+    let asked = provider.calls();
+    let explain = app.update(Message::Project(ProjectMsg::SetupApply));
+    assert!(app.proj.explain.running, "{}", app.status);
+    drive(&mut app, explain, explain_and_save);
+    assert_eq!(provider.calls(), asked + all, "{}", app.status);
+    let written: Vec<_> = app
+        .proj
+        .explain
+        .cache
+        .values()
+        .map(|c| c.language.as_deref())
+        .collect();
+    assert_eq!(written, vec![Some("Japanese"); all]);
+    assert_eq!(app.explain_language(), "Japanese");
+    let _ = app.update(Message::Overview(OverviewMsg::Generate));
+    assert_eq!(
+        app.proj.overview.asked.language.as_deref(),
+        Some("Japanese")
+    );
+
+    // Opened again, the project goes on in it: each explanation says what
+    // it is written in.
+    app.proj.explain.language = None;
+    assert_eq!(app.explain_language(), "Japanese");
+    let look = app.show_setup(SetupMode::Explain, root);
+    settle(&mut app, look);
+    assert_eq!(app.setup.as_ref().unwrap().language, "Japanese");
+    assert_eq!(calls(&app), Some(0));
 }
 
 /// Enter does not answer a sheet whose Open or Apply downloads language

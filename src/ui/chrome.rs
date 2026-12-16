@@ -209,20 +209,13 @@ pub(crate) fn prompt_modal(p: Prompt<'_>) -> Element<'_, Message> {
     let submit = (!p.needs_value || !p.value.trim().is_empty())
         .then(|| super::heard::answer(p.submit_label, super::heard::Answer::Yes, p.submit.clone()));
     let p = Prompt { cancel, ..p };
-    // The field is named for jump and voice by its placeholder, or, with
-    // none, by what is asked above it.
-    let name = if p.placeholder.trim().is_empty() {
-        p.question.unwrap_or_default()
-    } else {
-        p.placeholder
-    };
     let panel = container(
         column![text(p.title).size(ts::EMPHASIS).color(theme::fg()),]
             .extend(
                 p.question
                     .map(|q| text(q).size(ts::BODY).color(theme::dim()).into()),
             )
-            .push(super::jump::field_named(
+            .push(
                 text_input(p.placeholder, p.value)
                     .style(theme::input)
                     .id(p.input_id)
@@ -230,8 +223,7 @@ pub(crate) fn prompt_modal(p: Prompt<'_>) -> Element<'_, Message> {
                     .on_submit_maybe(submit.clone())
                     .size(ts::BASE)
                     .padding(8),
-                name,
-            ))
+            )
             .push(
                 Row::new()
                     .push(

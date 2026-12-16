@@ -140,6 +140,7 @@ fn building_an_index_retires_a_query_before_taking_its_vectors() {
             prompt_hash: 1,
             detail: None,
             basis: None,
+            language: None,
         },
     );
     let _ = app.update(Message::Semantic(SemanticMsg::BuildIndex));

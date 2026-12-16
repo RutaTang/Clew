@@ -1061,7 +1061,7 @@ impl App {
     /// selected before, saying "Copied". A click only places the caret, as
     /// a scroll only moves the view: moves within the session that the
     /// history the reader asked for replaces, they ask for nothing it undoes.
-    fn reader_selected_in_history(&mut self) -> Task<Message> {
+    pub(crate) fn reader_selected_in_history(&mut self) -> Task<Message> {
         let selected = self
             .proj
             .time_travel

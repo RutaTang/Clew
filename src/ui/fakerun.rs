@@ -117,7 +117,6 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
     let mut fields: Vec<Element<'a, Message>> = Vec::new();
     for (i, (field, value)) in sheet.fields.iter().zip(&sheet.values).enumerate() {
         let FieldWords { label, hint, info } = field_words(field);
-        let named = label.clone();
         // Over its field, as every stacked label is: small and muted, the
         // field what is read. A parameter by its name in the code's face,
         // its type after it, dimmer: there while the field is typed in —
@@ -178,7 +177,6 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
         if matches!(field, Field::Param { .. }) {
             input = input.font(crate::fonts::CODE);
         }
-        let input = super::jump::field_named(input, &named);
         fields.push(
             column![over, input]
                 .spacing(super::chrome::SHEET_LABEL_GAP)

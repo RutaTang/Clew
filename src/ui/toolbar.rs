@@ -116,6 +116,33 @@ pub(crate) fn ai_words_one_line<'a>(
     ai_words_wrapped(label, size, color, iced::widget::text::Wrapping::None)
 }
 
+/// The ink of the words on a primary button that spends an AI call: faint
+/// where it cannot be pressed (`live` off), as `theme::primary_button` has
+/// them — which words given their colour never take from it.
+pub(crate) fn ai_button_ink(live: bool) -> iced::Color {
+    if live {
+        theme::on_accent()
+    } else {
+        theme::with_alpha(theme::on_accent(), 0.7)
+    }
+}
+
+/// What the sparkle beside words in `color` is drawn in: the accent,
+/// whatever colour they are — in the words' white on Test connection, it was
+/// not the mark every other AI control carries. Faded with words that can
+/// do nothing now; and on the accent itself (a primary button), in the
+/// words' colour, as faint as they are: in the accent there, the faded
+/// Explain of a project with nothing left to explain had one bright thing
+/// on it, its mark.
+pub(crate) fn sparkle_ink(color: iced::Color) -> iced::Color {
+    let opaque = iced::Color { a: 1.0, ..color };
+    if color == theme::dim() || opaque == theme::on_accent() {
+        color
+    } else {
+        theme::accent()
+    }
+}
+
 fn ai_words_wrapped<'a>(
     label: &str,
     size: f32,
@@ -125,17 +152,10 @@ fn ai_words_wrapped<'a>(
     // No smaller than 12: at the caption's size it drew as a dot. In a box
     // of its own size, so the words beside it never squeeze it.
     let mark = (size + 1.0).max(12.0);
-    // In the accent, whatever colour the words are: in the words' white on
-    // Test connection, it was not the mark every other AI control carries.
-    // Faded with words that can do nothing now.
-    // On the accent itself (a primary button), in the words' colour.
-    let tint = if color == theme::dim() || color == theme::on_accent() {
-        color
-    } else {
-        theme::accent()
-    };
+    let tint = sparkle_ink(color);
     iced::widget::row![
-        iced::widget::container(glyph::icon(Glyph::Sparkle, tint, mark))
+        // (An icon's own colour has no alpha: it is faded as a whole.)
+        iced::widget::container(glyph::icon_faded(Glyph::Sparkle, tint, mark, tint.a))
             .width(iced::Length::Fixed(mark))
             .height(iced::Length::Fixed(mark)),
         text(label.to_string())
@@ -2654,6 +2674,7 @@ pub(crate) fn menu_action_able(app: &App, action: Action) -> bool {
     let file = app.active_viewer().is_some();
     match action {
         Action::FakeRun | Action::FakeDebug => app.has_fake_target(),
+        Action::SelectAll => super::code_on_screen(app),
         Action::FindInFile
         | Action::CopySelection
         | Action::AddNote
