@@ -8,7 +8,6 @@
 //! them. A file that is neither — half written, a template — is none, and
 //! is shown as its text.
 
-use std::ops::Range;
 use std::path::Path;
 
 use toml::Spanned;
@@ -165,35 +164,11 @@ impl Draft {
 
 // -- YAML ----------------------------------------------------------------------
 
-/// The most lines read at once: the grammar counts them in sixteen bits,
-/// and loses its way past 32,767 — fewer than a large lock file has.
-const LINES: usize = 30_000;
-
 /// `text` as YAML.
 pub(crate) fn yaml(text: &str) -> Option<Draft> {
     if is_template(text) {
         return None;
     }
-    let mut comments = Vec::new();
-    let mut draft = match text.lines().nth(LINES).is_some() {
-        true => {
-            let mut long = LongYaml {
-                text,
-                lines: LINES,
-                draft: Draft::default(),
-                comments: Vec::new(),
-            };
-            long.block(0..text.len(), None, 0)?;
-            comments = long.comments;
-            long.draft
-        }
-        false => yaml_at_once(text, &mut comments)?,
-    };
-    draft.comment(text, comments);
-    Some(draft)
-}
-
-fn yaml_at_once(text: &str, comments: &mut Vec<(usize, String)>) -> Option<Draft> {
     let tree = highlight::parse(text, Lang::Yaml)?;
     let root = tree.root_node();
     if root.has_error() {
@@ -206,7 +181,7 @@ fn yaml_at_once(text: &str, comments: &mut Vec<(usize, String)>) -> Option<Draft
         .filter(|node| node.kind() == "document")
         .filter(|node| content(*node).is_some())
         .collect();
-    let reader = Yaml { text, base: 0 };
+    let reader = Yaml { text };
     match documents.as_slice() {
         [] => return None,
         [one] => {
@@ -221,134 +196,10 @@ fn yaml_at_once(text: &str, comments: &mut Vec<(usize, String)>) -> Option<Draft
             }
         }
     }
-    gather_comments(root, text, 0, comments);
+    let mut comments = Vec::new();
+    gather_comments(root, text, &mut comments);
+    draft.comment(text, comments);
     Some(draft)
-}
-
-/// YAML of more lines than are read at once: its outermost names or items,
-/// so many lines of them at a time — and one that is longer than that, what
-/// is in it the same way.
-struct LongYaml<'t> {
-    text: &'t str,
-    lines: usize,
-    draft: Draft,
-    comments: Vec<(usize, String)>,
-}
-
-impl LongYaml<'_> {
-    /// Read the names or the items of the block in `range`, whole lines,
-    /// into `holder` — or into the file's own value. `None` for what is not
-    /// laid out a name or an item a line.
-    fn block(&mut self, range: Range<usize>, holder: Option<usize>, depth: usize) -> Option<()> {
-        if depth > DEEPEST {
-            return None;
-        }
-        let text = self.text;
-        let is_item = |said: &str| said == "-" || said.starts_with("- ");
-        // Where each name or item begins, and on which line.
-        let mut starts: Vec<(usize, usize)> = Vec::new();
-        let mut of: Option<(usize, bool)> = None;
-        let mut at = range.start;
-        let mut count = 0;
-        for (number, line) in text[range.clone()].split_inclusive('\n').enumerate() {
-            let start = at;
-            at += line.len();
-            count = number + 1;
-            let said = line.trim_start_matches(' ');
-            let set_in = line.len() - said.len();
-            let said = said.trim_end();
-            if said.is_empty() {
-                continue;
-            }
-            if said.starts_with('#') {
-                // Over the first of them: the rest are met with what they
-                // are beside.
-                if starts.is_empty() {
-                    self.comments.push((start + set_in, said.to_string()));
-                }
-                continue;
-            }
-            if holder.is_none() && set_in == 0 && (said.starts_with("---") || said == "...") {
-                match starts.is_empty() && said == "---" {
-                    true => continue,
-                    // Several files in one.
-                    false => return None,
-                }
-            }
-            let (indent, items) = *of.get_or_insert((set_in, is_item(said)));
-            if set_in < indent {
-                return None;
-            }
-            // In deeper, it is of the one before; and so is a name's list
-            // set in no further than the name, and what closes a `[`.
-            if set_in > indent || said.starts_with([']', '}']) || (!items && is_item(said)) {
-                if starts.is_empty() {
-                    return None;
-                }
-                continue;
-            }
-            if items && !is_item(said) {
-                return None;
-            }
-            starts.push((start, number));
-        }
-        let (_, items) = of?;
-        let kind = if items { Kind::List } else { Kind::Record };
-        let holder = match holder {
-            Some(holder) => {
-                self.draft.values[holder].kind = kind;
-                holder
-            }
-            None => self.draft.add(kind, None, String::new(), starts[0].0),
-        };
-        starts.push((range.end, count));
-        let mut from = 0;
-        while from + 1 < starts.len() {
-            let mut to = from + 1;
-            while to + 1 < starts.len() && starts[to + 1].1 - starts[from].1 <= self.lines {
-                to += 1;
-            }
-            let part = starts[from].0..starts[to].0;
-            match starts[to].1 - starts[from].1 > self.lines {
-                true => self.one_long(part, holder, depth)?,
-                false => self.part(part, holder, depth)?,
-            }
-            from = to;
-        }
-        Some(())
-    }
-
-    /// Read the whole names or items in `range` into `holder`.
-    fn part(&mut self, range: Range<usize>, holder: usize, depth: usize) -> Option<()> {
-        let base = range.start;
-        let part = &self.text[range];
-        let tree = highlight::parse(part, Lang::Yaml)?;
-        let root = tree.root_node();
-        if root.has_error() {
-            return None;
-        }
-        let mut cursor = root.walk();
-        let mut documents = root.named_children(&mut cursor);
-        let document = documents.find(|node| node.kind() == "document")?;
-        let block = content(content(document)?)?;
-        let reader = Yaml { text: part, base };
-        reader.items(&mut self.draft, block, holder, depth)?;
-        gather_comments(root, part, base, &mut self.comments);
-        Some(())
-    }
-
-    /// Read the one name in `range`, longer than is read at once: the line
-    /// it is on, and then the block under it.
-    fn one_long(&mut self, range: Range<usize>, holder: usize, depth: usize) -> Option<()> {
-        let part = &self.text[range.clone()];
-        let line = part.find('\n')? + 1;
-        self.part(range.start..range.start + line, holder, depth)?;
-        let &named = self.draft.values[holder].inside.last()?;
-        let value = &self.draft.values[named];
-        let is_bare = value.kind == Kind::Null && value.text.is_empty() && value.key.is_some();
-        is_bare.then_some(())?;
-        self.block(range.start + line..range.end, Some(named), depth + 1)
-    }
 }
 
 /// Whether it is written to be filled in first, as a Helm chart's files are:
@@ -362,13 +213,13 @@ fn is_template(text: &str) -> bool {
 }
 
 /// Every comment of a file, in order.
-fn gather_comments(root: Node, text: &str, base: usize, out: &mut Vec<(usize, String)>) {
+fn gather_comments(root: Node, text: &str, out: &mut Vec<(usize, String)>) {
     let mut cursor = root.walk();
     loop {
         let node = cursor.node();
         if node.kind() == "comment" {
             let said = text[node.byte_range()].trim_end().to_string();
-            out.push((base + node.start_byte(), said));
+            out.push((node.start_byte(), said));
         }
         if cursor.goto_first_child() {
             continue;
@@ -400,17 +251,11 @@ fn content(node: Node) -> Option<Node> {
 
 struct Yaml<'t> {
     text: &'t str,
-    /// Where it begins in the file.
-    base: usize,
 }
 
 impl Yaml<'_> {
     fn of(&self, node: Node) -> &str {
         &self.text[node.byte_range()]
-    }
-
-    fn at(&self, node: Node) -> usize {
-        self.base + node.start_byte()
     }
 
     /// Read `node`, named `key`, the name or itself beginning `at`.
@@ -504,16 +349,16 @@ impl Yaml<'_> {
                 _ if names => self.read_pair(draft, item, depth)?,
                 // `[a: 1]`: a record of its own.
                 "flow_pair" => {
-                    let record = draft.add(Kind::Record, None, String::new(), self.at(item));
+                    let record = draft.add(Kind::Record, None, String::new(), item.start_byte());
                     let value = self.read_pair(draft, item, depth)?;
                     draft.values[record].inside.push(value);
                     record
                 }
                 "block_sequence_item" => match content(item) {
-                    Some(inner) => self.read(draft, inner, None, self.at(item), depth + 1)?,
-                    None => draft.add(Kind::Null, None, "".into(), self.at(item)),
+                    Some(inner) => self.read(draft, inner, None, item.start_byte(), depth + 1)?,
+                    None => draft.add(Kind::Null, None, "".into(), item.start_byte()),
                 },
-                _ => self.read(draft, item, None, self.at(item), depth + 1)?,
+                _ => self.read(draft, item, None, item.start_byte(), depth + 1)?,
             };
             draft.values[holder].inside.push(value);
         }
@@ -521,7 +366,7 @@ impl Yaml<'_> {
     }
 
     fn read_pair(&self, draft: &mut Draft, pair: Node, depth: usize) -> Option<usize> {
-        let at = self.at(pair);
+        let at = pair.start_byte();
         let (name, value) = match pair.kind() {
             "block_mapping_pair" | "flow_pair" => (
                 pair.child_by_field_name("key"),
@@ -669,7 +514,7 @@ pub(crate) fn toml(text: &str) -> Option<Draft> {
     read_table(&mut draft, text, all, table.into_inner(), 0)?;
     let tree = highlight::parse(text, Lang::Toml)?;
     let mut comments = Vec::new();
-    gather_comments(tree.root_node(), text, 0, &mut comments);
+    gather_comments(tree.root_node(), text, &mut comments);
     draft.comment(text, comments);
     Some(draft)
 }
@@ -811,7 +656,6 @@ pub(crate) fn toml_key(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Draft, LongYaml, yaml_at_once};
     use std::path::Path;
     use std::sync::Arc;
 
@@ -961,87 +805,35 @@ jobs: {2}
         );
     }
 
-    /// What the two ways of reading YAML make of `text`, as written out.
-    fn in_parts(text: &str, lines: usize) -> Option<(String, String)> {
-        fn write(draft: &Draft, value: usize, depth: usize, out: &mut String) {
-            let of = &draft.values[value];
-            let at = if value == 0 { 0 } else { of.at };
-            out.push_str(&" ".repeat(depth));
-            out.push_str(&format!("{:?} {:?} {:?} {at}\n", of.kind, of.key, of.text));
-            for &child in &of.inside {
-                write(draft, child, depth + 1, out);
+    /// The grammar's own limit, and what it did past it: it ended the
+    /// process (vendor/README.md).
+    #[test]
+    fn yaml_nested_past_what_its_grammar_keeps_is_survived() {
+        let names = |levels: usize| -> String {
+            (0..levels)
+                .map(|n| format!("{}a:\n", " ".repeat(n)))
+                .collect::<String>()
+                + &format!("{}b: 1\n", " ".repeat(levels))
+        };
+        let json = read("deep.yaml", &names(150)).unwrap();
+        assert_eq!(json.len(), 152);
+        for levels in [190, 199, 200, 201, 252, 253, 254, 255, 256, 300, 2_000] {
+            for text in [
+                names(levels),
+                "- ".repeat(levels) + "a\n",
+                "? ".repeat(levels) + "a\n",
+                ": ".repeat(levels) + "a\n",
+                "a: ".to_string() + &"- ".repeat(levels) + "a\n",
+                names(levels / 2) + &" ".repeat(levels) + &"- ".repeat(levels / 2) + "a\n",
+            ] {
+                let _ = read("deep.yaml", &text);
+                let _ = crate::highlight::parse(&text, crate::highlight::Lang::Yaml);
             }
         }
-        let set_out = |mut draft: Draft, comments| {
-            draft.comment(text, comments);
-            let mut out = String::new();
-            write(&draft, 0, 0, &mut out);
-            out
-        };
-        let mut comments = Vec::new();
-        let whole = yaml_at_once(text, &mut comments)?;
-        let whole = set_out(whole, comments);
-        let mut long = LongYaml {
-            text,
-            lines,
-            draft: Draft::default(),
-            comments: Vec::new(),
-        };
-        long.block(0..text.len(), None, 0)?;
-        Some((whole, set_out(long.draft, long.comments)))
     }
 
     #[test]
-    fn yaml_read_in_parts_is_the_yaml_read_at_once() {
-        let packages = "---
-# made by a machine
-lockfileVersion: '9.0'
-
-settings: {auto: true}
-packages: # all of them
-
-  a@1.0.0:
-    resolution: {integrity: sha512-a}
-    # why
-    engines: {node: '>=8'}
-
-  b@2.0.0:
-    resolution:
-      integrity: sha512-b
-    deps:
-    - a
-    - c # beside
-
-last: |
-  one
-  # no comment
-  two
-list:
-- 1
-- x: 2
-  y: 3
--
-";
-        let items = "- a: 1\n  b: 2\n- c\n# end\n- d: [1,\n    2]\n";
-        let mut read = 0;
-        for text in [WORKFLOW, packages, items] {
-            for lines in 1..12 {
-                // A text alone is longer than so few: read no further.
-                let Some((whole, parts)) = in_parts(text, lines) else {
-                    continue;
-                };
-                assert_eq!(whole, parts, "{lines} lines of {text}");
-                read += 1;
-            }
-        }
-        assert!(read > 20, "{read} read");
-        // Not a name a line, and several files in one.
-        assert!(in_parts("{a: 1,\n b: 2}\n", 1).is_none_or(|(a, b)| a == b));
-        assert!(in_parts("a: 1\n---\nb: 1\n", 1).is_none());
-    }
-
-    #[test]
-    fn yaml_of_more_lines_than_its_grammar_counts_is_read() {
+    fn yaml_of_more_lines_than_its_grammar_counted_is_read() {
         let mut text = String::from("lockfileVersion: '9.0'\n\npackages:\n\n");
         for n in 0..25_000 {
             text.push_str(&format!("  p{n}@1.0.0:\n    engines: {{node: '>=8'}}\n\n"));

@@ -186,3 +186,20 @@ double-struck letters (`𝒪`, `𝕜`), and after a name's first letter its
 subscripts (`h₁`, `Group₂`, `xᵢ`). The release took a handful of these, and
 a name with a subscript was an error. When a release reads Lean's names
 whole, drop this patch with the rest.
+
+## tree-sitter-yaml 0.7.2
+
+The YAML grammar. Its scanner writes what it is inside of into a buffer of
+1,024 bytes after every token, and checked for room before a level of four
+bytes rather than for the four (`serialize` in `src/scanner.c`): at the 254th
+level it wrote past the end, and tree-sitter aborts the process for that. A
+file of nothing but `- - - -` closed every window, coloured or read as data.
+The patch keeps no more levels than fit; what is nested deeper is read with
+errors. It also keeps rows and columns in 32 bits where the release had 16:
+past its 32,767th line a file — a large `pnpm-lock.yaml` — was one error from
+its first. The tests `yaml_nested_past_what_its_grammar_keeps_is_survived` and
+`yaml_of_more_lines_than_its_grammar_counted_is_read`
+(`crates/clew-core/src/conftree.rs`) keep both. The release's node types, its
+other schemas and the sources the parser is generated from are left out. When
+a release bounds that write and counts in 32 bits, delete this copy and the
+patch entry.

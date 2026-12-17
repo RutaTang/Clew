@@ -177,3 +177,6 @@ iced_winit = { path = "vendor/iced_winit" }
 iced_widget = { path = "vendor/iced_widget" }
 # The Lean 4 grammar, loadable by clew's tree-sitter (vendor/README.md).
 tree-sitter-lean4 = { path = "vendor/tree-sitter-lean4" }
+# The YAML grammar, which aborted the process on a file nested 254 deep and
+# read none past its 32,767th line (vendor/README.md).
+tree-sitter-yaml = { path = "vendor/tree-sitter-yaml" }
