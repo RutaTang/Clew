@@ -20,6 +20,11 @@ const MAX_NODES: usize = 6_000_000;
 /// The most columns a list of records is shown as a table with.
 const MAX_FIELDS: usize = 1_000;
 
+/// The deepest level that is set in further than the one it is in, as JSON is
+/// copied: each a little further, a hundred thousand of them were twenty
+/// gigabytes of spaces.
+const SET_IN: usize = 32;
+
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -435,7 +440,7 @@ impl Json {
                         out.push(',');
                     }
                     out.push('\n');
-                    out.push_str(&"  ".repeat(depth));
+                    out.push_str(&"  ".repeat(depth.min(SET_IN)));
                     let key = self.nodes[child as usize].key;
                     if key.0 != NOWHERE {
                         out.push('"');
@@ -451,7 +456,7 @@ impl Json {
                         '}'
                     };
                     out.push('\n');
-                    out.push_str(&"  ".repeat(depth - 1));
+                    out.push_str(&"  ".repeat((depth - 1).min(SET_IN)));
                     out.push(close);
                     open.pop();
                 }
@@ -1273,7 +1278,9 @@ mod tests {
         // A hundred thousand deep is as any other: nothing calls itself.
         let deep = "[".repeat(100_000) + &"]".repeat(100_000);
         assert_eq!(read("a.json", &deep).unwrap().len(), 100_000);
-        assert!(!read("a.json", &deep).unwrap().copied(ROOT).is_empty());
+        let copied = read("a.json", &deep).unwrap().copied(ROOT);
+        assert!(copied.len() < 100 * 200_000, "{} bytes", copied.len());
+        assert_eq!(read("a.json", &copied).unwrap().len(), 100_000);
     }
 
     #[test]

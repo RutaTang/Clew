@@ -2534,6 +2534,25 @@ mod tests {
         assert!(!mended.is_undrawn());
     }
 
+    /// A file nested as deep as one can be is read, opened, gone through and
+    /// copied like another: no row of it is longer for how deep it is.
+    #[test]
+    fn data_nested_a_hundred_thousand_deep_is_gone_through() {
+        let deep = "[".repeat(100_000) + "\"word\"" + &"]".repeat(100_000);
+        let mut data = Data::of_text(Path::new("deep.json"), &Arc::new(deep)).unwrap();
+        data.fit(8.0);
+        let tree = data.tree_mut().unwrap();
+        tree.set_room(900.0, 8.0);
+        tree.set_all(true);
+        assert_eq!(tree.rows.len(), 100_000);
+        tree.go_to(100_000);
+        assert_eq!(tree.pick, Some(100_000));
+        assert!(tree.json.preview_inside(ROOT, 80).len() < 1_000);
+        assert!(tree.json.path(100_000).len() < 400_000);
+        assert!(tree.json.copied(ROOT).len() < 20_000_000);
+        assert_eq!(data.find(&matcher("word")).len(), 1);
+    }
+
     /// Every data file under `CLEW_TEST_DATA_SWEEP`, read as the app reads
     /// it: none panics, JSON another reader takes is a tree here and the
     /// other way round, a table's rows are all there, and everything can be
