@@ -232,28 +232,34 @@ fn a_scrolled_table_is_pressed_where_it_is_seen() {
 /// A right-click opens its menu where it was, of what it was on.
 #[test]
 fn a_right_click_is_of_the_cell_under_it() {
-    let (mut app, mut driven) = reading("data-menu", "orders.csv", &orders(60));
-    let at = cell_at(&app, &mut driven, 3, 1);
-    let right = mouse::Event::ButtonPressed(mouse::Button::Right);
-    point(&mut driven, &mut app, at, right);
-    let menu = app.proj.data_menu.expect("its menu");
-    assert_eq!(menu.of, MenuOf::Cell((3, 1)));
-    assert!(
-        (menu.x - at.x).abs() < 1.0 && (menu.y - at.y).abs() < 1.0,
-        "{menu:?}"
-    );
-    assert_eq!(area(&app), Some((3..4, 1..2)));
-    let mut sim = sim_of(&app);
-    for said in ["Copy", "Select Row", "Select Column", "Select All"] {
-        assert!(sim.find(said).is_ok(), "{said}");
+    // With the frame Clew draws round its window on Linux and Windows, and
+    // without.
+    for frame in [0.0, 1.0] {
+        let (mut app, mut driven) = reading("data-menu", "orders.csv", &orders(60));
+        app.window_frame = frame;
+        let _ = driven.send(&mut app, &[]);
+        let at = cell_at(&app, &mut driven, 3, 1);
+        let right = mouse::Event::ButtonPressed(mouse::Button::Right);
+        point(&mut driven, &mut app, at, right);
+        let menu = app.proj.data_menu.expect("its menu");
+        assert_eq!(menu.of, MenuOf::Cell((3, 1)));
+        assert!(
+            (menu.x + frame - at.x).abs() < 0.5 && (menu.y + frame - at.y).abs() < 0.5,
+            "{menu:?} for a press at {at:?} in a frame of {frame}"
+        );
+        assert_eq!(area(&app), Some((3..4, 1..2)));
+        let mut sim = sim_of(&app);
+        for said in ["Copy", "Select Row", "Select Column", "Select All"] {
+            assert!(sim.find(said).is_ok(), "{said}");
+        }
+        drop(sim);
+        let _ = driven.key(
+            &mut app,
+            keyboard::Key::Named(keyboard::key::Named::Escape),
+            keyboard::Modifiers::default(),
+        );
+        assert!(app.proj.data_menu.is_none(), "Esc left it open");
     }
-    drop(sim);
-    let _ = driven.key(
-        &mut app,
-        keyboard::Key::Named(keyboard::key::Named::Escape),
-        keyboard::Modifiers::default(),
-    );
-    assert!(app.proj.data_menu.is_none(), "Esc left it open");
 }
 
 /// A file switched to its text and back is where it was left, and one
