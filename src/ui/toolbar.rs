@@ -2674,7 +2674,7 @@ pub(crate) fn menu_action_able(app: &App, action: Action) -> bool {
     let file = app.active_viewer().is_some();
     match action {
         Action::FakeRun | Action::FakeDebug => app.has_fake_target(),
-        Action::SelectAll => super::code_on_screen(app),
+        Action::SelectAll => super::code_on_screen(app) || super::table_on_screen(app),
         Action::FindInFile
         | Action::CopySelection
         | Action::AddNote

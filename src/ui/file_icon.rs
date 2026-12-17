@@ -176,6 +176,8 @@ fn by_extension(ext: &str) -> Option<FileMark> {
         "graphql" | "gql" => tile("GQ", 0xE10098),
         "wasm" | "wat" => tile("WA", 0x654FF0),
         "csv" | "tsv" => tile("CSV", 0x2E8B57),
+        "xlsx" | "xlsm" | "xls" => tile("XL", 0x1D6F42),
+        "parquet" => tile("PQ", 0x3F7CAC),
         "pdf" => tile("PDF", 0xE5252A),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "icns" | "tif" | "tiff"
         | "avif" | "heic" | "svg" => mark(Glyph::Image, Some(0x9A6FD6)),
@@ -485,7 +487,7 @@ mod tests {
             "cabal", "erl", "ex", "sql", "lua", "rockspec", "dart", "r", "jl", "ml", "clj", "elm",
             "nim", "v", "pl", "vue", "svelte", "astro", "sh", "ps1", "bat", "html", "xml", "css",
             "scss", "less", "md", "rst", "txt", "json", "toml", "lock", "proto", "graphql", "wasm",
-            "csv", "pdf", "png",
+            "csv", "xlsx", "parquet", "pdf", "png",
         ];
         let names = [".gitignore", "Dockerfile", "README", "Makefile", "data.xyz"];
         let all = exts
@@ -546,6 +548,8 @@ mod tests {
             "a.less",
             "a.md",
             "a.csv",
+            "a.xlsx",
+            "a.parquet",
             "a.pdf",
             "a.nim",
             "a.json",

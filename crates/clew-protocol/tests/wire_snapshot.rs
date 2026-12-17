@@ -161,6 +161,7 @@ fn assert_covers_n<T>(what: &str, samples: &[T], index: fn(&T) -> usize, count: 
 /// fails `every_protocol_enum_is_covered` until it is added here (with an
 /// index function and samples).
 const COVERED: &[&str] = &[
+    "CellKind",
     "ChangeKind",
     "DiffKind",
     "ErrorCode",
@@ -330,6 +331,8 @@ fn file_body_index(b: &FileBody) -> usize {
         FileBody::Pdf { .. } => 1,
         FileBody::Binary => 2,
         FileBody::TooLarge => 3,
+        FileBody::Tables { .. } => 4,
+        FileBody::Json { .. } => 5,
     }
 }
 
@@ -343,7 +346,57 @@ fn file_bodies() -> Vec<FileBody> {
         },
         FileBody::Binary,
         FileBody::TooLarge,
+        FileBody::Tables {
+            sheets: vec![table()],
+        },
+        FileBody::Json {
+            text: "{\"a\":1}\n".into(),
+            whole: false,
+        },
     ]
+}
+
+fn cell_kind_index(kind: &CellKind) -> usize {
+    match kind {
+        CellKind::Text => 0,
+        CellKind::Number => 1,
+        CellKind::Bool => 2,
+        CellKind::Null => 3,
+        CellKind::Nested => 4,
+        CellKind::Error => 5,
+    }
+}
+
+/// What the sample table's cells hold: the kinds cross in its numbers, with
+/// no name of their own on the wire.
+fn cell_kinds() -> Vec<CellKind> {
+    let table = table();
+    (0..table.row_count())
+        .map(|row| table.cell(row, 0).kind)
+        .collect()
+}
+
+/// A table with a cell of every kind, its columns named by the file.
+fn table() -> Table {
+    let mut table = Table::named("Sheet 1");
+    table.columns = vec![TableColumn {
+        name: "id".into(),
+        of: "int64".into(),
+    }];
+    for (text, kind) in [
+        ("a", CellKind::Text),
+        ("1", CellKind::Number),
+        ("true", CellKind::Bool),
+        ("", CellKind::Null),
+        ("[1]", CellKind::Nested),
+        ("#N/A", CellKind::Error),
+    ] {
+        table.push(text, kind);
+        table.end_row();
+    }
+    table.total = Some(9);
+    table.whole = false;
+    table
 }
 
 fn python_env_kind_index(k: &PythonEnvKind) -> usize {
@@ -1823,6 +1876,7 @@ fn every_variant_has_a_sample() {
     assert_covers("StateEdit", &state_edits(), state_edit_index);
     assert_covers("NotebookOutput", &notebook_outputs(), notebook_output_index);
     assert_covers("FileBody", &file_bodies(), file_body_index);
+    assert_covers("CellKind", &cell_kinds(), cell_kind_index);
     assert_covers("LspResolution", &resolutions(), lsp_resolution_index);
     assert_covers("ErrorCode", &error_codes(), error_code_index);
     // The nested enums are covered where they actually ride, not only in
@@ -2221,6 +2275,7 @@ fn only_the_pinned_fields_may_be_left_out() {
         "Reply.event.DirListing.parent",
         "Reply.event.Docs.files[].items[].refs",
         "Reply.event.Error.code.Provider.Status.kind",
+        "Reply.event.FileData.body.Tables.sheets[].total",
         "Reply.event.GitInfo.info",
         "Reply.event.GitResult.result.CommitDetail.files[].added",
         "Reply.event.GitResult.result.CommitDetail.files[].old",

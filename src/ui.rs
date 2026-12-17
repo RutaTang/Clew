@@ -79,8 +79,12 @@ mod note_stack;
 pub(crate) mod placed;
 mod reader_scroll;
 pub(crate) use reader_scroll::*;
+mod data;
+mod datatable;
+mod datatree;
 mod docs_stats;
 mod document;
+pub(crate) use data::{data_on_screen, table_on_screen};
 // A picture that plays, where it is a GIF.
 mod film;
 mod glossary;
@@ -525,6 +529,7 @@ pub(crate) enum ActiveOverlay<'a> {
     Finder,
     ContextMenu(&'a crate::ContextMenu),
     TreeMenu(&'a crate::app::state::TreeMenu),
+    DataMenu(&'a crate::app::data::DataMenu),
     Hover(&'a crate::HoverState),
 }
 
@@ -607,6 +612,8 @@ pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
         O::ContextMenu(menu)
     } else if let Some(menu) = &app.proj.tree_menu {
         O::TreeMenu(menu)
+    } else if let Some(menu) = &app.proj.data_menu {
+        O::DataMenu(menu)
     } else if let Some(hover) = app
         .proj
         .hover
@@ -728,6 +735,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::Graph(_) => "graph",
             Self::ContextMenu(_) => "context-menu",
             Self::TreeMenu(_) => "tree-menu",
+            Self::DataMenu(_) => "data-menu",
             Self::BpCondition(_)
             | Self::FakeRun(_)
             | Self::RunConfig(_)
@@ -804,6 +812,7 @@ impl<'a> ActiveOverlay<'a> {
                 | Self::ViewsMenu
                 | Self::ContextMenu(_)
                 | Self::TreeMenu(_)
+                | Self::DataMenu(_)
         )
     }
 
@@ -859,6 +868,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::Finder => finder_modal(app),
             Self::ContextMenu(menu) => context_menu(app, menu),
             Self::TreeMenu(menu) => overlays::tree_menu(app, menu),
+            Self::DataMenu(menu) => data::data_menu(app, menu),
             Self::Hover(hover) => hover_tooltip(app, hover, code_floor(app)),
         }
     }
@@ -919,6 +929,10 @@ impl<'a> ActiveOverlay<'a> {
             Self::Finder => Message::Nav(NavMsg::FinderClosed),
             Self::ContextMenu(_) => Message::Hover(HoverMsg::ContextMenuClosed),
             Self::TreeMenu(_) => Message::Project(ProjectMsg::TreeMenuClosed),
+            Self::DataMenu(menu) => Message::Editor(EditorMsg::Data(
+                menu.pane,
+                crate::app::data::DataMsg::MenuClosed,
+            )),
             // Not `HoverMsg::Cleared`: that one keeps a peek the pointer rests in.
             // Unpinning drops the peek wherever the pointer is.
             Self::Hover(_) => Message::Hover(HoverMsg::Pin(false)),

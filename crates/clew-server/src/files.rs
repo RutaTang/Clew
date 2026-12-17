@@ -122,6 +122,8 @@ pub(crate) fn read_file_event(root: &Path, rel: String, target: &inactive::Targe
             let body = match shown {
                 Shown::Picture(bytes) => clew_protocol::FileBody::Picture { bytes },
                 Shown::Pdf(bytes) => clew_protocol::FileBody::Pdf { bytes },
+                Shown::Tables(sheets) => clew_protocol::FileBody::Tables { sheets },
+                Shown::Json { text, whole } => clew_protocol::FileBody::Json { text, whole },
                 Shown::TooLarge => clew_protocol::FileBody::TooLarge,
                 Shown::Binary | Shown::Text(_) => clew_protocol::FileBody::Binary,
             };

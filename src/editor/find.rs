@@ -68,6 +68,17 @@ impl FindState {
         };
     }
 
+    /// The matches of the query in `doc`, found elsewhere — in data, which
+    /// is no lines of text — with whether the query, a pattern, is none.
+    pub fn take(&mut self, doc: DocId, matches: Vec<Match>, invalid: bool) {
+        let prev = self.matches.get(self.current).copied();
+        (self.matches, self.invalid) = (matches, invalid);
+        self.doc = Some(doc);
+        self.current = prev
+            .and_then(|prev| self.matches.iter().position(|m| m.0 >= prev.0))
+            .unwrap_or(0);
+    }
+
     /// The current match, if any.
     pub fn current_match(&self) -> Option<Match> {
         self.matches.get(self.current).copied()

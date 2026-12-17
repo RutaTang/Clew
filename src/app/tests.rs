@@ -12,6 +12,7 @@ mod askfloat;
 mod build_app;
 mod callmap;
 mod corpus;
+mod data;
 mod embedding;
 mod everylang;
 mod fakerun;
@@ -658,7 +659,7 @@ fn the_outline_follow_counts_no_line_for_a_note() {
     assert_eq!(offset(&app), bare);
 }
 
-fn open_synchronously(app: &mut App, rel: &str, line: Option<usize>) {
+pub(crate) fn open_synchronously(app: &mut App, rel: &str, line: Option<usize>) {
     let abs = app.proj.project.as_ref().unwrap().root.join(rel);
     let _ = app.update(Message::Editor(EditorMsg::OpenRel {
         rel: rel.to_string(),
@@ -731,6 +732,7 @@ fn land_active_load(app: &mut App, abs: PathBuf, line: Option<usize>) {
                 EditorMsg::Highlighted { .. }
                     | EditorMsg::PictureDecoded { .. }
                     | EditorMsg::PdfOpened { .. }
+                    | EditorMsg::DataRead { .. }
             ) | Message::Lsp(LspMsg::Staged { .. })
         )
     };
@@ -785,6 +787,12 @@ fn server_file_content(
         }
         clew_core::filekind::Shown::Pdf(bytes) => {
             return body(clew_protocol::FileBody::Pdf { bytes });
+        }
+        clew_core::filekind::Shown::Tables(sheets) => {
+            return body(clew_protocol::FileBody::Tables { sheets });
+        }
+        clew_core::filekind::Shown::Json { text, whole } => {
+            return body(clew_protocol::FileBody::Json { text, whole });
         }
         clew_core::filekind::Shown::Binary => return body(clew_protocol::FileBody::Binary),
         clew_core::filekind::Shown::TooLarge => return body(clew_protocol::FileBody::TooLarge),
@@ -1265,6 +1273,17 @@ fn a_reopened_project_goes_back_where_it_was_read() {
 
 fn scanned_app(tag: &str) -> App {
     let root = fixture_project(tag);
+    let mut app = blank_app();
+    scan_synchronously(&mut app, root);
+    app
+}
+
+/// [`scanned_app`]'s, with `files` in its folder too.
+pub(crate) fn scanned_app_with(tag: &str, files: &[(&str, &str)]) -> App {
+    let root = fixture_project(tag);
+    for (rel, text) in files {
+        std::fs::write(root.join(rel), text).unwrap();
+    }
     let mut app = blank_app();
     scan_synchronously(&mut app, root);
     app
@@ -34720,6 +34739,7 @@ fn every_overlay_over_a_time_travel_session_holds_its_chords() {
             O::Finder => "finder",
             O::ContextMenu(_) => "context menu",
             O::TreeMenu(_) => "tree menu",
+            O::DataMenu(_) => "data menu",
             O::Hover(_) => "hover",
             O::PluginInstall(..) => "plugin install",
             O::PluginPrompt(_) => "plugin prompt",

@@ -7,6 +7,7 @@ use clew_protocol::FileBody;
 use iced::widget::image::Handle;
 
 use crate::app::prelude::*;
+use crate::editor::data::Data;
 use crate::editor::media::{Body, Media, Opaque, Pdf, Picture};
 use crate::editor::pdf::{self, PageSize};
 use crate::*;
@@ -31,12 +32,29 @@ impl From<&str> for Loaded {
     }
 }
 
+/// The tables `body` is, taken out of it.
+fn tables_of(body: &mut FileBody) -> Option<Data> {
+    match body {
+        FileBody::Tables { sheets } => Some(Data::of_tables(std::mem::take(sheets))),
+        _ => None,
+    }
+}
+
+/// `v`'s file holds `data`: where it held some before, the reader is where
+/// they were in it.
+fn take_data(v: &mut Viewer, mut data: Data) {
+    if let Some(was) = &v.data {
+        data.carry(was);
+    }
+    v.data = Some(data);
+}
+
 impl App {
     /// What `abs`, read as `body`, is shown as, and the task that decodes
     /// it — with whether the system may be asked to open it in its own
     /// application.
     fn media_of(&self, abs: &Path, size: u64, body: FileBody) -> (Media, Task<Message>) {
-        let (mut media, decode) = self.media_decoding(size, body);
+        let (mut media, decode) = self.media_decoding(abs, size, body);
         media.opens = !self.connection.is_remote() && crate::app::content::opens_in_its_app(abs);
         (media, decode)
     }
@@ -44,8 +62,27 @@ impl App {
     /// What `body` is shown as, and the task that decodes it: a picture's
     /// pixels and a PDF's pages are read off this thread, and nothing is
     /// drawn of the file meanwhile.
-    fn media_decoding(&self, size: u64, body: FileBody) -> (Media, Task<Message>) {
+    fn media_decoding(&self, abs: &Path, size: u64, body: FileBody) -> (Media, Task<Message>) {
         match body {
+            // What they hold goes to the pane as it is.
+            FileBody::Tables { .. } => (Media::new(size, Body::Data), Task::none()),
+            FileBody::Json { text, whole } => {
+                let media = Media::new(size, Body::Reading);
+                let id = media.id;
+                let path = abs.to_path_buf();
+                let task = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            Data::of_json(&path, Arc::new(text), whole).map(Box::new)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    move |data| Message::Editor(EditorMsg::DataRead { id, data }),
+                );
+                (media, task)
+            }
             FileBody::Binary => (Media::new(size, Body::Opaque(Opaque::Binary)), Task::none()),
             FileBody::TooLarge => (
                 Media::new(size, Body::Opaque(Opaque::TooLarge)),
@@ -94,7 +131,7 @@ impl App {
         pane: usize,
         abs: PathBuf,
         size: u64,
-        body: FileBody,
+        mut body: FileBody,
     ) -> Task<Message> {
         // Opening a file leaves the doc page (and the overview/stats homes).
         self.proj.docs.page = None;
@@ -115,6 +152,7 @@ impl App {
         }
         // The file's own place: the margin follows it as any file's.
         v.caret = Some((0, 0));
+        v.data = tables_of(&mut body);
         let (media, decode) = self.media_of(&abs, size, body);
         v.media = Some(media);
         self.status.clear();
@@ -138,11 +176,12 @@ impl App {
         &mut self,
         abs: &Path,
         size: u64,
-        body: FileBody,
+        mut body: FileBody,
     ) -> Task<Message> {
         if !self.proj.panes.iter().flatten().any(|v| v.abs == abs) {
             return Task::none();
         }
+        let data = tables_of(&mut body);
         let (media, decode) = self.media_of(abs, size, body);
         for v in self.proj.panes.iter_mut().flatten() {
             if v.abs != abs {
@@ -155,6 +194,11 @@ impl App {
                 v.git = None;
             }
             let room = v.media.as_ref().and_then(|m| m.room);
+            if let Some(data) = &data {
+                take_data(v, data.clone());
+            } else if !matches!(media.body, Body::Reading) {
+                v.data = None;
+            }
             // What is on screen stays until the new file is decoded: a
             // picture written again and again by a script did not blink.
             match (&mut v.media, &media.body) {
@@ -172,6 +216,39 @@ impl App {
             }
         }
         decode
+    }
+
+    /// JSON too long to be read on this thread, read: shown in every pane
+    /// that waits for it, as it was looked at before it changed.
+    pub(crate) fn on_data_read(&mut self, id: u64, data: Option<Box<Data>>) -> Task<Message> {
+        let form = data
+            .as_ref()
+            .and_then(|data| self.data_forms.get(&data.origin).copied());
+        for v in self.proj.panes.iter_mut().flatten() {
+            let Some(media) = v.media.as_mut().filter(|media| media.id == id) else {
+                continue;
+            };
+            match &data {
+                Some(data) => {
+                    media.body = Body::Data;
+                    let mut data = (**data).clone();
+                    if let Some(form) = form.filter(|&form| data.has(form)) {
+                        data.form = match form {
+                            crate::editor::data::Form::Source => data.form,
+                            form => form,
+                        };
+                    }
+                    take_data(v, data);
+                }
+                // As long as this, and none of it JSON: nothing to show.
+                None => {
+                    media.body = Body::Opaque(Opaque::TooLarge);
+                    v.data = None;
+                }
+            }
+        }
+        self.fit_data();
+        Task::none()
     }
 
     /// A picture's pixels, decoded: shown in every pane that waits for

@@ -162,6 +162,23 @@ pub enum Glyph {
     Shrink,
     /// Two chevrons down: open every branch of a tree.
     ExpandAll,
+    /// Two chevrons up: close them.
+    CollapseAll,
+    /// Lines that branch off a stem: what a file holds, as a tree.
+    Tree,
+    // What a right-click in a table offers.
+    /// A grid with a row of it filled.
+    PickRow,
+    /// A grid with a column of it filled.
+    PickColumn,
+    /// A frame, dashed, and all in it filled.
+    PickAll,
+    /// An arrow up beside lines that grow: the least first.
+    SortUp,
+    /// An arrow down beside lines that shrink: the most first.
+    SortDown,
+    /// An arrow down beside lines alike: in no order but the file's.
+    Unsorted,
     // The window's chrome
     /// The app menu of Windows and Linux (three bars).
     Menu,
@@ -658,6 +675,35 @@ fn body(g: Glyph) -> &'static str {
         }
         // Two chevrons, one under the other: open every branch.
         ExpandAll => "<path d='m7 6 5 5 5-5'/><path d='m7 13 5 5 5-5'/>",
+        CollapseAll => "<path d='m7 11 5-5 5 5'/><path d='m7 18 5-5 5 5'/>",
+        Tree => {
+            "<path d='M8.5 5H21'/><path d='M13 12h8'/><path d='M13 19h8'/>\
+             <path d='M3.5 5v12a2 2 0 0 0 2 2H8.5'/><path d='M3.5 10a2 2 0 0 0 2 2H8.5'/>"
+        }
+        PickRow => {
+            "<rect x='3.5' y='4.25' width='17' height='15.5' rx='2'/>\
+             <rect x='3.5' y='9.5' width='17' height='5' fill='STROKE' stroke='none'/>"
+        }
+        PickColumn => {
+            "<rect x='3.5' y='4.25' width='17' height='15.5' rx='2'/>\
+             <rect x='9.5' y='4.25' width='5' height='15.5' fill='STROKE' stroke='none'/>"
+        }
+        PickAll => {
+            "<rect x='3.5' y='4.25' width='17' height='15.5' rx='2' stroke-dasharray='3 3.1'/>\
+             <rect x='7.75' y='8.5' width='8.5' height='7' rx='1' fill='STROKE' stroke='none'/>"
+        }
+        SortUp => {
+            "<path d='m3 8 4-4 4 4'/><path d='M7 4v16'/><path d='M13 11h3'/>\
+             <path d='M13 15.5h5.5'/><path d='M13 20h8'/>"
+        }
+        SortDown => {
+            "<path d='m3 16 4 4 4-4'/><path d='M7 20V4'/><path d='M13 4h8'/>\
+             <path d='M13 8.5h5.5'/><path d='M13 13h3'/>"
+        }
+        Unsorted => {
+            "<path d='m3 16 4 4 4-4'/><path d='M7 20V4'/><path d='M14 6h7'/>\
+             <path d='M14 12h7'/><path d='M14 18h7'/>"
+        }
         // Two corners pushed inward: make smaller.
         Shrink => {
             "<path d='M20 10 H14 V4'/><path d='M14 10 L20.5 3.5'/>\

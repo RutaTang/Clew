@@ -503,6 +503,14 @@ pub enum EditorMsg {
         pixels: u32,
         drawn: Option<iced::widget::image::Handle>,
     },
+    /// What the reader does in `pane`, showing a data file.
+    Data(usize, crate::app::data::DataMsg),
+    /// JSON too long to be read on the window's thread, read: `None` where
+    /// it is no JSON after all.
+    DataRead {
+        id: u64,
+        data: Option<Box<crate::editor::data::Data>>,
+    },
     /// The room `pane` gives a file that is no text, as it is shown and
     /// whenever it changes: a PDF's pages are laid out and drawn for it.
     MediaRoom {
@@ -2964,6 +2972,8 @@ impl EditorMsg {
             | EditorMsg::PictureDecoded { .. }
             | EditorMsg::PdfOpened { .. }
             | EditorMsg::PdfPageDrawn { .. }
+            | EditorMsg::Data(..)
+            | EditorMsg::DataRead { .. }
             | EditorMsg::MediaRoom { .. }
             | EditorMsg::PictureZoom(..)
             | EditorMsg::RevealFile(..)

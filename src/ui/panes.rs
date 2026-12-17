@@ -35,6 +35,9 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
                 && d.abs == v.abs
             {
                 diff_view(app, pane, d)
+            } else if let Some(data) = v.shows_data() {
+                // Rows and columns, or a tree of what it holds.
+                super::data::data_pane(app, pane, v, data)
             } else if let Some(doc) = v.shows_cells().map(|d| d.as_ref()) {
                 // A Jupyter notebook renders as its native cell view; read
                 // as its script, it is code like any file's.
@@ -158,19 +161,16 @@ pub(crate) fn diff_on_screen(app: &App) -> bool {
 
 /// Whether code is what the active pane shows: a file's, or a past
 /// revision's, and not the diff, a notebook's cells, a page of Markdown, a
-/// picture, or a page over the panes ([`pane_view`]'s own choice).
+/// picture, data, or a page over the panes ([`pane_view`]'s own choice).
 pub(crate) fn code_on_screen(app: &App) -> bool {
     if time_travel_on_screen(app).is_some() {
         return true;
     }
     pane_cover(app).is_none()
         && !diff_on_screen(app)
-        && app.active_viewer().is_some_and(|v| {
-            v.shows_cells().is_none()
-                && (v.md.is_none() || v.show_source)
-                && v.media.is_none()
-                && !v.source.is_empty()
-        })
+        && app
+            .active_viewer()
+            .is_some_and(|v| v.reads_as_code() && !v.source.is_empty())
 }
 
 /// The pane the time-travel session is drawn in — the active one, while the

@@ -4821,6 +4821,8 @@ pub(crate) fn read_for_display(path: &Path) -> Result<crate::app::media::Loaded,
         Shown::Text(text) => return Ok(Loaded::Text(text)),
         Shown::Picture(bytes) => FileBody::Picture { bytes },
         Shown::Pdf(bytes) => FileBody::Pdf { bytes },
+        Shown::Tables(sheets) => FileBody::Tables { sheets },
+        Shown::Json { text, whole } => FileBody::Json { text, whole },
         Shown::Binary => FileBody::Binary,
         Shown::TooLarge => FileBody::TooLarge,
     };

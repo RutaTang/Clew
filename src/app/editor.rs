@@ -360,6 +360,13 @@ impl App {
             let Some(v) = self.active_viewer_mut() else {
                 return Task::none();
             };
+            if v.shows_data().is_some() {
+                let opened = match line {
+                    Some(_) => self.data_opened(pane, line),
+                    None => Task::none(),
+                };
+                return self.follow_caret(opened);
+            }
             v.target_line = line;
             if let Some(l) = line {
                 let l0 = l.saturating_sub(1);
@@ -593,6 +600,7 @@ impl App {
             .as_ref()
             .map(|v| (v.viewport_h, v.viewport_measured, v.bounds_h));
         let mut v = Viewer::new(abs.clone(), rel, lang_key, source.clone(), lines);
+        self.read_data(&mut v);
         // The view's measured height too: without it, a jump that opened
         // a file fell back to "the last line at the top", and a short
         // file's start was scrolled away again.
@@ -636,7 +644,7 @@ impl App {
                 .set(abs.clone(), incremental::content_hash(source.as_bytes()));
         }
 
-        let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
+        let scroll = self.opened_at(pane, target, y);
         // Start (or reuse) a language server for this file and open the doc.
         let lsp_task = match lang_key {
             Some(lang) => self.ensure_lsp(clew_core::lsp::registry::slot_language(lang)),
@@ -658,6 +666,16 @@ impl App {
         self.follow_caret(Task::batch([
             scroll, lsp_task, content, tour, after, schema,
         ]))
+    }
+
+    /// `pane`'s file, just opened at line `target`, scrolled there: its code
+    /// to `y` — or, shown as data, by its rows.
+    fn opened_at(&mut self, pane: usize, target: Option<usize>, y: f32) -> Task<Message> {
+        let data = self.proj.panes[pane].as_ref().and_then(Viewer::shows_data);
+        if data.is_some() {
+            return self.data_opened(pane, target);
+        }
+        operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y })
     }
 
     /// Off-thread re-highlight + git-info tasks for a file's current source,
@@ -911,6 +929,7 @@ impl App {
             .map(|v| (v.viewport_h, v.viewport_measured, v.bounds_h));
 
         let mut v = Viewer::new(abs.clone(), rel, lang_key, source.clone(), lines);
+        self.read_data(&mut v);
         v.symbols = symbols;
         v.docs = docs.into_iter().collect();
         // As in `apply_file_refresh`: the reading target is the client's, and
@@ -957,7 +976,7 @@ impl App {
                 .set(abs.clone(), incremental::content_hash(source.as_bytes()));
         }
 
-        let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
+        let scroll = self.opened_at(pane, target, y);
         let lsp_task = match lang_key {
             Some(lang) => self.ensure_lsp(clew_core::lsp::registry::slot_language(lang)),
             None => Task::none(),
@@ -1821,6 +1840,9 @@ impl App {
     /// All of the file in view selected — the past revision's, where one
     /// stands in its place. The caret and the view stay where they are.
     fn on_select_all(&mut self) -> Task<Message> {
+        if ui::data_on_screen(self).is_some() {
+            return self.on_data(self.proj.active, crate::app::data::DataMsg::PickAll);
+        }
         if !ui::code_on_screen(self) {
             return Task::none();
         }
@@ -1839,6 +1861,9 @@ impl App {
     }
 
     pub(crate) fn on_copy_selection(&mut self) -> Task<Message> {
+        if ui::data_on_screen(self).is_some() {
+            return self.copy_data();
+        }
         // In time travel, copy the historical selection, not the live one —
         // while the session is on screen: off it, the reader is copying from
         // the file that is.
@@ -1922,6 +1947,7 @@ impl App {
         // column at the left edge stays there — set to 0, it threw the reader
         // back to the start of every line.
         let scale = new_line_height / old_line_height;
+        self.fit_data();
         // The past revision on screen scrolls apart from the pane's live file:
         // scaled too, and the one the pane's scrollable is told.
         let shown_tt = ui::time_travel_pane(self);
@@ -2040,10 +2066,7 @@ impl App {
         // document scroll by their own measure, and a fold that changed
         // nothing (`za` off a fold, `zR` with none closed) snapped the view
         // to a row.
-        let by_rows = !in_time_travel
-            && v.shows_cells().is_none()
-            && (v.md.is_none() || v.show_source)
-            && v.content_rows() != rows;
+        let by_rows = !in_time_travel && v.shows_lines() && v.content_rows() != rows;
         if !by_rows {
             if v.caret != caret {
                 self.reader_moved_caret(pane);
@@ -2112,10 +2135,11 @@ impl App {
 
     /// What Skim finds in the file being read: `None` with nothing of it to
     /// fold — no function with a body, or a file not read as code (a
-    /// notebook's cells, a document rendered) — else whether it is skimmed.
+    /// notebook's cells, a document rendered, data) — else whether it is
+    /// skimmed.
     pub(crate) fn skim_state(&self) -> Option<bool> {
         let v = self.active_viewer()?;
-        if v.shows_cells().is_some() || (v.md.is_some() && !v.show_source) {
+        if !v.shows_lines() {
             return None;
         }
         v.skim_state(&self.skim_lines(&v.abs))
@@ -2178,8 +2202,13 @@ impl App {
     /// The document the active pane is showing right now, as the identity a
     /// find-match list is stamped with. `None` when no pane holds a file.
     pub(crate) fn active_find_doc(&self) -> Option<find::DocId> {
-        self.active_viewer()
-            .map(|v| (v.abs.clone(), v.lines_generation()))
+        self.active_viewer().map(|v| {
+            let read = match v.shows_data() {
+                Some(data) => data.generation(),
+                None => v.lines_generation(),
+            };
+            (v.abs.clone(), read)
+        })
     }
 
     /// Recompute the find matches over the active pane's current document.
@@ -2193,9 +2222,15 @@ impl App {
             self.proj.find.doc = None;
             return;
         };
-        let Some(lines) = self.active_viewer().map(|v| v.lines.clone()) else {
+        let Some(v) = self.active_viewer() else {
             return;
         };
+        if let Some(data) = v.shows_data() {
+            let (matches, invalid) = self.data_matches(data);
+            self.proj.find.take(doc, matches, invalid);
+            return;
+        }
+        let lines = v.lines.clone();
         self.proj.find.recompute(doc, &lines);
     }
 
@@ -2225,9 +2260,12 @@ impl App {
 
     /// Move the cursor to the current find match and scroll it into view.
     pub(crate) fn jump_to_find_match(&mut self) -> Task<Message> {
-        let Some((line, col, _)) = self.proj.find.current_match() else {
+        let Some(found @ (line, col, _)) = self.proj.find.current_match() else {
             return Task::none();
         };
+        if ui::data_on_screen(self).is_some() {
+            return self.data_go_to_match(found);
+        }
         let pane = self.proj.active;
         let line_height = self.line_height();
         let seen_h = self.code_seen_h(pane);
@@ -2460,6 +2498,9 @@ impl App {
                     v.viewport_measured = true;
                     // No lines to keep in sight: a PDF's pages come into
                     // view, and are drawn as they do.
+                    if v.shows_data().is_some() {
+                        return Task::none();
+                    }
                     if v.media.is_some() {
                         return self.draw_pdf_pages();
                     }
@@ -2517,6 +2558,8 @@ impl App {
                 Task::none()
             }
             EditorMsg::MediaRoom { pane, room } => self.on_media_room(pane, room),
+            EditorMsg::Data(pane, msg) => self.on_data(pane, msg),
+            EditorMsg::DataRead { id, data } => self.on_data_read(id, data),
             EditorMsg::PictureZoom(pane) => self.on_picture_zoom(pane),
             EditorMsg::RevealFile(abs) => {
                 if let Err(why) = crate::app::content::reveal_in_file_manager(&abs) {

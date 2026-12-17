@@ -23,6 +23,21 @@ With the keys on the code, Vim's reading keys work as they are — no mode to tu
 
 On a Mac, **⌃d** and **⌃u** scroll half a page, **⌃f** and **⌃b** a whole one, and **⌃o** and **⌃i** go back and forward. On Linux and Windows, where Ctrl is the command key, use Page Up and Page Down, and **Alt+←** and **Alt+→**.
 
+## Tables and JSON
+
+CSV, TSV, Excel (`.xlsx`) and Parquet files open as a table, and JSON opens as a tree. JSON Lines opens as a table where its records are alike, and as a tree otherwise. The switch beside the file's name shows the file's text instead, and the next file of that kind opens the way you left this one.
+
+| Keys | What they do |
+| --- | --- |
+| **h j k l** or the arrow keys | Move by a cell. In a tree, **→** opens a row and **←** closes it |
+| **⇧** with an arrow key | Select the cells you pass |
+| **0 $**, **g G** | The first and last column; the first and last row |
+| **Enter** | In a tree, open or close the row; with **⇧**, everything inside it too |
+| **/**, **n N** | Find, then step through the matches |
+| **⌘A**, **⌘C**, **y** | Select the whole table; copy what is selected, ready to paste into a spreadsheet |
+
+Click a column's name to sort by it, again to sort the other way, and once more for the file's own order. Drag a column's edge to change its width, or double-click the edge to fit what is in it.
+
 ## Windows
 
 **⌘N** opens another window beside the one in front, and **⌘W** closes one. Each window holds one folder: a folder opened where one is open already gets a window of its own, and a folder that is open already brings its window forward. To open another folder in the same window, close the folder first (Close Folder in the command palette).

@@ -5,7 +5,7 @@ use super::*;
 /// Gap between the pointer and the hover peek below (or above) it.
 const PEEK_GAP: f32 = 10.0;
 /// Width of the right-click menu as designed: wider where a row needs it.
-const MENU_W: f32 = 210.0;
+pub(super) const MENU_W: f32 = 210.0;
 
 /// The code's hover peek, kept above `floor` where it fits there (see
 /// [`Anchored::floor`]).

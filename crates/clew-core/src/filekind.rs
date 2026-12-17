@@ -1,18 +1,25 @@
-//! What a file is to a pane asked to show it: text, a picture, a PDF, or
-//! none of these — told where the file is read, by the server for a project
-//! and by the client for a file it reads itself, so both agree.
+//! What a file is to a pane asked to show it: text, a picture, a PDF, rows
+//! and columns, or none of these — told where the file is read, by the
+//! server for a project and by the client for a file it reads itself, so
+//! both agree.
 //!
 //! A click on a file always shows that file. What cannot be read as text
 //! used to fail the read ("stream did not contain valid UTF-8" on the status
 //! line) and leave the pane on whatever it showed before.
 
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::Path;
+
+use crate::jsontree::{is_json, is_json_lines};
+use crate::tables::{Table, delimited, parquet, workbook};
 
 /// The largest picture read for display.
 pub const MAX_PICTURE_BYTES: u64 = 32 * 1024 * 1024;
 /// The largest PDF read for display.
 pub const MAX_PDF_BYTES: u64 = 64 * 1024 * 1024;
+/// The largest JSON read for display, and how much of a longer file of
+/// rows or of one value a line is.
+pub const MAX_DATA_BYTES: u64 = 32 * 1024 * 1024;
 /// How far into a file a NUL byte says it is no text: what git looks at.
 const SNIFF_BYTES: usize = 8192;
 
@@ -33,6 +40,12 @@ pub enum Shown {
     Picture(Vec<u8>),
     /// A PDF, as its file's bytes.
     Pdf(Vec<u8>),
+    /// Rows and columns: a workbook's sheets, a Parquet file's rows, or
+    /// those of a file of values longer than text is read.
+    Tables(Vec<Table>),
+    /// JSON longer than text is read: all of it, or — a file of one value a
+    /// line — its first lines.
+    Json { text: String, whole: bool },
     /// Neither text nor anything drawn: an archive, a program, a font.
     Binary,
     /// Larger than is read for display.
@@ -137,8 +150,11 @@ pub fn read(
 ) -> std::io::Result<(u64, Shown)> {
     let limit = limit(path, text_limit);
     let size = file.metadata()?.len();
+    if let Some(shown) = read_tables(&mut file, path)? {
+        return Ok((size, shown));
+    }
     if size > limit {
-        return Ok((size, Shown::TooLarge));
+        return Ok((size, read_long(&mut file, path, size)?));
     }
     let mut bytes = Vec::with_capacity(size as usize);
     (&mut file).take(limit + 1).read_to_end(&mut bytes)?;
@@ -153,6 +169,53 @@ pub fn read(
         other => other,
     };
     Ok((size, shown))
+}
+
+/// `file` as the tables it holds, where it is a workbook or a Parquet file
+/// — read where it stands in the file, whatever the file's size. `None`,
+/// and the file at its start again, where it is neither.
+fn read_tables(file: &mut std::fs::File, path: &Path) -> std::io::Result<Option<Shown>> {
+    let mut magic = Vec::new();
+    file.by_ref().take(4).read_to_end(&mut magic)?;
+    file.rewind()?;
+    // A Parquet file says what it is; a zip is a workbook by its name. One
+    // that says so and cannot be read is no text either.
+    let tables = if magic == b"PAR1" {
+        parquet::read(file).map(|table| vec![table])
+    } else if magic == b"PK\x03\x04" && workbook::is_workbook(path) {
+        workbook::read(std::io::BufReader::new(&*file))
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(tables.map_or(Shown::Binary, Shown::Tables)))
+}
+
+/// `file`, longer than text is read: rows and lines of JSON by their first,
+/// JSON whole up to [`MAX_DATA_BYTES`], and else no more than its size.
+fn read_long(file: &mut std::fs::File, path: &Path, size: u64) -> std::io::Result<Shown> {
+    let in_rows = delimited::is_delimited(path);
+    let in_lines = is_json_lines(path);
+    let whole = size <= MAX_DATA_BYTES;
+    if !(in_rows || in_lines || whole && is_json(path)) {
+        return Ok(Shown::TooLarge);
+    }
+    let mut bytes = Vec::with_capacity(size.min(MAX_DATA_BYTES) as usize);
+    file.by_ref().take(MAX_DATA_BYTES).read_to_end(&mut bytes)?;
+    if !whole {
+        // Cut where a line ends: no character, and no row, is cut in two.
+        // (A row that goes on over the next line is left out by its reader.)
+        let Some(end) = bytes.iter().rposition(|&b| b == b'\n') else {
+            return Ok(Shown::TooLarge);
+        };
+        bytes.truncate(end + 1);
+    }
+    let Some(text) = text_of(&bytes) else {
+        return Ok(Shown::Binary);
+    };
+    Ok(match in_rows {
+        true => Shown::Tables(vec![delimited::read(path, &text, whole).table]),
+        false => Shown::Json { text, whole },
+    })
 }
 
 #[cfg(test)]
@@ -241,5 +304,69 @@ mod tests {
         // Named as a picture, and text longer than text is read.
         let (file, path) = open("notes.png", &[b'a'; 65]);
         assert_eq!(read(file, &path, 64).unwrap(), (65, Shown::TooLarge));
+    }
+
+    /// What `bytes`, saved as `name`, are shown as where text is read up to
+    /// 100 bytes.
+    fn read_saved(name: &str, bytes: &[u8]) -> (u64, Shown) {
+        let dir = crate::testutil::TempDir::new("filekind-data");
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        read(std::fs::File::open(&path).unwrap(), &path, 100).unwrap()
+    }
+
+    #[test]
+    fn data_longer_than_text_is_read_by_its_rows() {
+        let rows = "id,name\n".to_string() + &"1,Ada\n".repeat(50);
+        let (size, shown) = read_saved("people.csv", rows.as_bytes());
+        let Shown::Tables(tables) = shown else {
+            panic!("{shown:?}");
+        };
+        assert_eq!(size, rows.len() as u64);
+        assert_eq!((tables[0].row_count(), tables[0].whole), (51, true));
+        // Short, it is the text it is: the reader has both.
+        assert!(matches!(
+            read_saved("people.csv", b"id,name\n1,Ada\n").1,
+            Shown::Text(_)
+        ));
+        let lines = "{\"a\": 1}\n".repeat(50);
+        for name in ["log.jsonl", "log.json"] {
+            let (_, shown) = read_saved(name, lines.as_bytes());
+            assert_eq!(
+                shown,
+                Shown::Json {
+                    text: lines.clone(),
+                    whole: true
+                }
+            );
+        }
+        // Any other text is no more than too large; and bytes by a data
+        // file's name are no text.
+        assert_eq!(read_saved("notes.txt", rows.as_bytes()).1, Shown::TooLarge);
+        assert_eq!(read_saved("a.csv", &[0; 200]).1, Shown::Binary);
+    }
+
+    #[test]
+    fn a_parquet_file_is_told_by_its_first_bytes() {
+        let file = include_bytes!("../tests/fixtures/parquet/zstd.parquet");
+        for name in ["a.parquet", "part-00000"] {
+            let (size, shown) = read_saved(name, file);
+            assert!(matches!(&shown, Shown::Tables(t) if t[0].row_count() == 40));
+            assert_eq!(size, file.len() as u64);
+        }
+        // One that says it is and cannot be read, and a workbook by name
+        // that is words: no preview, and its words.
+        assert_eq!(
+            read_saved("a.parquet", b"PAR1 and no more").1,
+            Shown::Binary
+        );
+        assert_eq!(
+            read_saved("a.xlsx", b"PK\x03\x04 and no more").1,
+            Shown::Binary
+        );
+        assert_eq!(
+            read_saved("a.xlsx", b"a\tb\n").1,
+            Shown::Text("a\tb\n".into())
+        );
     }
 }

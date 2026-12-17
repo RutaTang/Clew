@@ -2,6 +2,8 @@
 //! build the view, feed it events, carry its widget state (`Cache`) across
 //! rebuilds, and read that state back through widget operations.
 
+mod data;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -37976,6 +37978,14 @@ fn show_media(app: &mut App, rel: &str, bytes: Vec<u8>) {
             let bytes = Arc::new(bytes);
             let pages = crate::editor::pdf::pages(&bytes);
             let _ = app.on_pdf_opened(id(app), bytes, pages);
+        }
+        Shown::Tables(sheets) => {
+            let _ = app.apply_file_data(pane, abs, size, FileBody::Tables { sheets });
+        }
+        Shown::Json { text, whole } => {
+            let data = crate::editor::data::Data::of_json(&abs, Arc::new(text.clone()), whole);
+            let _ = app.apply_file_data(pane, abs, size, FileBody::Json { text, whole });
+            let _ = app.on_data_read(id(app), data.map(Box::new));
         }
         Shown::Binary => {
             let _ = app.apply_file_data(pane, abs, size, FileBody::Binary);

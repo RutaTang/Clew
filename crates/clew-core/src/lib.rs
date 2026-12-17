@@ -100,6 +100,7 @@ pub mod highlight;
 pub mod imports;
 pub mod inactive;
 pub mod incremental;
+pub mod jsontree;
 pub mod jsrun;
 pub mod langtests;
 pub(crate) mod lean;
@@ -134,6 +135,7 @@ pub mod statefile;
 pub mod stats;
 pub mod structure;
 pub mod swift;
+pub mod tables;
 pub mod tasks;
 #[doc(hidden)]
 pub mod testutil;

@@ -1,0 +1,1840 @@
+//! A data file as a pane shows it in the code's place: rows and columns
+//! ([`Sheet`]) — values set apart by commas, a workbook, a Parquet file, a
+//! list of JSON records — or a tree, folded ([`Tree`]), of JSON.
+//!
+//! What is read of the file is clew-core's (`tables`, `jsontree`); here is
+//! what the reader makes of it: the rows in what order, what is picked,
+//! what is open. The views draw it (`ui::datatable`, `ui::datatree`), only
+//! the rows on screen of it.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::Arc;
+
+use clew_core::jsontree::{Id, Json, Kind, ROOT, is_json, is_json_lines};
+use clew_core::search::PreviewMatcher;
+use clew_core::tables::{self, Cell, CellKind, Table, delimited};
+
+use super::find::Match;
+
+/// How a data file is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Form {
+    Table,
+    Tree,
+    /// The text it is, in the code view.
+    Source,
+}
+
+/// What a data file is: files of a kind are shown as the reader last had
+/// one of them shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Origin {
+    Rows,
+    Json,
+    JsonLines,
+}
+
+/// A data file, read, and where the reader is in it.
+#[derive(Debug, Clone)]
+pub struct Data {
+    pub origin: Origin,
+    /// Which of its views is shown, while its text is not.
+    pub form: Form,
+    /// Its tables: a workbook's sheets, and else at most one.
+    pub sheets: Vec<Sheet>,
+    /// The sheet shown.
+    pub sheet: usize,
+    pub tree: Option<Tree>,
+    /// The room the pane gives it, as last measured.
+    pub room: Option<iced::Size>,
+    /// Moves on with what a search of it finds: the sheet shown, the order
+    /// of its rows.
+    generation: u64,
+    /// Where each view was scrolled to while the other is shown.
+    kept_scroll: HashMap<(Form, usize), (f32, f32)>,
+}
+
+impl Data {
+    /// The text of the file at `path` as data: `None` for a file of another
+    /// kind, and one whose text is not what its name says.
+    pub fn of_text(path: &Path, source: &Arc<String>) -> Option<Data> {
+        if source.trim().is_empty() {
+            return None;
+        }
+        if delimited::is_delimited(path) {
+            let rows = delimited::read(path, source, true);
+            let sheet = Sheet::new(rows.table, Rows::Lines(rows.lines.into()));
+            return (sheet.columns() > 0).then(|| Data::new(Origin::Rows, vec![sheet], None));
+        }
+        if is_json(path) || is_json_lines(path) {
+            return Data::of_json(path, source.clone(), true);
+        }
+        None
+    }
+
+    /// `text`, JSON — or, not the `whole` of it, its first lines.
+    pub fn of_json(path: &Path, text: Arc<String>, whole: bool) -> Option<Data> {
+        let json = Arc::new(Json::read(path, text)?);
+        // A lone value is its text.
+        if json.count(ROOT) == 0 {
+            return None;
+        }
+        let origin = match json.is_lines() {
+            true => Origin::JsonLines,
+            false => Origin::Json,
+        };
+        let records = json.table();
+        let regular = records
+            .as_ref()
+            .is_some_and(|(table, held)| *held >= 60 && is_regular(table));
+        let sheets = records
+            .map(|(mut table, _)| {
+                table.whole &= whole;
+                if !whole {
+                    table.total = None;
+                }
+                let rows = match json.is_lines() {
+                    true => {
+                        Rows::Lines(json.children(ROOT).map(|id| json.line(id) as u32).collect())
+                    }
+                    false => Rows::From(0),
+                };
+                Sheet::new(table, rows)
+            })
+            .into_iter()
+            .collect();
+        let mut data = Data::new(origin, sheets, Some(Tree::new(json, whole)));
+        // Records alike, one a line, are read across; anything else as it
+        // is nested.
+        if !(origin == Origin::JsonLines && regular) {
+            data.form = Form::Tree;
+        }
+        Some(data)
+    }
+
+    /// The `tables` read of a file that is no text, or is too long for it.
+    pub fn of_tables(tables: Vec<Table>) -> Data {
+        let sheets = tables
+            .into_iter()
+            // A Parquet file's rows are counted from 1, its columns named
+            // apart; a sheet's as its program numbers them.
+            .map(|table| Sheet::new(table, Rows::From(1)))
+            .collect();
+        Data::new(Origin::Rows, sheets, None)
+    }
+
+    fn new(origin: Origin, sheets: Vec<Sheet>, tree: Option<Tree>) -> Data {
+        Data {
+            origin,
+            form: Form::Table,
+            sheets,
+            sheet: 0,
+            tree,
+            room: None,
+            generation: super::viewer::next_generation(),
+            kept_scroll: HashMap::new(),
+        }
+    }
+
+    /// What its search results are known by: another number and they are of
+    /// rows no longer where they were.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn moved_on(&mut self) {
+        self.generation = super::viewer::next_generation();
+    }
+
+    /// The table shown, while one is.
+    pub fn table(&self) -> Option<&Sheet> {
+        match self.form {
+            Form::Table => self.sheets.get(self.sheet),
+            _ => None,
+        }
+    }
+
+    pub fn table_mut(&mut self) -> Option<&mut Sheet> {
+        match self.form {
+            Form::Table => self.sheets.get_mut(self.sheet),
+            _ => None,
+        }
+    }
+
+    /// The tree shown, while it is.
+    pub fn tree(&self) -> Option<&Tree> {
+        self.tree.as_ref().filter(|_| self.form == Form::Tree)
+    }
+
+    pub fn tree_mut(&mut self) -> Option<&mut Tree> {
+        self.tree.as_mut().filter(|_| self.form == Form::Tree)
+    }
+
+    /// Whether it can be shown in `form`.
+    pub fn has(&self, form: Form) -> bool {
+        match form {
+            Form::Table => !self.sheets.is_empty(),
+            Form::Tree => self.tree.is_some(),
+            Form::Source => true,
+        }
+    }
+
+    /// Show it in `form`, or its sheet `sheet`, the view left at `scroll`:
+    /// where the one now shown is to be scrolled to.
+    pub fn show(&mut self, form: Form, sheet: usize, scroll: (f32, f32)) -> (f32, f32) {
+        let was = (self.form, self.sheet);
+        self.kept_scroll.insert(was, scroll);
+        if form != Form::Source && self.has(form) {
+            self.form = form;
+        }
+        self.sheet = sheet.min(self.sheets.len().saturating_sub(1));
+        if was != (self.form, self.sheet) {
+            self.moved_on();
+        }
+        self.kept_scroll
+            .get(&(self.form, self.sheet))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Set the shown table's rows in the order of `column`'s values — then,
+    /// asked again, from the last, and then as they are in the file.
+    pub fn sort(&mut self, column: usize) {
+        let Some(sheet) = self.table() else {
+            return;
+        };
+        let down = match sheet.sorted {
+            Some(Sort { column: by, down }) if by == column => match down {
+                false => Some(true),
+                true => None,
+            },
+            _ => Some(false),
+        };
+        self.sort_by(down.map(|down| Sort { column, down }));
+    }
+
+    /// Set the shown table's rows in the order of `sort`, or the file's.
+    pub fn sort_by(&mut self, sort: Option<Sort>) {
+        if let Some(sheet) = self.table_mut() {
+            sheet.set_order(sort);
+            self.moved_on();
+        }
+    }
+
+    /// Set out what depends on the room it has, a character `char_w` wide.
+    pub fn fit(&mut self, char_w: f32) {
+        if let (Some(tree), Some(room)) = (&mut self.tree, self.room) {
+            let numbers = tree.numbers_w(char_w);
+            tree.set_room(room.width - numbers, char_w);
+        }
+    }
+
+    /// The rows a page of it is, less the one that stays in sight.
+    pub fn page(&self, row_h: f32, foot: f32) -> usize {
+        let height = self.room.map_or(0.0, |room| room.height) - foot;
+        let head = self.table().map_or(0.0, |_| head_h(row_h));
+        (((height - head) / row_h) as usize)
+            .saturating_sub(1)
+            .max(1)
+    }
+
+    /// Where a view scrolled to `at` is to be scrolled to for what is
+    /// picked to be in it, its last `foot` covered: `None` while nothing is
+    /// picked, or it has no size. `from_afar`: with rows over it, where it
+    /// was not in view.
+    pub fn in_view(
+        &self,
+        at: (f32, f32),
+        row_h: f32,
+        char_w: f32,
+        foot: f32,
+        from_afar: bool,
+    ) -> Option<(f32, f32)> {
+        let room = self.room?;
+        let (mut x, mut y) = at;
+        let (row, head) = match (self.table(), self.tree()) {
+            (Some(sheet), _) => {
+                let (row, column) = sheet.pick?.head;
+                let edges = sheet.edges(char_w);
+                let seen = (room.width - sheet.numbers_w(char_w)).max(0.0);
+                let (left, right) = (edges[column], edges[column + 1]);
+                if left < x {
+                    x = left;
+                } else if right > x + seen {
+                    x = (right - seen).min(left);
+                }
+                (row, head_h(row_h))
+            }
+            (_, Some(tree)) => (tree.row_of(tree.pick?)?, TREE_TOP),
+            _ => return None,
+        };
+        // Along the foot runs the bar that scrolls it across.
+        let seen = (room.height - head - foot.max(12.0)).max(row_h);
+        let top = row as f32 * row_h;
+        if top < y || top + row_h > y + seen {
+            y = match from_afar {
+                true => top - ((seen / 3.0) / row_h).floor() * row_h,
+                false if top < y => top,
+                false => top + row_h - seen,
+            };
+        }
+        Some((x, y.max(0.0)))
+    }
+
+    /// Every cell, name or value `matcher` finds something in, in the order
+    /// they are shown: a table's by row and column, row 0 its names; a
+    /// tree's by number, its name at 0 and itself at 1.
+    pub fn find(&self, matcher: &PreviewMatcher) -> Vec<Match> {
+        let mut out = Vec::new();
+        if let Some(sheet) = self.table() {
+            let columns = sheet.columns();
+            for column in 0..columns {
+                if !matcher.ranges(&sheet.name(column)).is_empty() {
+                    out.push((0, column, 0));
+                }
+            }
+            for row in 0..sheet.rows() {
+                for column in 0..columns {
+                    let cell = sheet.cell(row, column);
+                    if !cell.is_blank() && !matcher.ranges(cell.text).is_empty() {
+                        out.push((row + 1, column, 0));
+                    }
+                }
+            }
+        } else if let Some(tree) = self.tree() {
+            let json = &tree.json;
+            for id in json.within(ROOT).skip(1) {
+                if json
+                    .key(id)
+                    .is_some_and(|key| !matcher.ranges(&key).is_empty())
+                {
+                    out.push((id as usize, 0, 0));
+                }
+                if !json.kind(id).holds() && !matcher.ranges(&json.said(id)).is_empty() {
+                    out.push((id as usize, 1, 0));
+                }
+            }
+        }
+        out
+    }
+
+    /// The line of the file (from 0) the reader is at in the view shown,
+    /// where the file has lines.
+    pub fn line(&self) -> Option<usize> {
+        match self.form {
+            Form::Table => {
+                let sheet = self.table()?;
+                let (row, _) = sheet.pick?.head;
+                match (&self.tree, sheet.line(row)) {
+                    // A record of a list is on the line it begins on.
+                    (Some(tree), _) => {
+                        let id = tree.json.children(ROOT).nth(sheet.table_row(row))?;
+                        Some(tree.json.line(id))
+                    }
+                    (None, line) => line,
+                }
+            }
+            Form::Tree => {
+                let tree = self.tree()?;
+                Some(tree.json.line(tree.pick?))
+            }
+            Form::Source => None,
+        }
+    }
+
+    /// Put the reader at what stands on `line` (from 0): the row to have in
+    /// view, of the view shown.
+    pub fn go_to_line(&mut self, line: usize) -> Option<usize> {
+        match self.form {
+            Form::Table => {
+                let row = match &self.tree {
+                    Some(tree) => {
+                        let mut id = tree.json.at_line(line);
+                        while let Some(parent) = tree.json.parent(id).filter(|&p| p != ROOT) {
+                            id = parent;
+                        }
+                        (id != ROOT).then(|| tree.json.place(id))
+                    }
+                    None => None,
+                };
+                let sheet = self.table_mut()?;
+                let row = match row {
+                    Some(row) => row,
+                    None => sheet.row_on_line(line)?,
+                };
+                let row = sheet.shown_row(row)?;
+                let column = sheet.pick.map_or(0, |pick| pick.head.1);
+                sheet.pick = Some(Pick::at((row, column)));
+                Some(row)
+            }
+            Form::Tree => {
+                let tree = self.tree_mut()?;
+                let id = tree.json.at_line(line);
+                // The whole has no row of its own: its first value's.
+                tree.go_to(if id == ROOT { ROOT + 1 } else { id })
+            }
+            Form::Source => None,
+        }
+    }
+
+    /// The file read again after it changed: what the reader had open,
+    /// picked and sorted in `was` is so in it.
+    pub fn carry(&mut self, was: &Data) {
+        if self.has(was.form) {
+            self.form = was.form;
+        }
+        let name = was.sheets.get(was.sheet).map(|s| &s.table.name);
+        self.sheet = self
+            .sheets
+            .iter()
+            .position(|sheet| Some(&sheet.table.name) == name)
+            .unwrap_or(0);
+        for sheet in &mut self.sheets {
+            let same = was
+                .sheets
+                .iter()
+                .find(|old| old.table.name == sheet.table.name);
+            if let Some(old) = same {
+                sheet.carry(old);
+            }
+        }
+        if let (Some(tree), Some(old)) = (&mut self.tree, &was.tree) {
+            tree.carry(old);
+        }
+        self.kept_scroll = was.kept_scroll.clone();
+        self.room = was.room;
+    }
+}
+
+/// Whether a list of records reads well across: few enough columns, most of
+/// what is in them a word or a number.
+fn is_regular(table: &Table) -> bool {
+    const MOST_COLUMNS: usize = 40;
+    const SAMPLE: usize = 200;
+    let columns = table.column_count();
+    if table.row_count() < 2 || !(2..=MOST_COLUMNS).contains(&columns) {
+        return false;
+    }
+    let rows = table.row_count().min(SAMPLE);
+    let nested = (0..rows)
+        .flat_map(|row| (0..columns).map(move |column| (row, column)))
+        .filter(|&(row, column)| table.cell(row, column).kind == CellKind::Nested)
+        .count();
+    nested * 10 <= rows * columns * 4
+}
+
+/// How a table's rows are numbered.
+#[derive(Debug, Clone)]
+enum Rows {
+    /// By the line of the file each begins on, from 0.
+    Lines(Arc<[u32]>),
+    /// One after the other, from this.
+    From(usize),
+}
+
+/// A cell's row, as shown, and column.
+pub type Spot = (usize, usize);
+
+/// What is picked of a table: the cells between two, the one it was begun
+/// at and the one it was brought to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pick {
+    pub anchor: Spot,
+    pub head: Spot,
+}
+
+impl Pick {
+    pub fn at(spot: Spot) -> Pick {
+        Pick {
+            anchor: spot,
+            head: spot,
+        }
+    }
+
+    /// Its rows and its columns.
+    pub fn area(&self) -> (Range<usize>, Range<usize>) {
+        let span = |a: usize, b: usize| a.min(b)..a.max(b) + 1;
+        (
+            span(self.anchor.0, self.head.0),
+            span(self.anchor.1, self.head.1),
+        )
+    }
+
+    pub fn is_one(&self) -> bool {
+        self.anchor == self.head
+    }
+
+    pub fn holds(&self, (row, column): Spot) -> bool {
+        let (rows, columns) = self.area();
+        rows.contains(&row) && columns.contains(&column)
+    }
+}
+
+/// The order a table's rows are shown in, by a column's values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sort {
+    pub column: usize,
+    /// From the last to the first.
+    pub down: bool,
+}
+
+/// What the cells picked come to, where more than one is a number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sum {
+    pub count: usize,
+    pub sum: f64,
+}
+
+/// A table, and where the reader is in it.
+#[derive(Debug, Clone)]
+pub struct Sheet {
+    pub table: Arc<Table>,
+    numbered: Rows,
+    /// Each column's width, in characters.
+    widths: Vec<f32>,
+    /// The columns of numbers, set at their right.
+    numeric: Vec<bool>,
+    order: Option<Arc<Vec<u32>>>,
+    pub sorted: Option<Sort>,
+    pub pick: Option<Pick>,
+}
+
+/// The least and the most characters wide a column opens at; a lone one,
+/// with nothing beside it, at as many more.
+const COLUMN_LEAST: f32 = 4.0;
+const COLUMN_MOST: f32 = 36.0;
+const LONE_COLUMN_MOST: f32 = 120.0;
+/// The most a column is made as wide as its longest cell for.
+const FITTED_MOST: f32 = 240.0;
+/// How narrow the reader can make one.
+const DRAGGED_LEAST: f32 = 2.0;
+/// The rows a column's width is taken from: its first, and as many of the
+/// rest, spread over them.
+const SAMPLE: usize = 400;
+
+/// The room on each side of a cell's text.
+pub const CELL_PAD: f32 = 10.0;
+
+/// How tall the names of a table's columns stand over rows `row_h` tall.
+pub fn head_h(row_h: f32) -> f32 {
+    row_h + 4.0
+}
+
+impl Sheet {
+    fn new(table: Table, numbered: Rows) -> Sheet {
+        let columns = table.column_count();
+        let mut sheet = Sheet {
+            table: Arc::new(table),
+            numbered,
+            widths: Vec::new(),
+            numeric: Vec::new(),
+            order: None,
+            sorted: None,
+            pick: None,
+        };
+        let most = if columns == 1 {
+            LONE_COLUMN_MOST
+        } else {
+            COLUMN_MOST
+        };
+        for column in 0..columns {
+            let (widest, numeric) = sheet.measure(column);
+            sheet.widths.push(widest.clamp(COLUMN_LEAST, most));
+            sheet.numeric.push(numeric);
+        }
+        sheet
+    }
+
+    /// How wide `column`'s widest cell is, of those looked at, and whether
+    /// its values are numbers.
+    fn measure(&self, column: usize) -> (f32, bool) {
+        let of = self.kind_name(column);
+        let mut widest = cols(&self.name(column));
+        if !of.is_empty() {
+            widest += 1 + cols(of);
+        }
+        // Room for the mark of the order the rows are in.
+        widest += 2;
+        let rows = self.rows();
+        let step = (rows.saturating_sub(SAMPLE) / SAMPLE).max(1);
+        let sample = (0..rows.min(SAMPLE)).chain((SAMPLE..rows).step_by(step));
+        let (mut numbers, mut others) = (0, 0);
+        for row in sample {
+            let cell = self.cell(row, column);
+            if cell.kind == CellKind::Null {
+                continue;
+            }
+            widest = widest.max(cols_upto(cell.text, FITTED_MOST as usize));
+            match cell.kind {
+                CellKind::Number | CellKind::Error => numbers += 1,
+                _ if cell.is_blank() => {}
+                _ => others += 1,
+            }
+        }
+        (widest as f32, numbers > others * 4)
+    }
+
+    /// Its rows, the one that names its columns aside.
+    pub fn rows(&self) -> usize {
+        self.table.row_count() - self.first()
+    }
+
+    pub fn columns(&self) -> usize {
+        self.table.column_count()
+    }
+
+    /// The first row that is one of its values.
+    fn first(&self) -> usize {
+        usize::from(self.table.header)
+    }
+
+    /// The table's row shown as `row`, among those of its values.
+    fn table_row(&self, row: usize) -> usize {
+        match &self.order {
+            Some(order) => order.get(row).map_or(row, |&at| at as usize),
+            None => row,
+        }
+    }
+
+    /// Where row `at` of its values is shown.
+    fn shown_row(&self, at: usize) -> Option<usize> {
+        match &self.order {
+            Some(order) => order.iter().position(|&row| row as usize == at),
+            None => (at < self.rows()).then_some(at),
+        }
+    }
+
+    /// The last row that begins on `line` of the file or before it.
+    fn row_on_line(&self, line: usize) -> Option<usize> {
+        let Rows::Lines(lines) = &self.numbered else {
+            return None;
+        };
+        let after = lines.partition_point(|&start| start as usize <= line);
+        (self.rows() > 0).then(|| after.saturating_sub(1 + self.first()))
+    }
+
+    /// The cell shown at `row` and `column`.
+    pub fn cell(&self, row: usize, column: usize) -> Cell<'_> {
+        self.table.cell(self.table_row(row) + self.first(), column)
+    }
+
+    /// What `column` is called: by the file, or by its letters.
+    pub fn name(&self, column: usize) -> std::borrow::Cow<'_, str> {
+        if let Some(named) = self.table.columns.get(column) {
+            return named.name.as_str().into();
+        }
+        match self.table.header {
+            true => self.table.cell(0, column).text.into(),
+            false => tables::letters(column).into(),
+        }
+    }
+
+    /// The type the file says `column`'s values are of, where it does.
+    pub fn kind_name(&self, column: usize) -> &str {
+        self.table
+            .columns
+            .get(column)
+            .map_or("", |column| &column.of)
+    }
+
+    pub fn is_numeric(&self, column: usize) -> bool {
+        self.numeric.get(column).copied().unwrap_or(false)
+    }
+
+    /// What `row` is numbered: the file's own number of it, whatever order
+    /// the rows are in.
+    pub fn number(&self, row: usize) -> usize {
+        let at = self.table_row(row) + self.first();
+        match &self.numbered {
+            Rows::Lines(lines) => lines.get(at).map_or(at, |&line| line as usize) + 1,
+            Rows::From(first) => at + first,
+        }
+    }
+
+    /// The line `row` begins on, from 0, where the file has lines.
+    fn line(&self, row: usize) -> Option<usize> {
+        match &self.numbered {
+            Rows::Lines(_) => Some(self.number(row) - 1),
+            Rows::From(_) => None,
+        }
+    }
+
+    /// The greatest number a row has: what the column of them is as wide as.
+    fn last_number(&self) -> usize {
+        match &self.numbered {
+            Rows::Lines(lines) => lines.last().map_or(0, |&line| line as usize) + 1,
+            Rows::From(first) => self.table.row_count() + first,
+        }
+    }
+
+    /// A cell by its place, as a spreadsheet names it: `B7`.
+    pub fn place(&self, (row, column): Spot) -> String {
+        format!("{}{}", tables::letters(column), self.number(row))
+    }
+
+    // -- where it is drawn ---------------------------------------------------
+
+    /// How wide the column of its rows' numbers is, a character `char_w`
+    /// wide.
+    pub fn numbers_w(&self, char_w: f32) -> f32 {
+        let digits = self.last_number().to_string().len().max(3);
+        digits as f32 * char_w + 2.0 * CELL_PAD
+    }
+
+    pub fn column_w(&self, column: usize, char_w: f32) -> f32 {
+        // Up: a part of a pixel short, and its longest cell loses a letter.
+        (self.widths.get(column).copied().unwrap_or(COLUMN_LEAST) * char_w + 2.0 * CELL_PAD).ceil()
+    }
+
+    /// Where each column begins, from the first, and where the last ends.
+    pub fn edges(&self, char_w: f32) -> Vec<f32> {
+        let mut edges = vec![0.0];
+        let mut at = 0.0;
+        for column in 0..self.columns() {
+            at += self.column_w(column, char_w);
+            edges.push(at);
+        }
+        edges
+    }
+
+    /// Make `column` `width` wide.
+    pub fn set_column_w(&mut self, column: usize, width: f32, char_w: f32) {
+        if let Some(chars) = self.widths.get_mut(column) {
+            *chars = ((width - 2.0 * CELL_PAD) / char_w).clamp(DRAGGED_LEAST, FITTED_MOST);
+        }
+    }
+
+    /// Make `column` as wide as its longest cell.
+    pub fn fit_column(&mut self, column: usize) {
+        let widest = (0..self.rows())
+            .map(|row| cols_upto(self.cell(row, column).text, FITTED_MOST as usize))
+            .max()
+            .unwrap_or(0);
+        let named = self.measure(column).0;
+        if let Some(chars) = self.widths.get_mut(column) {
+            *chars = (widest as f32).max(named).clamp(COLUMN_LEAST, FITTED_MOST);
+        }
+    }
+
+    // -- what the reader does ------------------------------------------------
+
+    /// Bring the pick by `rows` and `columns` — its head alone to `extend`
+    /// it: where its head is now.
+    pub fn step(&mut self, rows: i64, columns: i64, extend: bool) -> Option<Spot> {
+        if self.rows() == 0 || self.columns() == 0 {
+            return None;
+        }
+        let Some(pick) = self.pick else {
+            self.pick = Some(Pick::at((0, 0)));
+            return Some((0, 0));
+        };
+        let on = |at: usize, by: i64, count: usize| {
+            (at as i64).saturating_add(by).clamp(0, count as i64 - 1) as usize
+        };
+        let head = (
+            on(pick.head.0, rows, self.rows()),
+            on(pick.head.1, columns, self.columns()),
+        );
+        self.pick = Some(match extend {
+            true => Pick { head, ..pick },
+            false => Pick::at(head),
+        });
+        Some(head)
+    }
+
+    /// Pick `spot`, or bring the pick there.
+    pub fn pick_at(&mut self, spot: Spot, extend: bool) {
+        let head = (
+            spot.0.min(self.rows().saturating_sub(1)),
+            spot.1.min(self.columns().saturating_sub(1)),
+        );
+        if self.rows() == 0 {
+            return;
+        }
+        self.pick = Some(match self.pick {
+            Some(pick) if extend => Pick { head, ..pick },
+            _ => Pick::at(head),
+        });
+    }
+
+    /// Pick `row` whole, or the rows to it.
+    pub fn pick_row(&mut self, row: usize, extend: bool) {
+        let last = self.columns().saturating_sub(1);
+        let anchor = match self.pick {
+            Some(pick) if extend => pick.anchor.0,
+            _ => row,
+        };
+        if self.rows() > 0 {
+            self.pick = Some(Pick {
+                anchor: (anchor, 0),
+                head: (row.min(self.rows() - 1), last),
+            });
+        }
+    }
+
+    /// Pick `column` whole.
+    pub fn pick_column(&mut self, column: usize) {
+        if self.rows() > 0 && column < self.columns() {
+            self.pick = Some(Pick {
+                anchor: (0, column),
+                head: (self.rows() - 1, column),
+            });
+        }
+    }
+
+    pub fn pick_all(&mut self) {
+        if self.rows() > 0 && self.columns() > 0 {
+            self.pick = Some(Pick {
+                anchor: (0, 0),
+                head: (self.rows() - 1, self.columns() - 1),
+            });
+        }
+    }
+
+    /// What is picked, to be pasted: a cell as it reads, more of them as a
+    /// spreadsheet takes them — and, every row picked, under their names.
+    pub fn copied(&self) -> Option<String> {
+        let pick = self.pick?;
+        if pick.is_one() {
+            return Some(self.cell(pick.head.0, pick.head.1).text.to_string());
+        }
+        let (rows, columns) = pick.area();
+        let mut out = String::new();
+        let named = self.table.header || !self.table.columns.is_empty();
+        if named && rows.len() == self.rows() && rows.len() > 1 {
+            for column in columns.clone() {
+                if column > columns.start {
+                    out.push('\t');
+                }
+                out.push_str(&tables::pasted(&self.name(column)));
+            }
+            out.push('\n');
+        }
+        for row in rows {
+            for column in columns.clone() {
+                if column > columns.start {
+                    out.push('\t');
+                }
+                out.push_str(&tables::pasted(self.cell(row, column).text));
+            }
+            out.push('\n');
+        }
+        Some(out)
+    }
+
+    /// What the numbers picked come to, where there are two or more.
+    pub fn sum(&self) -> Option<Sum> {
+        /// Past this many it is not reckoned as the pick is brought on.
+        const MOST: usize = 2_000_000;
+        let (rows, columns) = self.pick?.area();
+        if rows.len().saturating_mul(columns.len()) > MOST {
+            return None;
+        }
+        let (mut count, mut sum) = (0, 0.0);
+        for row in rows {
+            for column in columns.clone() {
+                let cell = self.cell(row, column);
+                if cell.kind == CellKind::Number
+                    && let Some(value) = value_of(cell.text)
+                {
+                    count += 1;
+                    sum += value;
+                }
+            }
+        }
+        (count > 1).then_some(Sum { count, sum })
+    }
+
+    /// Show the rows in the order of `sort`, the cell picked still picked.
+    fn set_order(&mut self, sort: Option<Sort>) {
+        let picked = self
+            .pick
+            .map(|pick| (self.table_row(pick.head.0), pick.head.1));
+        self.sorted = sort;
+        self.order = sort.map(|Sort { column, down }| {
+            let first = self.first();
+            let mut rows: Vec<(SortKey<'_>, u32)> = (0..self.rows())
+                .map(|row| {
+                    let cell = self.table.cell(row + first, column);
+                    (SortKey::of(cell), row as u32)
+                })
+                .collect();
+            rows.sort_by(|(a, _), (b, _)| a.order(b, down));
+            Arc::new(rows.into_iter().map(|(_, row)| row).collect())
+        });
+        self.pick = picked.and_then(|(row, column)| {
+            let row = self.shown_row(row)?;
+            Some(Pick::at((row, column)))
+        });
+    }
+
+    fn carry(&mut self, old: &Sheet) {
+        if self.columns() == old.columns() {
+            self.widths = old.widths.clone();
+        }
+        if let Some(sort) = old.sorted.filter(|sort| sort.column < self.columns()) {
+            self.set_order(Some(sort));
+        }
+        self.pick = old
+            .pick
+            .filter(|_| self.rows() > 0 && self.columns() > 0)
+            .map(|pick| {
+                let within = |(row, column): Spot| {
+                    (row.min(self.rows() - 1), column.min(self.columns() - 1))
+                };
+                Pick {
+                    anchor: within(pick.anchor),
+                    head: within(pick.head),
+                }
+            });
+    }
+}
+
+/// The number a cell of one is: `12%` too, and `€ 1,234.50`.
+fn value_of(text: &str) -> Option<f64> {
+    tables::number(text).or_else(|| text.parse().ok())
+}
+
+/// A cell, as rows are put in order by it: numbers by what they come to,
+/// before words by their letters, and nothing after either way.
+enum SortKey<'a> {
+    Number(f64),
+    Text(&'a str, String),
+    None,
+}
+
+impl<'a> SortKey<'a> {
+    fn of(cell: Cell<'a>) -> SortKey<'a> {
+        if cell.is_blank() {
+            return SortKey::None;
+        }
+        match cell.kind {
+            CellKind::Number => value_of(cell.text)
+                .filter(|value| !value.is_nan())
+                .map_or(SortKey::None, SortKey::Number),
+            _ => SortKey::Text(cell.text, cell.text.to_lowercase()),
+        }
+    }
+
+    fn order(&self, other: &SortKey<'_>, down: bool) -> std::cmp::Ordering {
+        use std::cmp::Ordering::{Greater, Less};
+        let ordered = match (self, other) {
+            (SortKey::None, SortKey::None) => return std::cmp::Ordering::Equal,
+            (SortKey::None, _) => return Greater,
+            (_, SortKey::None) => return Less,
+            (SortKey::Number(a), SortKey::Number(b)) => a.total_cmp(b),
+            (SortKey::Number(_), SortKey::Text(..)) => Less,
+            (SortKey::Text(..), SortKey::Number(_)) => Greater,
+            (SortKey::Text(a, la), SortKey::Text(b, lb)) => la.cmp(lb).then_with(|| a.cmp(b)),
+        };
+        if down { ordered.reverse() } else { ordered }
+    }
+}
+
+/// How many columns of the code's face `text` takes: two for a character as
+/// wide as two, none for one drawn over another.
+pub fn cols(text: &str) -> usize {
+    cols_upto(text, usize::MAX)
+}
+
+/// [`cols`], counted no further than `most`.
+pub fn cols_upto(text: &str, most: usize) -> usize {
+    if text.is_ascii() {
+        return text.len().min(most);
+    }
+    let mut columns = 0;
+    for c in text.chars() {
+        columns += char_cols(c);
+        if columns >= most {
+            return most;
+        }
+    }
+    columns
+}
+
+pub fn char_cols(c: char) -> usize {
+    if c.is_ascii() {
+        return 1;
+    }
+    match c as u32 {
+        // What is drawn over the letter before it, and joins.
+        0x0300..=0x036f | 0x200b..=0x200f | 0x20d0..=0x20ff | 0xfe00..=0xfe0f => 0,
+        0x1100..=0x115f
+        | 0x2e80..=0xa4cf
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe30..=0xfe6f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x1f300..=0x1f64f
+        | 0x1f680..=0x1f6ff
+        | 0x1f900..=0x1f9ff
+        | 0x20000..=0x3fffd => 2,
+        _ => 1,
+    }
+}
+
+/// `text` on one line of at most `most` columns: a line break in it by its
+/// mark, and what there is no room for an "…".
+pub fn one_line(text: &str, most: usize) -> String {
+    let mut out = String::new();
+    let mut columns = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\r' if chars.peek() == Some(&'\n') => continue,
+            '\n' | '\r' => '↵',
+            '\t' => ' ',
+            c if c.is_control() => '·',
+            c => c,
+        };
+        let wide = char_cols(c);
+        // The last column is the "…"'s, where more comes.
+        if columns + wide > most || (columns + wide == most && chars.peek().is_some()) {
+            out.push('…');
+            return out;
+        }
+        columns += wide;
+        out.push(c);
+    }
+    out
+}
+
+/// `text` over lines of at most `most` columns, broken between its words
+/// where there is a space to: where each line is in it.
+pub fn wrapped(text: &str, most: usize) -> Vec<Range<usize>> {
+    let most = most.max(1);
+    let mut out = Vec::new();
+    let mut start = 0;
+    for line in text.split('\n') {
+        let end = start + line.strip_suffix('\r').unwrap_or(line).len();
+        let mut from = start;
+        let mut columns = 0;
+        // After the last space: where the line can be broken.
+        let mut broken = None;
+        for (at, c) in text[start..end].char_indices() {
+            let at = start + at;
+            let wide = if c == '\t' { 4 } else { char_cols(c) };
+            if columns + wide > most && at > from {
+                let to = broken.filter(|&to| to > from).unwrap_or(at);
+                out.push(from..to);
+                from = to;
+                columns = text[from..at].chars().map(char_cols).sum();
+                broken = None;
+            }
+            columns += wide;
+            if c == ' ' {
+                broken = Some(at + 1);
+            }
+        }
+        out.push(from..end);
+        start += line.len() + 1;
+    }
+    out
+}
+
+/// A row of a tree: a value — or, `part` from 1, a line of a long text
+/// opened under its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub id: Id,
+    pub part: u32,
+    pub depth: u16,
+}
+
+/// A long text, opened: as it reads, and its lines.
+#[derive(Debug)]
+pub struct Long {
+    pub text: String,
+    pub lines: Vec<Range<usize>>,
+}
+
+/// JSON as a tree, and where the reader is in it.
+#[derive(Debug, Clone)]
+pub struct Tree {
+    pub json: Arc<Json>,
+    /// Whether every line of the file is here.
+    pub whole: bool,
+    open: Vec<bool>,
+    long: HashMap<Id, Arc<Long>>,
+    pub rows: Arc<Vec<Row>>,
+    pub pick: Option<Id>,
+    /// The room its rows are drawn in, and a character's: what a text is
+    /// long against. Nothing is before it is known.
+    room: Option<(f32, f32)>,
+}
+
+/// The rows a tree opens with, at most: as many of its levels as fit.
+const OPENED_ROWS: usize = 400;
+
+/// How far each level of a tree stands in from the one over it, the room of
+/// the mark that opens a row, and that left at the row's end.
+pub const TREE_STEP: f32 = 16.0;
+pub const TREE_MARK: f32 = 18.0;
+pub const TREE_PAD: f32 = 12.0;
+/// The room over a tree's first row.
+pub const TREE_TOP: f32 = 6.0;
+/// The most of a view's width its levels take, however deep: what is left
+/// is the text's.
+const TREE_DEEPEST: f32 = 0.5;
+
+/// How far in a row at `depth` stands, in `room`.
+pub fn tree_indent(depth: u16, room: f32) -> f32 {
+    (f32::from(depth) * TREE_STEP).min((room * TREE_DEEPEST / TREE_STEP).floor() * TREE_STEP)
+}
+
+impl Tree {
+    fn new(json: Arc<Json>, whole: bool) -> Tree {
+        let mut tree = Tree {
+            open: vec![false; json.len()],
+            whole,
+            json,
+            long: HashMap::new(),
+            rows: Arc::new(Vec::new()),
+            pick: None,
+            room: None,
+        };
+        tree.open_first();
+        tree.lay_out();
+        tree
+    }
+
+    /// Open the first levels of it: what there is room for. Of a value a
+    /// line, none: each is its line.
+    fn open_first(&mut self) {
+        if self.json.is_lines() && self.json.count(ROOT) > 1 {
+            return;
+        }
+        let mut level: Vec<Id> = self.json.children(ROOT).collect();
+        let mut shown = level.len();
+        loop {
+            let holders: Vec<Id> = level
+                .iter()
+                .copied()
+                .filter(|&id| self.json.kind(id).holds())
+                .collect();
+            let inside: usize = holders.iter().map(|&id| self.json.count(id)).sum();
+            if inside == 0 || shown + inside > OPENED_ROWS {
+                return;
+            }
+            shown += inside;
+            for &id in &holders {
+                self.open[id as usize] = true;
+            }
+            level = holders
+                .iter()
+                .flat_map(|&id| self.json.children(id))
+                .collect();
+        }
+    }
+
+    pub fn is_open(&self, id: Id) -> bool {
+        match self.json.kind(id).holds() {
+            true => self.open[id as usize],
+            false => self.long.contains_key(&id),
+        }
+    }
+
+    /// The lines of the text `id`, where it is open.
+    pub fn long(&self, id: Id) -> Option<&Arc<Long>> {
+        self.long.get(&id)
+    }
+
+    /// Whether `id`, at `depth`, has more than its row shows.
+    pub fn opens(&self, id: Id, depth: u16) -> bool {
+        match self.json.kind(id) {
+            Kind::List | Kind::Record => self.json.count(id) > 0 || !self.is_leaf(id),
+            _ if self.long.contains_key(&id) => true,
+            kind => {
+                let Some((room, char_w)) = self.room else {
+                    return false;
+                };
+                let written = self.json.written(id);
+                let broken = match kind {
+                    Kind::Text => written.contains("\\n"),
+                    Kind::Comment => written.contains('\n'),
+                    _ => false,
+                };
+                let most = (self.text_w(room, depth) / char_w) as usize;
+                let named = self.json.key(id).map_or(0, |key| cols(&key) + 2);
+                broken || cols_upto(written, most + 1) + named + 2 > most
+            }
+        }
+    }
+
+    fn is_leaf(&self, id: Id) -> bool {
+        self.json.children(id).next().is_none()
+    }
+
+    /// The room for the text of a row at `depth`.
+    fn text_w(&self, room: f32, depth: u16) -> f32 {
+        (room - tree_indent(depth, room) - TREE_MARK - TREE_PAD).max(1.0)
+    }
+
+    /// Its rows are drawn in `room`, a character `char_w` wide: long texts
+    /// open are broken to it. Whether any row moved.
+    pub fn set_room(&mut self, room: f32, char_w: f32) -> bool {
+        if self.room == Some((room, char_w)) {
+            return false;
+        }
+        self.room = Some((room, char_w));
+        let open: Vec<Id> = self.long.keys().copied().collect();
+        for &id in &open {
+            self.open_long(id);
+        }
+        if !open.is_empty() {
+            self.lay_out();
+        }
+        !open.is_empty()
+    }
+
+    fn depth(&self, id: Id) -> u16 {
+        let mut depth = 0u16;
+        let mut at = id;
+        while let Some(parent) = self.json.parent(at).filter(|&parent| parent != ROOT) {
+            depth = depth.saturating_add(1);
+            at = parent;
+        }
+        depth
+    }
+
+    fn open_long(&mut self, id: Id) {
+        let (room, char_w) = self.room.unwrap_or((640.0, 8.0));
+        let text = self.json.said(id).into_owned();
+        let depth = self.depth(id).saturating_add(1);
+        let most = (self.text_w(room, depth) / char_w) as usize;
+        let lines = wrapped(&text, most);
+        self.long.insert(id, Arc::new(Long { text, lines }));
+    }
+
+    /// Set out its rows: what is open, and nothing under what is not.
+    fn lay_out(&mut self) {
+        let json = &self.json;
+        let mut rows = Vec::new();
+        let mut ends: Vec<Id> = Vec::new();
+        let end = json.within(ROOT).end;
+        let mut id = ROOT + 1;
+        while id < end {
+            while ends.last().is_some_and(|&end| id >= end) {
+                ends.pop();
+            }
+            let depth = ends.len().min(u16::MAX.into()) as u16;
+            rows.push(Row { id, part: 0, depth });
+            if let Some(long) = self.long.get(&id) {
+                rows.extend((1..=long.lines.len() as u32).map(|part| Row { id, part, depth }));
+            }
+            let within = json.within(id);
+            if self.open[id as usize] {
+                ends.push(within.end);
+                id += 1;
+            } else {
+                id = within.end;
+            }
+        }
+        self.rows = Arc::new(rows);
+    }
+
+    /// Open `id`, or close it: with all that is in it, `deep`.
+    pub fn toggle(&mut self, id: Id, deep: bool) {
+        let open = !self.is_open(id);
+        self.set_open(id, open, deep);
+    }
+
+    pub fn set_open(&mut self, id: Id, open: bool, deep: bool) {
+        if self.json.kind(id).holds() {
+            let which = if deep {
+                self.json.within(id)
+            } else {
+                id..id + 1
+            };
+            for id in which {
+                if self.json.kind(id).holds() {
+                    self.open[id as usize] = open;
+                } else if !open {
+                    self.long.remove(&id);
+                }
+            }
+        } else if open {
+            self.open_long(id);
+        } else {
+            self.long.remove(&id);
+        }
+        self.lay_out();
+    }
+
+    /// Open every list and record of it, or close them all.
+    pub fn set_all(&mut self, open: bool) {
+        if !open {
+            self.long.clear();
+        }
+        for id in self.json.within(ROOT).skip(1) {
+            self.open[id as usize] = open && self.json.kind(id).holds();
+        }
+        // What was picked is under what holds it.
+        while let Some(parent) = self
+            .pick
+            .filter(|_| !open)
+            .and_then(|id| self.json.parent(id))
+            .filter(|&parent| parent != ROOT)
+        {
+            self.pick = Some(parent);
+        }
+        self.lay_out();
+    }
+
+    /// Whether there is one to open, and whether every one is.
+    pub fn all_open(&self) -> (bool, bool) {
+        let mut any = false;
+        for id in self.json.within(ROOT).skip(1) {
+            if self.json.kind(id).holds() && !self.is_leaf(id) {
+                any = true;
+                if !self.open[id as usize] {
+                    return (true, false);
+                }
+            }
+        }
+        (any, any)
+    }
+
+    /// The row `id` is on.
+    pub fn row_of(&self, id: Id) -> Option<usize> {
+        let at = self.rows.partition_point(|row| row.id < id);
+        self.rows
+            .get(at)
+            .is_some_and(|row| row.id == id)
+            .then_some(at)
+    }
+
+    /// Pick `id`, all that holds it opened: the row it is on.
+    pub fn go_to(&mut self, id: Id) -> Option<usize> {
+        if id as usize >= self.json.len() {
+            return None;
+        }
+        let mut at = id;
+        let mut moved = false;
+        while let Some(parent) = self.json.parent(at).filter(|&parent| parent != ROOT) {
+            moved |= !std::mem::replace(&mut self.open[parent as usize], true);
+            at = parent;
+        }
+        if moved {
+            self.lay_out();
+        }
+        self.pick = Some(id);
+        self.row_of(id)
+    }
+
+    /// How wide the column of its values' lines is, where each is a line's.
+    pub fn numbers_w(&self, char_w: f32) -> f32 {
+        if !self.json.is_lines() {
+            return 0.0;
+        }
+        let last = self
+            .json
+            .len()
+            .checked_sub(1)
+            .map_or(0, |id| self.json.line(id as Id) + 1);
+        last.to_string().len().max(3) as f32 * char_w + 2.0 * CELL_PAD
+    }
+
+    /// Open what is picked, or, open, go to the first in it.
+    pub fn step_in(&mut self) {
+        let Some(id) = self.pick else {
+            self.step(1);
+            return;
+        };
+        let depth = self.depth(id);
+        if self.opens(id, depth) && !self.is_open(id) {
+            self.set_open(id, true, false);
+            return;
+        }
+        let first = self.json.children(id).next();
+        if let Some(first) = first {
+            self.go_to(first);
+        }
+    }
+
+    /// Close what is picked, or, closed, go to what holds it.
+    pub fn step_out(&mut self) {
+        let Some(id) = self.pick else {
+            return;
+        };
+        if self.is_open(id) {
+            self.set_open(id, false, false);
+        } else if let Some(parent) = self.json.parent(id).filter(|&parent| parent != ROOT) {
+            self.pick = Some(parent);
+        }
+    }
+
+    /// Bring the pick `by` rows, a long text's lines one row: the row it is
+    /// on now.
+    pub fn step(&mut self, by: i64) -> Option<usize> {
+        let last = self.rows.len().checked_sub(1)?;
+        let mut at = match self.pick.and_then(|id| self.row_of(id)) {
+            Some(at) => at,
+            None => {
+                self.pick = Some(self.rows[0].id);
+                return Some(0);
+            }
+        };
+        let on = by.signum();
+        for _ in 0..by.unsigned_abs() {
+            let mut next = at;
+            loop {
+                let Some(step) = next.checked_add_signed(on as isize).filter(|&n| n <= last) else {
+                    next = at;
+                    break;
+                };
+                next = step;
+                if self.rows[next].part == 0 {
+                    break;
+                }
+            }
+            if next == at {
+                break;
+            }
+            at = next;
+        }
+        self.pick = Some(self.rows[at].id);
+        Some(at)
+    }
+
+    /// What was open and picked in `old` is so in this, read of the file
+    /// after it changed: values by their names, and in a list by place.
+    fn carry(&mut self, old: &Tree) {
+        self.open.fill(false);
+        self.long.clear();
+        self.room = old.room;
+        self.pick = None;
+        let mut pairs = vec![(ROOT, ROOT)];
+        let mut long = Vec::new();
+        while let Some((was, now)) = pairs.pop() {
+            if old.pick == Some(was) {
+                self.pick = Some(now);
+            }
+            if old.long.contains_key(&was) && self.json.kind(now) == Kind::Text {
+                long.push(now);
+            }
+            let holds = self.json.kind(now);
+            if !holds.holds() || old.json.kind(was) != holds {
+                continue;
+            }
+            self.open[now as usize] = old.open[was as usize];
+            if was != ROOT && !old.open[was as usize] {
+                continue;
+            }
+            match holds {
+                Kind::Record => {
+                    let names: HashMap<_, _> = old
+                        .json
+                        .children(was)
+                        .filter_map(|id| Some((old.json.key(id)?, id)))
+                        .collect();
+                    for id in self.json.children(now) {
+                        if let Some(&was) = self.json.key(id).and_then(|key| names.get(&key)) {
+                            pairs.push((was, id));
+                        }
+                    }
+                }
+                _ => pairs.extend(old.json.children(was).zip(self.json.children(now))),
+            }
+        }
+        for id in long {
+            self.open_long(id);
+        }
+        self.lay_out();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data(path: &str, text: &str) -> Data {
+        Data::of_text(Path::new(path), &Arc::new(text.to_string())).expect("data")
+    }
+
+    fn column(data: &Data, column: usize) -> Vec<&str> {
+        let sheet = data.table().expect("a table");
+        (0..sheet.rows())
+            .map(|row| sheet.cell(row, column).text)
+            .collect()
+    }
+
+    fn matcher(query: &str) -> PreviewMatcher {
+        PreviewMatcher::of_search(&clew_core::search::SearchOptions {
+            query: query.into(),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    /// A tree's rows: each value by its path, a long text's lines by theirs.
+    fn rows(data: &Data) -> Vec<String> {
+        let tree = data.tree().expect("a tree");
+        tree.rows
+            .iter()
+            .map(|row| match row.part {
+                0 => format!("{} {}", row.depth, tree.json.path(row.id)),
+                part => {
+                    let long = tree.long(row.id).unwrap();
+                    format!("> {}", &long.text[long.lines[part as usize - 1].clone()])
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_files_rows_are_numbered_by_its_lines() {
+        let mut data = data("a.csv", "name,n\nAda,\"1\n\"\nBob,2\n");
+        assert_eq!((data.form, data.origin), (Form::Table, Origin::Rows));
+        let sheet = data.table().unwrap();
+        assert_eq!((sheet.rows(), sheet.columns()), (2, 2));
+        assert_eq!(sheet.name(1), "n");
+        assert_eq!((sheet.number(0), sheet.number(1)), (2, 4));
+        assert_eq!(sheet.place((1, 1)), "B4");
+        // And found by them: the second line of Ada's is Ada's.
+        assert_eq!(data.go_to_line(2), Some(0));
+        assert_eq!(data.line(), Some(1));
+        assert_eq!(data.go_to_line(3), Some(1));
+        assert_eq!(data.go_to_line(0), Some(0));
+    }
+
+    #[test]
+    fn columns_with_no_names_are_lettered() {
+        let data = data("a.csv", "1,2\n3,4\n");
+        let sheet = data.table().unwrap();
+        assert_eq!((sheet.rows(), sheet.name(1)), (2, "B".into()));
+        assert_eq!(sheet.number(0), 1);
+        assert!(sheet.is_numeric(0));
+    }
+
+    #[test]
+    fn rows_are_put_in_order_by_a_column_and_back() {
+        let mut data = data("a.csv", "who,n\nb,10\nA,9\n,\nc,x\n");
+        let pick = |data: &mut Data| data.table_mut().unwrap().pick;
+        data.table_mut().unwrap().pick_at((0, 1), false);
+        let before = data.generation();
+        data.sort(1);
+        // Numbers by what they come to, then words, and blanks last.
+        assert_eq!(column(&data, 1), ["9", "10", "x", ""]);
+        assert_ne!(data.generation(), before);
+        // What was picked is still: the row of b.
+        assert_eq!(pick(&mut data), Some(Pick::at((1, 1))));
+        assert_eq!(data.table().unwrap().number(1), 2);
+        data.sort(1);
+        assert_eq!(column(&data, 1), ["x", "10", "9", ""]);
+        data.sort(1);
+        assert_eq!(column(&data, 1), ["10", "9", "", "x"]);
+        assert_eq!(pick(&mut data), Some(Pick::at((0, 1))));
+        data.sort(0);
+        assert_eq!(column(&data, 0), ["A", "b", "c", ""]);
+    }
+
+    #[test]
+    fn what_is_picked_is_copied_as_a_spreadsheet_takes_it() {
+        let mut data = data("a.csv", "a,b,c\n1,\"x\ty\",3\n4,5,6\n");
+        let sheet = data.table_mut().unwrap();
+        assert_eq!(sheet.copied(), None);
+        sheet.pick_at((0, 1), false);
+        assert_eq!(sheet.copied().unwrap(), "x\ty");
+        sheet.pick_at((0, 2), true);
+        assert_eq!(sheet.copied().unwrap(), "\"x\ty\"\t3\n");
+        // Whole, with its names.
+        sheet.pick_all();
+        assert_eq!(
+            sheet.copied().unwrap(),
+            "a\tb\tc\n1\t\"x\ty\"\t3\n4\t5\t6\n"
+        );
+        assert_eq!(
+            sheet.sum(),
+            Some(Sum {
+                count: 5,
+                sum: 19.0
+            })
+        );
+        sheet.pick_row(1, false);
+        assert_eq!(sheet.copied().unwrap(), "4\t5\t6\n");
+        assert_eq!(sheet.step(-5, 1, false), Some((0, 2)));
+        assert_eq!(sheet.step(1, -1, true), Some((1, 1)));
+        assert_eq!(sheet.pick.unwrap().area(), (0..2, 1..3));
+    }
+
+    #[test]
+    fn a_column_is_as_wide_as_what_is_in_it() {
+        let long = "w".repeat(90);
+        let mut data = data("a.csv", &format!("id,note\n1,{long}\n"));
+        let sheet = data.table_mut().unwrap();
+        let chars = |sheet: &Sheet, c| ((sheet.column_w(c, 10.0) - 2.0 * CELL_PAD) / 10.0) as usize;
+        assert_eq!((chars(sheet, 0), chars(sheet, 1)), (4, 36));
+        sheet.fit_column(1);
+        assert_eq!(chars(sheet, 1), 90);
+        sheet.set_column_w(1, 5.0, 10.0);
+        assert_eq!(chars(sheet, 1), 2);
+        assert_eq!(sheet.edges(10.0), [0.0, 60.0, 100.0]);
+    }
+
+    #[test]
+    fn a_search_finds_names_and_cells_in_order() {
+        let mut data = data("a.csv", "item,other\nan item,b\nc,Items\n");
+        assert_eq!(
+            data.find(&matcher("item")),
+            [(0, 0, 0), (1, 0, 0), (2, 1, 0)]
+        );
+        data.sort(0);
+        data.sort(0);
+        assert_eq!(
+            data.find(&matcher("item")),
+            [(0, 0, 0), (1, 1, 0), (2, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn json_is_a_tree_and_its_lists_of_records_a_table_too() {
+        let mut data = data(
+            "a.json",
+            "{\n \"a\": {\"b\": [1, 2]},\n \"c\": \"x\",\n \"d\": {}\n}\n",
+        );
+        assert_eq!(data.form, Form::Tree);
+        assert!(!data.has(Form::Table));
+        assert_eq!(
+            rows(&data),
+            ["0 a", "1 a.b", "2 a.b[0]", "2 a.b[1]", "0 c", "0 d"]
+        );
+        let tree = data.tree_mut().unwrap();
+        tree.toggle(1, false);
+        assert_eq!(tree.all_open(), (true, false));
+        assert_eq!(rows(&data), ["0 a", "0 c", "0 d"]);
+        // Gone to, what holds it is opened.
+        let tree = data.tree_mut().unwrap();
+        assert_eq!(tree.go_to(4), Some(3));
+        assert_eq!(tree.step(1), Some(4));
+        assert_eq!(tree.step(9), Some(5));
+        assert_eq!(tree.step(-99), Some(0));
+        tree.go_to(4);
+        tree.set_all(false);
+        assert_eq!(tree.pick, Some(1));
+        assert_eq!(data.find(&matcher("2")), [(4, 1, 0)]);
+        assert_eq!(data.find(&matcher("b")), [(2, 0, 0)]);
+        assert_eq!(data.go_to_line(2), Some(1));
+        assert_eq!(data.line(), Some(2));
+    }
+
+    #[test]
+    fn records_alike_a_line_each_open_as_a_table() {
+        let mut data = data(
+            "a.jsonl",
+            "{\"t\": 1, \"m\": \"on\"}\n\n{\"t\": 2, \"m\": \"off\"}\n",
+        );
+        assert_eq!((data.form, data.origin), (Form::Table, Origin::JsonLines));
+        assert_eq!(column(&data, 1), ["on", "off"]);
+        assert_eq!(data.table().unwrap().number(1), 3);
+        assert_eq!(data.go_to_line(2), Some(1));
+        assert_eq!(data.line(), Some(2));
+        // The other view keeps its own place, and is at the same line.
+        assert_eq!(data.show(Form::Tree, 0, (0.0, 50.0)), (0.0, 0.0));
+        assert_eq!(rows(&data), ["0 ", "0 "]);
+        assert_eq!(data.show(Form::Table, 0, (0.0, 7.0)), (0.0, 50.0));
+        // Ones that share nothing are read a line at a time.
+        let apart = "{\"a\": 1}\n{\"b\": 1}\n{\"c\": 1}\n";
+        assert_eq!(self::data("a.jsonl", apart).form, Form::Tree);
+    }
+
+    #[test]
+    fn a_text_with_no_room_for_it_opens_over_lines() {
+        let mut data = data(
+            "a.json",
+            "{\"short\": \"hi\", \"two\": \"one\\ntwo\", \"long\": \"some words go on and on\"}",
+        );
+        let tree = data.tree_mut().unwrap();
+        // 20 characters of 10 pixels.
+        tree.set_room(TREE_MARK + TREE_PAD + 200.0, 10.0);
+        assert!(!tree.opens(1, 0));
+        assert!(tree.opens(2, 0) && tree.opens(3, 0));
+        tree.toggle(2, false);
+        tree.toggle(3, false);
+        tree.go_to(2);
+        // A step goes over its lines to the next value.
+        assert_eq!(tree.step(1), Some(4));
+        assert_eq!(
+            rows(&data),
+            [
+                "0 short",
+                "0 two",
+                "> one",
+                "> two",
+                "0 long",
+                "> some words go on ",
+                "> and on",
+            ]
+        );
+        // A wider pane breaks it elsewhere.
+        assert!(data.tree_mut().unwrap().set_room(900.0, 10.0));
+        assert_eq!(rows(&data).len(), 6);
+    }
+
+    #[test]
+    fn a_file_written_again_keeps_what_was_open() {
+        let mut was = data("a.json", "{\"a\": {\"x\": [1]}, \"b\": {\"y\": 1}}");
+        let tree = was.tree_mut().unwrap();
+        tree.set_open(4, false, false);
+        tree.go_to(2);
+        let mut now = data(
+            "a.json",
+            "{\"new\": {\"z\": 1}, \"a\": {\"w\": 0, \"x\": [1, 2]}, \"b\": {\"y\": 1}}",
+        );
+        now.carry(&was);
+        assert_eq!(
+            rows(&now),
+            [
+                "0 new", "0 a", "1 a.w", "1 a.x", "2 a.x[0]", "2 a.x[1]", "0 b"
+            ]
+        );
+        let tree = now.tree().unwrap();
+        assert_eq!(tree.json.path(tree.pick.unwrap()), "a.x");
+
+        let mut was = data("a.csv", "n\n3\n1\n2\n");
+        was.sort(0);
+        was.table_mut().unwrap().pick_at((2, 0), false);
+        let mut now = data("a.csv", "n\n5\n4\n");
+        now.carry(&was);
+        assert_eq!(column(&now, 0), ["4", "5"]);
+        assert_eq!(now.table().unwrap().pick, Some(Pick::at((1, 0))));
+    }
+
+    #[test]
+    fn text_is_cut_and_broken_by_columns() {
+        assert_eq!(one_line("abcdef", 6), "abcdef");
+        assert_eq!(one_line("abcdefg", 6), "abcde…");
+        assert_eq!(one_line("a\r\nb\tc", 9), "a↵b c");
+        assert_eq!(one_line("日本語", 5), "日本…");
+        assert_eq!(cols("日本é"), 5);
+        let lines = |text: &str, most| -> Vec<String> {
+            wrapped(text, most)
+                .into_iter()
+                .map(|line| text[line].to_string())
+                .collect()
+        };
+        assert_eq!(lines("one two three", 8), ["one two ", "three"]);
+        assert_eq!(lines("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(lines("a\n\nb", 3), ["a", "", "b"]);
+        assert_eq!(lines("日本語", 4), ["日本", "語"]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_what_its_name_says_is_its_text() {
+        let of = |path: &str, text: &str| {
+            Data::of_text(Path::new(path), &Arc::new(text.to_string())).is_some()
+        };
+        assert!(!of("a.json", "{oops"));
+        assert!(!of("a.json", "3"));
+        assert!(!of("a.json", "[]"));
+        assert!(!of("a.csv", "\n\n"));
+        assert!(!of("a.txt", "a,b\n1,2\n"));
+        assert!(of("a.CSV", "a,b\n1,2\n"));
+    }
+
+    /// Every data file under `CLEW_TEST_DATA_SWEEP`, read as the app reads
+    /// it: none panics, JSON another reader takes is a tree here and the
+    /// other way round, a table's rows are all there, and everything can be
+    /// opened, sorted, copied and found in.
+    #[test]
+    #[ignore = "by hand: reads the folders CLEW_TEST_DATA_SWEEP names"]
+    fn by_hand_sweep_real_data_files() {
+        use clew_core::filekind::{Shown, read};
+        let Some(roots) = std::env::var_os("CLEW_TEST_DATA_SWEEP") else {
+            return;
+        };
+        let kinds = [
+            "csv", "tsv", "json", "jsonl", "ndjson", "geojson", "jsonc", "xlsx", "xlsm", "parquet",
+        ];
+        let mut counts = std::collections::BTreeMap::<String, [usize; 4]>::new();
+        let matcher = PreviewMatcher::of_search(&clew_core::search::SearchOptions {
+            query: "a".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut folders: Vec<std::path::PathBuf> = std::env::split_paths(&roots).collect();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if !kind.is_file() || !kinds.contains(&ext) {
+                    continue;
+                }
+                let of = counts.entry(ext.to_string()).or_default();
+                let Ok(file) = std::fs::File::open(&path) else {
+                    continue;
+                };
+                let Ok((_, shown)) = read(file, &path, 4 * 1024 * 1024) else {
+                    continue;
+                };
+                let (data, text) = match shown {
+                    Shown::Text(text) => {
+                        let text = Arc::new(text);
+                        (Data::of_text(&path, &text), Some(text))
+                    }
+                    Shown::Tables(tables) => (Some(Data::of_tables(tables)), None),
+                    Shown::Json { text, whole } => {
+                        (Data::of_json(&path, Arc::new(text), whole), None)
+                    }
+                    _ => (None, None),
+                };
+                if let Some(text) = text.filter(|_| ext == "json") {
+                    let theirs = serde_json::from_str::<serde_json::Value>(&text);
+                    // A file of nothing in it is its text.
+                    let empty = theirs.as_ref().is_ok_and(|value| {
+                        value.as_object().is_some_and(|it| it.is_empty())
+                            || value.as_array().is_some_and(Vec::is_empty)
+                    });
+                    if theirs.is_ok() != data.is_some() && !empty {
+                        of[3] += 1;
+                        eprintln!(
+                            "{}: theirs {:?}, ours {}",
+                            path.display(),
+                            theirs.err(),
+                            data.is_some()
+                        );
+                    }
+                }
+                let Some(mut data) = data else {
+                    of[1] += 1;
+                    continue;
+                };
+                of[0] += 1;
+                data.fit(8.0);
+                let _ = data.find(&matcher);
+                if let Some(tree) = &mut data.tree {
+                    tree.set_room(900.0, 8.0);
+                    tree.set_all(true);
+                    tree.set_all(false);
+                    for id in 1..tree.json.len().min(200) as Id {
+                        tree.go_to(id);
+                        let _ = tree.json.preview_inside(id, 80);
+                        let _ = (tree.json.copied(id), tree.json.path(id));
+                    }
+                }
+                for at in 0..data.sheets.len() {
+                    data.show(Form::Table, at, (0.0, 0.0));
+                    of[2] += data.sheets[at].rows();
+                    for column in 0..data.sheets[at].columns().min(5) {
+                        data.sort(column);
+                    }
+                    data.sheets[at].pick_all();
+                    let _ = (data.sheets[at].copied(), data.sheets[at].sum());
+                }
+            }
+        }
+        for (ext, [read, text, rows, apart]) in counts {
+            eprintln!("{ext}: {read} as data, {text} as text, {rows} rows, {apart} read apart");
+        }
+    }
+}
