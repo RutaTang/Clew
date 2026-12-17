@@ -229,6 +229,19 @@ fn folder_shown(app: &App, name: &str, folder: &str) -> String {
     // read, or a notebook's, and after that the glyph that unfolds its
     // outputs.
     let wider = |a: &str, b: &str| file_tool_w(a, false).max(file_tool_w(b, false)) + TITLE_SPACING;
+    let forms = app.active_viewer().map_or(0.0, |v| {
+        let own = super::data::own_tool(v).map_or(0.0, |_| file_tool_w("", true) + TITLE_SPACING);
+        match super::data::form_count(v) {
+            0 => own,
+            n => {
+                let n = n as f32;
+                n * (file_tool_w("", true) + TROUGH_GAP) - TROUGH_GAP
+                    + 2.0 * MARGIN_TABS_TROUGH_PAD
+                    + TITLE_SPACING
+                    + own
+            }
+        }
+    });
     let toggle = match app.active_viewer() {
         Some(v) if v.md.is_some() => wider(tr!("Rendered"), tr!("Source")),
         Some(v) if v.notebook.is_some() => {
@@ -248,7 +261,8 @@ fn folder_shown(app: &App, name: &str, folder: &str) -> String {
         - file_tools_w()
         - text_width(name, ts::EMPHASIS, TITLE_FONT)
         - TITLE_SPACING
-        - toggle;
+        - toggle
+        - forms;
     let whole = text_width(folder, ts::BODY, crate::fonts::UI);
     if room < whole.min(FOLDER_MIN_W) {
         return String::new();
@@ -708,6 +722,25 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
     // A markdown file reads rendered or as its source; a notebook as its
     // cells or as one script, its code read as any file's is (hover, go to
     // definition, its server's warnings).
+    if let Some(forms) = super::data::form_switch(app, v) {
+        title = title.push(forms);
+    }
+    // A tree's values opened all at once, or closed, beside the choice of
+    // how it is read; with none to open it stays, faded.
+    if let Some(own) = super::data::own_tool(v) {
+        title = title.push(file_tool(
+            own.glyph,
+            own.label,
+            match (own.idle, own.lit) {
+                (true, _) => Tool::Faded,
+                (false, true) => Tool::On,
+                (false, false) => Tool::Off,
+            },
+            None,
+            Message::Editor(EditorMsg::Data(app.proj.active, own.act)),
+            true,
+        ));
+    }
     if v.md.is_some() || v.notebook.is_some() {
         let (glyph, label) = match (v.notebook.is_some(), v.show_source) {
             (false, true) => (Glyph::OpenBook, tr!("Rendered")),

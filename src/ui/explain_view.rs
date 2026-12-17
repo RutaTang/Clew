@@ -1490,10 +1490,13 @@ pub(crate) fn section_label<'a>(label: &str) -> Element<'a, Message> {
 pub(crate) const SECTION_INSET: f32 = 10.0;
 
 pub(crate) fn human_size(bytes: u64) -> String {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
     const KB: f64 = 1024.0;
     let b = bytes as f64;
-    if b >= MB {
+    if b >= GB {
+        tr!("{size} GB", size = crate::i18n::decimal(b / GB, 1))
+    } else if b >= MB {
         tr!("{size} MB", size = crate::i18n::decimal(b / MB, 1))
     } else if b >= KB {
         tr!("{size} KB", size = crate::i18n::decimal(b / KB, 0))

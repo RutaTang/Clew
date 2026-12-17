@@ -52,6 +52,9 @@ pub enum Body {
     Reading,
     Picture(Picture),
     Pdf(Pdf),
+    /// Rows and columns, or JSON too long to be read as text: what it holds
+    /// is the pane's ([`super::viewer::Viewer::data`]).
+    Data,
     /// Nothing is drawn of it.
     Opaque(Opaque),
 }

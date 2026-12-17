@@ -27,6 +27,7 @@ impl App {
         // The roadmap shown is of the project as it is now.
         self.keep_road_fresh();
         self.drop_stale_tree_menu();
+        self.drop_stale_data_menu();
         self.drop_stale_picker();
         // What this window's own model calls spent since: counted where it
         // is shown (the server's are counted as their `Usage` comes).
@@ -671,6 +672,21 @@ impl App {
 }
 
 impl App {
+    /// A data file's menu, put away once the file is no longer what is
+    /// shown, or another overlay has come up over it.
+    fn drop_stale_data_menu(&mut self) {
+        let Some(menu) = self.proj.data_menu else {
+            return;
+        };
+        let on_top = matches!(
+            ui::active_overlay(self),
+            Some(ui::ActiveOverlay::DataMenu(_))
+        );
+        if !on_top || self.proj.active != menu.pane || ui::data_on_screen(self).is_none() {
+            self.proj.data_menu = None;
+        }
+    }
+
     /// The file tree's menu, put away once what it was opened over is
     /// gone — the Files view hidden or left — or another overlay has come
     /// up over it: it stayed, came back when that one closed, and acted on

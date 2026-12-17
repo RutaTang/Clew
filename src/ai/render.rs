@@ -272,14 +272,27 @@ fn stamp(svg: &str, kind: &str) -> String {
 
 /// Map mermaid-rs's default slate palette onto clew's active theme.
 pub fn recolor_mermaid(svg: &str) -> String {
+    const STATE_HEAD: &str = "hsl(210.0000000000, 40.0000000000%, 94.0392150879%)";
+    const STATE_GROUND: &str = "hsl(210.0000000000, 28.0000000000%, 100.0000000000%)";
     // (slate default, dark target, light target): page bg, node fill, label
-    // text, edges/arrowheads, node borders.
+    // text, edges/arrowheads, node borders; a group's ground and edge, what
+    // is at work in a sequence; a note's ground and edge; the head and the
+    // ground of a state with states in it; a commit's name.
     const MAP: &[(&str, &str, &str)] = &[
         ("#FFFFFF", "#282c34", "#fafafa"),
         ("#F8FAFC", "#2d323c", "#eef0f3"),
         ("#0F172A", "#dfe4ec", "#383a42"),
         ("#64748B", "#7d8799", "#6b7280"),
         ("#94A3B8", "#565d6b", "#cfd3d9"),
+        ("#F1F5F9", "#23272f", "#f6f7f9"),
+        ("#CBD5E1", "#474e5b", "#dcdfe4"),
+        ("#E2E8F0", "#3a404c", "#e2e5ea"),
+        ("#FFF7ED", "#3a3228", "#fff7ed"),
+        ("#FDBA74", "#8a6a45", "#fdba74"),
+        (STATE_HEAD, "#2d323c", "#eef0f3"),
+        (STATE_GROUND, "#23272f", "#f6f7f9"),
+        ("#ffffde", "#3a404c", "#ffffde"),
+        ("#000021", "#dfe4ec", "#000021"),
     ];
     let light = crate::theme::is_light();
     let mut out = svg.to_string();
@@ -419,6 +432,35 @@ mod tests {
         // Recoloring maps the slate node fill onto a theme target.
         assert!(!themed.contains("#F8FAFC"));
         assert!(themed.contains("#2d323c") || themed.contains("#eef0f3"));
+    }
+
+    /// What words are written on changes with them: none of the palette's own
+    /// light grounds is left under words drawn light.
+    #[test]
+    fn every_ground_under_words_follows_the_theme() {
+        isolated();
+        let svg = |src: &str| mermaid_svg(src).expect("renders");
+        for (src, ground) in [
+            ("flowchart LR\n subgraph G\n A --> B\n end", "#F1F5F9"),
+            (
+                "sequenceDiagram\n A->>B: hi\n Note over A,B: kept",
+                "#FFF7ED",
+            ),
+            (
+                "stateDiagram-v2\n state Busy {\n Read --> Write\n }",
+                "hsl(210.0000000000, 40.0000000000%, 94.0392150879%)",
+            ),
+            (
+                "stateDiagram-v2\n state Busy {\n Read --> Write\n }",
+                "hsl(210.0000000000, 28.0000000000%, 100.0000000000%)",
+            ),
+            ("gitGraph\n commit", "#000021"),
+        ] {
+            let svg = svg(src);
+            assert!(svg.contains(ground), "{ground} is drawn no more: {svg}");
+            crate::theme::set_light(false);
+            assert!(!recolor_mermaid(&svg).contains(ground), "{ground} is left");
+        }
     }
 
     /// Each SVG names its renderer, so a cached one is re-prepared as what it

@@ -397,6 +397,19 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             &[&widest],
             ts::SMALL,
         ));
+    } else if app.active_viewer().is_some_and(Viewer::awaits_data) {
+        // Nothing is said of it before it is known what it is.
+    } else if let Some((v, data)) = app.active_viewer().and_then(|v| Some((v, v.shows_data()?))) {
+        // Rows and columns, or what JSON holds: no line of text, so none
+        // of what is said of one.
+        for (said, widest) in super::data::data_facts(v, data) {
+            bar = bar.push(super::steady::slot(
+                status_text(said.clone()).wrapping(Wrapping::None),
+                &said,
+                &[&widest],
+                ts::SMALL,
+            ));
+        }
     } else if let Some((v, media)) = app
         .active_viewer()
         .and_then(|v| Some((v, v.media.as_ref()?)))

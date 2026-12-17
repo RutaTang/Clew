@@ -18,7 +18,7 @@ pub(crate) fn media_pane<'a>(
 ) -> Element<'a, Message> {
     let body: Element<'a, Message> = match &media.body {
         // Decoded in a moment: nothing stands in for it meanwhile.
-        Body::Reading => space().width(Fill).height(Fill).into(),
+        Body::Reading | Body::Data => space().width(Fill).height(Fill).into(),
         Body::Opaque(why) => empty_state(Glyph::File, no_preview(*why), "", None),
         Body::Picture(shown) => picture(pane, shown),
         Body::Pdf(pdf) => pdf_pages(app, pane, v, media, pdf),
@@ -247,7 +247,7 @@ pub(crate) fn facts(v: &Viewer, media: &Media) -> Vec<String> {
                 pages = pdf.pages.len()
             ));
         }
-        Body::Reading | Body::Opaque(_) => {}
+        Body::Reading | Body::Data | Body::Opaque(_) => {}
     }
     facts.push(super::explain_view::human_size(media.size));
     facts

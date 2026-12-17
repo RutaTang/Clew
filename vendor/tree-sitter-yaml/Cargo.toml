@@ -1,0 +1,31 @@
+# clew patch: the release's manifest, cut down to what a build needs.
+[package]
+edition = "2021"
+name = "tree-sitter-yaml"
+version = "0.7.2"
+authors = [
+    "Ika <ikatyang@gmail.com>",
+    "Amaan Qureshi <amaanq12@gmail.com>",
+]
+build = "build.rs"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "YAML grammar for tree-sitter"
+readme = false
+keywords = ["incremental", "parsing", "tree-sitter", "yaml"]
+categories = ["parser-implementations", "parsing", "text-editors"]
+license = "MIT"
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-yaml"
+
+[lib]
+name = "tree_sitter_yaml"
+path = "src/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.2"

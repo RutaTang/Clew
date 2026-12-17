@@ -17,6 +17,8 @@ libc = "0.2"
 flate2 = "1.1.9"
 lzma-rs = "0.3.0"
 tar = "0.4.46"
+# A `.tar.bz2` listed (pure Rust bzip2).
+bzip2 = "0.6.1"
 # Language detection only: without its command line (`cli`, on by default
 # from 15).
 tokei = { version = "15", default-features = false }
@@ -55,6 +57,12 @@ ring = "0.17"
 rustls-native-certs = "0.8"
 webpki-roots = "1"
 zip = { version = "9.3.0", default-features = false, features = ["deflate"] }
+# An Excel workbook's parts, which are XML in a zip (tables/workbook.rs).
+# The build winit's Wayland side already brings in on Linux.
+quick-xml = "0.41"
+# Brotli, one of what a Parquet file's pages are compressed with
+# (tables/parquet.rs), beside gzip (flate2, above) and those read there.
+brotli-decompressor = "5.0.0"
 globset = "0.4.16"
 grep-matcher = "0.1.9"
 grep-regex = "0.1.14"

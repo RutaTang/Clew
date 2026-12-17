@@ -23,8 +23,11 @@ use serde::{Deserialize, Serialize};
 
 mod bytes;
 pub mod payload;
+pub mod table;
+mod words;
 
 pub use payload::*;
+pub use table::{Cell, CellKind, Holds, Sheets, Table, TableColumn};
 
 /// Bumped on any incompatible change. The client refuses a server whose version
 /// differs (and, for a remote, fetches the matching clew-server binary).
@@ -198,7 +201,12 @@ pub use payload::*;
 /// picture or a PDF with its bytes, and anything else that is no text — or
 /// is too large to read — with what it is ([`Event::FileData`]), where it
 /// failed the read; and reads text that is not UTF-8 as an editor does.
-pub const PROTOCOL_VERSION: u32 = 41;
+///
+/// v42: data files are read where they are. `ReadFile` answers a workbook, a
+/// Parquet file or a file of rows too long to read as text with the rows
+/// read of it ([`FileBody::Tables`]), and JSON too long for that with its
+/// text ([`FileBody::Json`]).
+pub const PROTOCOL_VERSION: u32 = 42;
 
 /// A hash of this crate's source as a token stream — comments and whitespace
 /// removed — computed at build time (see `build.rs`). Carried in `Hello` /
@@ -714,7 +722,15 @@ pub enum FileBody {
         #[serde(with = "crate::bytes")]
         bytes: Vec<u8>,
     },
-    /// Neither text nor anything drawn: an archive, a program, a font.
+    /// Rows and columns, and how they refer to each other: a workbook's
+    /// sheets, a database's tables, the files of an archive, a model's
+    /// tensors — or those of a file of comma-separated values or a log
+    /// longer than is read as text. Each as far as it is read for display.
+    Tables(Sheets),
+    /// JSON — or YAML, TOML, a lock file — longer than is read as text: the
+    /// whole of it, or — a file of one value a line — its first lines.
+    Json { text: String, whole: bool },
+    /// Neither text nor anything drawn: a program, a font.
     Binary,
     /// Larger than is read for display.
     TooLarge,

@@ -1058,6 +1058,8 @@ pub struct ExplainState {
     /// like `svgs`, with the reason. They show as their source text, and are
     /// not handed to the renderer again until the next session.
     pub svg_failed: HashMap<u64, String>,
+    /// The Mermaid files' being drawn now ([`App::draw_mermaid`]).
+    pub svg_drawing: HashSet<u64>,
     /// Generation for async SVG passes, so a superseded batch is dropped.
     pub svg_gen: u64,
     /// True when the overlay is showing a function's per-block detail rather than
@@ -1980,6 +1982,8 @@ pub struct App {
     pub(crate) lean_math: crate::app::leanmath::LeanMath,
     /// Show the code minimap on the right edge of the editor.
     pub show_minimap: bool,
+    /// How a data file of each kind was last shown: the next one opens so.
+    pub data_forms: HashMap<crate::editor::data::Origin, crate::editor::data::Form>,
     /// The caret line's blame past its end (the View menu's "Inline
     /// blame"). Off as the design has it: when a function last changed is
     /// the margin's note, and History's.
@@ -2740,6 +2744,8 @@ pub struct ProjectSession {
     /// nothing in the tree: no Copy path, no Open to the side.
     pub tree_menu_for: Option<(String, bool)>,
     pub tree_menu: Option<TreeMenu>,
+    /// The menu a right-click in a data file opened.
+    pub data_menu: Option<crate::app::data::DataMenu>,
     /// When set, the active pane shows this file's diff against `HEAD`.
     pub diff: Option<DiffState>,
     /// The diff load in flight: its request stamp and the file. A second
@@ -3414,6 +3420,7 @@ impl Default for ProjectSession {
             tree_menu_keys: false,
             tree_menu_for: None,
             tree_menu: None,
+            data_menu: None,
             diff: Default::default(),
             diff_pending: Default::default(),
             diff_refresh: None,

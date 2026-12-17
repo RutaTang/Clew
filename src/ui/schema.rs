@@ -2,7 +2,11 @@
 //! with their types and what the schema says of each (primary key,
 //! identity, unique, nullable or not), and a line from each foreign key's
 //! columns to the ones they reference — the schema map of Project Graphs
-//! (`clew_core::maps::sql`), and any map whose nodes have fields.
+//! (`clew_core::maps::sql`), and any map whose nodes have fields. And, in a
+//! pane, the diagram a file is shown as ([`Chart`]): the tables it makes,
+//! the jobs of a workflow, the services of a Compose file, the steps of a
+//! model — the last three with arrows, laid out as they run
+//! ([`crate::flowlayout`]).
 //!
 //! The cards stand where [`crate::schemalayout`] puts them; the view pans
 //! (drag), zooms (the wheel, about the pointer), fits (the header's button)
@@ -21,7 +25,9 @@ use iced::widget::canvas::{self, Frame, LineCap, LineDash, Path as Shape, Stroke
 use iced::{Color, Point, Rectangle, Size, Vector};
 
 use super::*;
-use crate::schemalayout;
+use crate::app::data::DataMsg;
+use crate::editor::data::Chart;
+use crate::{flowlayout, schemalayout};
 
 // -- measures (world units: 1 at zoom 1) ------------------------------------------
 
@@ -33,6 +39,13 @@ const PAD_X: f32 = 12.0;
 const MARKS_W: f32 = 34.0;
 const NAME_TYPE_GAP: f32 = 18.0;
 const MIN_W: f32 = 210.0;
+/// A card of a flow is often a word.
+const FLOW_MIN_W: f32 = 120.0;
+/// Drawn smaller, words are not smaller by just as much: the room that
+/// keeps one that fits from being cut then.
+const SLACK: f32 = 8.0;
+/// How far in a line with no marks stands.
+const PLAIN_INDENT: f32 = 4.0;
 const MAX_W: f32 = 440.0;
 const RADIUS: f32 = 8.0;
 const TITLE_SIZE: f32 = ts::BASE;
@@ -67,6 +80,26 @@ enum Look {
     Enum,
     /// A table only referenced: defined in no file this database has.
     Elsewhere,
+    // What runs, in a flow.
+    Trigger,
+    Job,
+    Service,
+    Volume,
+    Step,
+    /// What a model takes, and what it gives.
+    Port,
+}
+
+impl Look {
+    /// Whether what it lists are a table's columns, with marks of their own.
+    fn has_marks(self) -> bool {
+        matches!(self, Look::Table | Look::View | Look::Elsewhere)
+    }
+}
+
+/// Whether `map` says what comes after what: its lines are arrows.
+fn is_flow(map: &ProjectMap) -> bool {
+    map.id.starts_with("flow.")
 }
 
 fn look(map: &ProjectMap, i: usize) -> Look {
@@ -74,6 +107,12 @@ fn look(map: &ProjectMap, i: usize) -> Look {
     match n.kind.as_str() {
         "view" => Look::View,
         "enum" => Look::Enum,
+        "trigger" => Look::Trigger,
+        "job" => Look::Job,
+        "service" => Look::Service,
+        "volume" => Look::Volume,
+        "op" => Look::Step,
+        "input" | "output" => Look::Port,
         _ if n.fields.is_empty() && n.file.is_empty() => Look::Elsewhere,
         _ => Look::Table,
     }
@@ -83,6 +122,8 @@ fn look(map: &ProjectMap, i: usize) -> Look {
 #[derive(Debug)]
 pub(crate) struct Placed {
     cards: Vec<Rectangle>,
+    /// Each edge's way between them, where it was found one.
+    ways: Vec<Vec<Point>>,
     /// What it was placed for, so a view keeps its own pan and zoom only
     /// over the same tables.
     sig: u64,
@@ -91,7 +132,7 @@ pub(crate) struct Placed {
 /// A card's size: as wide as its widest line reads, as tall as its rows.
 fn card_size(map: &ProjectMap, i: usize) -> Size {
     let n = &map.nodes[i];
-    let (schema, name) = split_label(&n.label);
+    let (schema, name) = label_of(map, i);
     let title = super::steady::width_of(name, TITLE_SIZE, crate::fonts::UI_SEMIBOLD)
         + schema.map_or(0.0, |s| {
             super::steady::width_of(&format!("{s}."), TITLE_SIZE, crate::fonts::UI)
@@ -100,60 +141,97 @@ fn card_size(map: &ProjectMap, i: usize) -> Size {
         Look::View | Look::Enum => 46.0,
         _ => 0.0,
     };
-    let mut w = PAD_X * 2.0 + 22.0 + title + badge;
+    let mut w = PAD_X * 2.0 + 22.0 + title + badge + SLACK;
+    let marks = match look(map, i).has_marks() {
+        true => MARKS_W,
+        false => PLAIN_INDENT,
+    };
     for f in &n.fields {
         let row = PAD_X * 2.0
-            + MARKS_W
+            + marks
             + super::steady::width_of(&f.name, NAME_SIZE, crate::fonts::UI)
             + NAME_TYPE_GAP
-            + super::steady::width_of(&f.ty, TYPE_SIZE, crate::fonts::CODE);
+            + super::steady::width_of(&f.ty, TYPE_SIZE, crate::fonts::CODE)
+            + SLACK;
         w = w.max(row);
     }
+    let least = match is_flow(map) {
+        true => FLOW_MIN_W,
+        false => MIN_W,
+    };
     Size::new(
-        w.clamp(MIN_W, MAX_W),
+        w.clamp(least, MAX_W),
         HEADER_H + n.fields.len() as f32 * ROW_H + if n.fields.is_empty() { 0.0 } else { 4.0 },
     )
 }
 
-/// Which map a placing is of: the maps' list it is in, and its place there.
-type PlacedKey = (usize, usize);
+/// Which map a placing is of.
+#[derive(Clone)]
+enum PlacedKey {
+    /// One of the project's: the maps' list it is in, and its place there.
+    Project(usize, usize),
+    /// A file's, kept as long as its placing is: another is never where it
+    /// was.
+    File(Arc<ProjectMap>),
+}
+
+impl PlacedKey {
+    fn is(&self, other: &PlacedKey) -> bool {
+        match (self, other) {
+            (PlacedKey::Project(a, b), PlacedKey::Project(c, d)) => (a, b) == (c, d),
+            (PlacedKey::File(a), PlacedKey::File(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// How many maps' places are kept: the two a split shows, and a few gone
+/// back to.
+const KEPT: usize = 6;
 
 thread_local! {
-    /// The last map placed, by which map it is: placing is cheap but not
-    /// free, and the view is built every frame.
-    static PLACED: RefCell<Option<(PlacedKey, Arc<Placed>)>> = const { RefCell::new(None) };
+    /// The last maps placed, the latest first, by which map each is: placing
+    /// is cheap but not free, and the view is built every frame.
+    static PLACED: RefCell<Vec<(PlacedKey, Arc<Placed>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// `map`'s cards placed, `key` naming the map (the maps' list it is in,
 /// and its place there): placed once per map.
 pub(crate) fn placed(map: &ProjectMap, key: (usize, usize)) -> Arc<Placed> {
+    placed_by(map, PlacedKey::Project(key.0, key.1))
+}
+
+fn placed_by(map: &ProjectMap, key: PlacedKey) -> Arc<Placed> {
     if let Some(hit) = PLACED.with(|p| {
-        p.borrow()
-            .as_ref()
-            .filter(|(k, _)| *k == key)
-            .map(|(_, placed)| placed.clone())
+        let kept = p.borrow();
+        let hit = kept.iter().find(|(k, _)| k.is(&key));
+        hit.map(|(_, placed)| placed.clone())
     }) {
         return hit;
     }
     let sizes: Vec<Size> = (0..map.nodes.len()).map(|i| card_size(map, i)).collect();
     let links: Vec<(usize, usize)> = map.edges.iter().map(|e| (e.from, e.to)).collect();
-    let at = schemalayout::place(
-        &sizes
-            .iter()
-            .map(|s| schemalayout::Size {
-                w: s.width,
-                h: s.height,
-            })
-            .collect::<Vec<_>>(),
-        &links,
+    let cards: Vec<schemalayout::Size> = sizes
+        .iter()
+        .map(|s| schemalayout::Size {
+            w: s.width,
+            h: s.height,
+        })
+        .collect();
+    let (at, ways) = match is_flow(map) {
+        true => {
+            let placed = flowlayout::place(&cards, &links, goes_down(map));
+            (placed.cards, placed.ways)
+        }
         // About the shape of the window the dialog fills.
-        1.7,
-    );
+        false => (schemalayout::place(&cards, &links, 1.7), Vec::new()),
+    };
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     map.id.hash(&mut h);
     for n in &map.nodes {
         n.label.hash(&mut h);
+        n.kind.hash(&mut h);
         n.fields.len().hash(&mut h);
     }
     let placed = Arc::new(Placed {
@@ -162,10 +240,34 @@ pub(crate) fn placed(map: &ProjectMap, key: (usize, usize)) -> Arc<Placed> {
             .zip(&sizes)
             .map(|(&(x, y), &s)| Rectangle::new(Point::new(x, y), s))
             .collect(),
+        ways: ways
+            .into_iter()
+            .map(|way| way.into_iter().map(|(x, y)| Point::new(x, y)).collect())
+            .collect(),
         sig: h.finish(),
     });
-    PLACED.with(|p| *p.borrow_mut() = Some((key, placed.clone())));
+    PLACED.with(|p| {
+        let mut kept = p.borrow_mut();
+        kept.insert(0, (key, placed.clone()));
+        kept.truncate(KEPT);
+    });
     placed
+}
+
+/// Whether a flow is read from its top down: a model's, which is long and
+/// seldom wide.
+fn goes_down(map: &ProjectMap) -> bool {
+    map.id == "flow.model"
+}
+
+/// Card `i`'s schema, where it is in one, and its name.
+fn label_of(map: &ProjectMap, i: usize) -> (Option<&str>, &str) {
+    let label = map.nodes[i].label.as_str();
+    match is_flow(map) {
+        // A dot in a job's name is a dot.
+        true => (None, label),
+        false => split_label(label),
+    }
 }
 
 /// `storage.objects` → (`storage`, `objects`).
@@ -253,7 +355,7 @@ pub(crate) fn schema_view<'a>(
         map,
         placed,
         common_schema,
-        root,
+        of: Of::Project(root),
         words: Words::now(),
         found,
         focus,
@@ -266,13 +368,93 @@ pub(crate) fn schema_view<'a>(
     .into()
 }
 
+/// The card beside `from` the way `way` points — right, left, down or up —
+/// or, with none picked, where the diagram begins: the nearest, one aside
+/// taken to be further.
+pub(crate) fn card_beside(
+    map: &Arc<ProjectMap>,
+    from: Option<usize>,
+    way: (f32, f32),
+) -> Option<usize> {
+    let placed = placed_by(map, PlacedKey::File(map.clone()));
+    let cards = &placed.cards;
+    let Some(at) = from.and_then(|from| cards.get(from)) else {
+        let order = |card: &Rectangle| (card.x + card.y, card.x);
+        return (0..cards.len()).min_by(|&a, &b| {
+            let (a, b) = (order(&cards[a]), order(&cards[b]));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        });
+    };
+    let far = |card: &Rectangle| -> Option<f32> {
+        let (dx, dy) = (
+            card.center_x() - at.center_x(),
+            card.center_y() - at.center_y(),
+        );
+        let (on, aside) = match way.0 != 0.0 {
+            true => (dx * way.0, dy.abs()),
+            false => (dy * way.1, dx.abs()),
+        };
+        (on > 1.0).then_some(on + aside * 2.0)
+    };
+    (0..cards.len())
+        .filter(|&card| Some(card) != from)
+        .filter_map(|card| Some((card, far(&cards[card])?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(card, _)| card)
+}
+
+/// The diagram the file in `pane` is shown as.
+pub(crate) fn file_diagram<'a>(
+    app: &'a App,
+    pane: usize,
+    chart: &'a Chart,
+    map: &'a Arc<ProjectMap>,
+) -> Element<'a, Message> {
+    let finding = pane == app.proj.active && app.proj.find.open;
+    let mut found = Vec::new();
+    if finding && !app.proj.find.matches.is_empty() {
+        found = vec![false; map.nodes.len()];
+        for &(card, ..) in &app.proj.find.matches {
+            if let Some(found) = found.get_mut(card) {
+                *found = true;
+            }
+        }
+    }
+    let mut schemas = (0..map.nodes.len()).map(|i| label_of(map, i).0);
+    let first = schemas.next().flatten();
+    let common_schema = first.is_some() && schemas.all(|s| s == first);
+    super::layered::Layered::new(SchemaCanvas {
+        map,
+        placed: placed_by(map, PlacedKey::File(map.clone())),
+        common_schema,
+        of: Of::Pane(pane),
+        words: Words::now(),
+        focus: chart.focus,
+        found,
+        focus_rev: chart.focused,
+        fit_rev: chart.fitted,
+        pick: chart.pick,
+    })
+    .width(Fill)
+    .height(Fill)
+    .into()
+}
+
+/// What a diagram is of: where what is pressed on it goes.
+enum Of {
+    /// The project at this root: a card is a place in its files.
+    Project(PathBuf),
+    /// The file shown in this pane: a card is a place in it.
+    Pane(usize),
+}
+
 pub(crate) struct SchemaCanvas<'a> {
     map: &'a ProjectMap,
     placed: Arc<Placed>,
     /// Every table is in one schema: its name is left off the cards (the
     /// tip still says it).
     common_schema: bool,
-    root: PathBuf,
+    of: Of,
     words: Words,
     /// The cards the search found (empty: no search).
     found: Vec<bool>,
@@ -382,6 +564,15 @@ impl SchemaCanvas<'_> {
         if zoom >= OPEN_ZOOM * 0.8 {
             return (zoom, pan);
         }
+        // Gone to before it was first drawn.
+        if let (Of::Pane(_), Some(card)) = (&self.of, self.focus)
+            && card < self.placed.cards.len()
+        {
+            return self.centred(state, bounds, card, OPEN_ZOOM);
+        }
+        if is_flow(self.map) {
+            return self.opening_flow(state, bounds);
+        }
         let mut degree = vec![0usize; self.placed.cards.len()];
         for e in &self.map.edges {
             if e.from != e.to && e.from < degree.len() && e.to < degree.len() {
@@ -400,6 +591,29 @@ impl SchemaCanvas<'_> {
             FIT_MARGIN - card.y * zoom
                 + ((bounds.height - 2.0 * FIT_MARGIN) - card.height * zoom).max(0.0) / 2.0,
         );
+        (zoom, pan)
+    }
+
+    /// Where a flow too long to be read whole opens: at its start.
+    fn opening_flow(&self, state: &SchemaState, bounds: Size) -> (f32, Vector) {
+        let zoom = OPEN_ZOOM;
+        let down = goes_down(self.map);
+        let along = |card: &Rectangle| if down { card.y } else { card.x };
+        let cards = (0..self.placed.cards.len()).map(|i| self.card(state, i));
+        let Some(first) = cards.min_by(|a, b| along(a).total_cmp(&along(b))) else {
+            return (zoom, Vector::new(0.0, 0.0));
+        };
+        let middle = first.center();
+        let pan = match down {
+            true => Vector::new(
+                bounds.width / 2.0 - middle.x * zoom,
+                FIT_MARGIN - first.y * zoom,
+            ),
+            false => Vector::new(
+                FIT_MARGIN - first.x * zoom,
+                bounds.height / 2.0 - middle.y * zoom,
+            ),
+        };
         (zoom, pan)
     }
 
@@ -427,6 +641,10 @@ impl SchemaCanvas<'_> {
     /// its columns read at.
     fn centre_on(&self, state: &SchemaState, bounds: Size, i: usize) -> (f32, Vector) {
         let (zoom, _) = self.view(state, bounds);
+        self.centred(state, bounds, i, zoom)
+    }
+
+    fn centred(&self, state: &SchemaState, bounds: Size, i: usize, zoom: f32) -> (f32, Vector) {
         let card = self.card(state, i);
         let fits = ((bounds.width - 2.0 * FIT_MARGIN) / card.width)
             .min((bounds.height - 2.0 * FIT_MARGIN) / card.height)
@@ -462,10 +680,14 @@ impl SchemaCanvas<'_> {
     /// The message that picks card `i`.
     fn pick_message(&self, i: usize) -> Option<Message> {
         let n = self.map.nodes.get(i)?;
+        let root = match &self.of {
+            Of::Project(root) => root,
+            Of::Pane(pane) => return Some(in_pane(*pane, DataMsg::Card(Some(i)))),
+        };
         if n.file.is_empty() {
             return None;
         }
-        let abs = self.root.join(&n.file);
+        let abs = root.join(&n.file);
         Some(Message::Graph(GraphMsg::Picked(Some(
             crate::app::model::GraphPick {
                 node: i,
@@ -483,6 +705,16 @@ impl SchemaCanvas<'_> {
     /// table's.
     fn open_message(&self, hit: Hit) -> Option<Message> {
         let n = self.map.nodes.get(hit.card())?;
+        let root = match &self.of {
+            Of::Project(root) => root,
+            Of::Pane(pane) => {
+                let (card, field) = match hit {
+                    Hit::Card(card) => (card, None),
+                    Hit::Field(card, field) => (card, Some(field)),
+                };
+                return Some(in_pane(*pane, DataMsg::OpenCard { card, field }));
+            }
+        };
         let (file, line) = match hit {
             Hit::Field(_, f) => {
                 let field = n.fields.get(f)?;
@@ -499,9 +731,40 @@ impl SchemaCanvas<'_> {
             return None;
         }
         Some(Message::Graph(GraphMsg::OverlayOpenAt {
-            abs: self.root.join(file),
+            abs: root.join(file),
             line: line.max(1),
         }))
+    }
+
+    /// Putting the pick down.
+    fn unpick(&self) -> Message {
+        match self.of {
+            Of::Project(_) => Message::Graph(GraphMsg::Picked(None)),
+            Of::Pane(pane) => in_pane(pane, DataMsg::Card(None)),
+        }
+    }
+
+    /// The way of line `l`, on screen: as it was laid out, while neither of
+    /// its cards was moved by hand.
+    fn way(&self, state: &SchemaState, l: usize, to_screen: &dyn Fn(Point) -> Point) -> Vec<Point> {
+        let edge = &self.map.edges[l];
+        let moved = |card: usize| self.card(state, card) != self.placed.cards[card];
+        let way = self.placed.ways.get(l).map_or(&[][..], |way| way);
+        if !way.is_empty() && !moved(edge.from) && !moved(edge.to) {
+            return way.iter().map(|&at| to_screen(at)).collect();
+        }
+        let (a, b) = (self.card(state, edge.from), self.card(state, edge.to));
+        let ends = match goes_down(self.map) {
+            true => [
+                Point::new(a.center_x(), a.y + a.height),
+                Point::new(b.center_x(), b.y),
+            ],
+            false => [
+                Point::new(a.x + a.width, a.center_y()),
+                Point::new(b.x, b.center_y()),
+            ],
+        };
+        ends.map(to_screen).to_vec()
     }
 
     /// The card lit: the one under the pointer, else the one picked.
@@ -510,9 +773,16 @@ impl SchemaCanvas<'_> {
     }
 }
 
+/// `msg`, of the data file in `pane`.
+fn in_pane(pane: usize, msg: DataMsg) -> Message {
+    Message::Editor(EditorMsg::Data(pane, msg))
+}
+
 /// A line of the map, as drawn: the two cards, the two rows (none: the
 /// card as a whole).
 struct Line {
+    /// The edge it is of, by its place.
+    edge: usize,
     from: usize,
     to: usize,
     rows: Option<(usize, usize)>,
@@ -520,17 +790,19 @@ struct Line {
 
 fn lines(map: &ProjectMap) -> Vec<Line> {
     let mut out = Vec::new();
-    for e in &map.edges {
+    for (edge, e) in map.edges.iter().enumerate() {
         if e.from >= map.nodes.len() || e.to >= map.nodes.len() {
             continue;
         }
         match e.fields.is_empty() {
             true => out.push(Line {
+                edge,
                 from: e.from,
                 to: e.to,
                 rows: None,
             }),
             false => out.extend(e.fields.iter().map(|&(a, b)| Line {
+                edge,
                 from: e.from,
                 to: e.to,
                 rows: Some((a, b)),
@@ -679,7 +951,7 @@ impl canvas::Program<Message> for SchemaCanvas<'_> {
                 let msg = match pressed.and_then(|(_, hit)| hit) {
                     Some(hit) if self.pick == Some(hit.card()) => self.open_message(hit),
                     Some(hit) => self.pick_message(hit.card()),
-                    None if self.pick.is_some() => Some(Message::Graph(GraphMsg::Picked(None))),
+                    None if self.pick.is_some() => Some(self.unpick()),
                     None => None,
                 };
                 match msg {
@@ -707,10 +979,14 @@ impl canvas::Program<Message> for SchemaCanvas<'_> {
         let (zoom, pan) = self.view(state, size);
         let mut frame = Frame::new(renderer, size);
         let tip_lines = match (state.hover, state.pointer, state.drag) {
-            (Some(hover), Some(at), Drag::None) => Some((tip(self.map, hover, &self.words), at)),
+            (Some(hover), Some(at), Drag::None) => {
+                Some((tip(self.map, hover, &self.words, &self.of), at))
+            }
             _ => None,
         };
-        let legend_at = legend_rect(size, &self.words);
+        // A flow's cards bear none of the marks it tells of.
+        let flow = is_flow(self.map);
+        let legend_at = (!flow).then(|| legend_rect(size, &self.words)).flatten();
         let tip_at = tip_lines
             .as_ref()
             .and_then(|(lines, at)| tip_rect(size, *at, lines));
@@ -734,6 +1010,7 @@ impl canvas::Program<Message> for SchemaCanvas<'_> {
             _ => None,
         };
         let all_lines = lines(self.map);
+        let down = goes_down(self.map);
         let line_lit = |l: &Line| -> bool {
             match (lit_field, l.rows) {
                 (Some((i, f)), Some((a, b))) => (l.from == i && a == f) || (l.to == i && b == f),
@@ -767,11 +1044,21 @@ impl canvas::Program<Message> for SchemaCanvas<'_> {
                 continue;
             }
             let faded = lit_card.is_some() || searching;
+            if flow {
+                let way = self.way(state, l.edge, &to_screen);
+                draw_arrow(&mut frame, &way, down, zoom, false, faded, viewport);
+                continue;
+            }
             draw_line(
                 &mut frame, self.map, &boxes, l, detail, zoom, false, faded, viewport,
             );
         }
         for l in lit_lines {
+            if flow {
+                let way = self.way(state, l.edge, &to_screen);
+                draw_arrow(&mut frame, &way, down, zoom, true, false, viewport);
+                continue;
+            }
             draw_line(
                 &mut frame, self.map, &boxes, l, detail, zoom, true, false, viewport,
             );
@@ -939,6 +1226,9 @@ fn draw_card(
         Look::View => theme::with_alpha(theme::info(), 0.14),
         Look::Enum => theme::with_alpha(theme::warning(), 0.14),
         Look::Elsewhere => theme::with_alpha(theme::fg(), 0.02),
+        Look::Trigger | Look::Port => theme::with_alpha(theme::info(), 0.14),
+        Look::Volume => theme::with_alpha(theme::warning(), 0.14),
+        Look::Job | Look::Service | Look::Step => theme::with_alpha(theme::fg(), 0.05),
     };
     let tint = match st.found {
         true => theme::with_alpha(theme::accent(), 0.22),
@@ -986,7 +1276,7 @@ fn draw_card(
         );
     }
     // The title: the schema faint, the name strong.
-    let (schema, name) = split_label(&node.label);
+    let (schema, name) = label_of(map, i);
     let detail = zoom >= DETAIL_ZOOM;
     let pad = PAD_X * zoom;
     let title_size = if detail {
@@ -1129,16 +1419,26 @@ fn draw_card(
         }
         let mid = top + ROW_H * zoom / 2.0;
         let mut x = b.x + pad;
-        if kind != Look::Enum {
+        if kind.has_marks() {
             draw_marks(frame, field, Point::new(x, mid), zoom, &|c| a(c));
             x += MARKS_W * zoom;
         } else {
-            x += 4.0 * zoom;
+            x += PLAIN_INDENT * zoom;
         }
+        // A column's type gives way to its name; what a line of a flow says
+        // is said at its right, and its name is a word.
+        let ty_most = match kind.has_marks() {
+            true => b.width * 0.45,
+            false => {
+                let name = super::steady::width_of(&field.name, NAME_SIZE * zoom, crate::fonts::UI);
+                (b.x + b.width - pad - x - name.min(b.width * 0.5) - NAME_TYPE_GAP * zoom)
+                    .max(b.width * 0.3)
+            }
+        };
         let ty_w = match field.ty.is_empty() {
             true => 0.0,
             false => super::steady::width_of(&field.ty, TYPE_SIZE * zoom, crate::fonts::CODE)
-                .min(b.width * 0.45),
+                .min(ty_most),
         };
         let name_room = b.x + b.width - pad - x - ty_w - NAME_TYPE_GAP * zoom * 0.6;
         text_at(
@@ -1153,12 +1453,7 @@ fn draw_card(
         if !field.ty.is_empty() {
             text_at(
                 frame,
-                fit_text(
-                    &field.ty,
-                    TYPE_SIZE * zoom,
-                    crate::fonts::CODE,
-                    b.width * 0.45,
-                ),
+                fit_text(&field.ty, TYPE_SIZE * zoom, crate::fonts::CODE, ty_most),
                 Point::new(b.x + b.width - pad, mid),
                 TYPE_SIZE * zoom,
                 crate::fonts::CODE,
@@ -1199,7 +1494,96 @@ fn draw_table_glyph(frame: &mut Frame, at: Point, zoom: f32, color: Color, kind:
                 );
             }
         }
-        _ => {
+        // A bolt: what sets it off.
+        Look::Trigger => {
+            let bolt = Shape::new(|p| {
+                p.move_to(Point::new(at.x + s * 0.25, at.y - s * 1.1));
+                p.line_to(Point::new(at.x - s * 0.7, at.y + s * 0.2));
+                p.line_to(Point::new(at.x - s * 0.05, at.y + s * 0.2));
+                p.line_to(Point::new(at.x - s * 0.25, at.y + s * 1.1));
+                p.line_to(Point::new(at.x + s * 0.7, at.y - s * 0.2));
+                p.line_to(Point::new(at.x + s * 0.05, at.y - s * 0.2));
+                p.close();
+            });
+            frame.stroke(&bolt, pen.with_line_join(canvas::LineJoin::Round));
+        }
+        // A play in a ring: what is run.
+        Look::Job => {
+            frame.stroke(&Shape::circle(at, s), pen);
+            let play = Shape::new(|p| {
+                p.move_to(Point::new(at.x - s * 0.3, at.y - s * 0.45));
+                p.line_to(Point::new(at.x + s * 0.5, at.y));
+                p.line_to(Point::new(at.x - s * 0.3, at.y + s * 0.45));
+                p.close();
+            });
+            frame.fill(&play, color);
+        }
+        // Two machines, one on the other.
+        Look::Service => {
+            for side in [-1.0, 1.0] {
+                let top = at.y + side * s * 0.5 - s * 0.4;
+                frame.stroke(
+                    &Shape::rounded_rectangle(
+                        Point::new(at.x - s, top),
+                        Size::new(s * 2.0, s * 0.8),
+                        (1.2 * zoom).into(),
+                    ),
+                    pen,
+                );
+                let light = Point::new(at.x - s * 0.55, top + s * 0.4);
+                frame.fill(&Shape::circle(light, s * 0.13), color);
+            }
+        }
+        // A drum: what is kept.
+        Look::Volume => {
+            let (w, lid) = (s * 0.9, s * 0.35);
+            let (top, foot) = (at.y - s * 0.65, at.y + s * 0.65);
+            let lid_at = |p: &mut canvas::path::Builder, y: f32, way: f32| {
+                let k = lid * 1.33 * way;
+                p.bezier_curve_to(
+                    Point::new(at.x - w, y + k),
+                    Point::new(at.x + w, y + k),
+                    Point::new(at.x + w, y),
+                );
+            };
+            let drum = Shape::new(|p| {
+                p.move_to(Point::new(at.x - w, top));
+                lid_at(p, top, -1.0);
+                p.move_to(Point::new(at.x - w, top));
+                lid_at(p, top, 1.0);
+                p.move_to(Point::new(at.x - w, top));
+                p.line_to(Point::new(at.x - w, foot));
+                lid_at(p, foot, 1.0);
+                p.line_to(Point::new(at.x + w, top));
+            });
+            frame.stroke(&drum, pen);
+        }
+        // A box: a step.
+        Look::Step => {
+            let side = s * 1.5;
+            frame.stroke(
+                &Shape::rounded_rectangle(
+                    Point::new(at.x - side / 2.0, at.y - side / 2.0),
+                    Size::new(side, side),
+                    (2.0 * zoom).into(),
+                ),
+                pen,
+            );
+        }
+        // An arrow to a line: what goes in, or comes out.
+        Look::Port => {
+            let arrow = Shape::new(|p| {
+                p.move_to(Point::new(at.x - s, at.y));
+                p.line_to(Point::new(at.x + s * 0.4, at.y));
+                p.move_to(Point::new(at.x - s * 0.15, at.y - s * 0.55));
+                p.line_to(Point::new(at.x + s * 0.4, at.y));
+                p.line_to(Point::new(at.x - s * 0.15, at.y + s * 0.55));
+                p.move_to(Point::new(at.x + s * 0.95, at.y - s * 0.8));
+                p.line_to(Point::new(at.x + s * 0.95, at.y + s * 0.8));
+            });
+            frame.stroke(&arrow, pen);
+        }
+        Look::Table | Look::Elsewhere => {
             let r = Rectangle::new(
                 Point::new(at.x - s, at.y - s * 0.85),
                 Size::new(s * 2.0, s * 1.7),
@@ -1451,6 +1835,91 @@ fn draw_line(
     frame.fill(&Shape::circle(end, (2.4 * zoom).clamp(1.4, 3.2)), color);
 }
 
+/// An arrow along `way`, its points on screen, the first a card's edge and
+/// the last another's.
+fn draw_arrow(
+    frame: &mut Frame,
+    way: &[Point],
+    down: bool,
+    zoom: f32,
+    lit: bool,
+    faded: bool,
+    viewport: Rectangle,
+) {
+    let (Some(&start), Some(&end)) = (way.first(), way.last()) else {
+        return;
+    };
+    let (mut least, mut most) = (start, start);
+    for at in way {
+        least = Point::new(least.x.min(at.x), least.y.min(at.y));
+        most = Point::new(most.x.max(at.x), most.y.max(at.y));
+    }
+    let span = Rectangle::new(least, Size::new(most.x - least.x, most.y - least.y));
+    if !span.expand(80.0 * zoom).intersects(&viewport) {
+        return;
+    }
+    let (color, width) = match (lit, faded) {
+        (true, _) => (theme::accent(), 1.8),
+        (false, true) => (theme::with_alpha(theme::graph_edge(), 0.25), 1.1),
+        (false, false) => (theme::with_alpha(theme::graph_edge(), 0.85), 1.3),
+    };
+    let head = (6.5 * zoom).clamp(2.0, 9.0);
+    // Along the way it goes: a line back ends where the others begin.
+    let before = way[way.len() - 2];
+    let along = |from: Point, to: Point| if down { to.y - from.y } else { to.x - from.x };
+    let onward = if along(before, end) < 0.0 { -1.0 } else { 1.0 };
+    let foot = match down {
+        true => Point::new(end.x, end.y - head * onward),
+        false => Point::new(end.x - head * onward, end.y),
+    };
+    let line = Shape::new(|p| {
+        p.move_to(start);
+        let last = way.len() - 1;
+        for (n, pair) in way.windows(2).enumerate() {
+            let (from, to) = (pair[0], if n + 1 == last { foot } else { pair[1] });
+            let reach = along(from, to) / 2.0;
+            // Back the way it came, it bows out first.
+            let reach = match reach < 0.0 && way.len() == 2 {
+                true => reach.abs().max(40.0 * zoom),
+                false => reach,
+            };
+            let (a, b) = match down {
+                true => (
+                    Point::new(from.x, from.y + reach),
+                    Point::new(to.x, to.y - reach),
+                ),
+                false => (
+                    Point::new(from.x + reach, from.y),
+                    Point::new(to.x - reach, to.y),
+                ),
+            };
+            p.bezier_curve_to(a, b, to);
+        }
+    });
+    frame.stroke(
+        &line,
+        Stroke::default()
+            .with_width(width * zoom.clamp(0.55, 1.3))
+            .with_color(color),
+    );
+    let tip = Shape::new(|p| {
+        let half = head * 0.55;
+        p.move_to(end);
+        match down {
+            true => {
+                p.line_to(Point::new(foot.x - half, foot.y));
+                p.line_to(Point::new(foot.x + half, foot.y));
+            }
+            false => {
+                p.line_to(Point::new(foot.x, foot.y - half));
+                p.line_to(Point::new(foot.x, foot.y + half));
+            }
+        }
+        p.close();
+    });
+    frame.fill(&tip, color);
+}
+
 const LEGEND_TEXT: f32 = ts::SMALL;
 
 fn legend_items(words: &Words) -> [(&str, u8); 5] {
@@ -1522,18 +1991,24 @@ fn draw_legend(frame: &mut Frame, at_box: Rectangle, words: &Words) {
 }
 
 /// What the tip over `hit` says, a line each, the first its title.
-fn tip(map: &ProjectMap, hit: Hit, words: &Words) -> Vec<String> {
+fn tip(map: &ProjectMap, hit: Hit, words: &Words, of: &Of) -> Vec<String> {
     let node = &map.nodes[hit.card()];
     let place = |file: &str, line: usize| -> Option<String> {
-        (!file.is_empty()).then(|| format!("{file}:{}", line.max(1)))
+        let elsewhere = matches!(of, Of::Project(_)) && !file.is_empty();
+        elsewhere.then(|| format!("{file}:{}", line.max(1)))
     };
     match hit {
         Hit::Field(i, f) => {
             let Some(field) = node.fields.get(f) else {
                 return Vec::new();
             };
-            if look(map, i) == Look::Enum {
-                return vec![field.name.clone()];
+            if !look(map, i).has_marks() {
+                let said = [&field.name, &field.ty];
+                return said
+                    .into_iter()
+                    .filter(|said| !said.is_empty())
+                    .cloned()
+                    .collect();
             }
             let mut out = vec![format!("{} {}", field.name, field.ty).trim().to_string()];
             let mut marks = Vec::new();
@@ -1615,7 +2090,7 @@ fn tip(map: &ProjectMap, hit: Hit, words: &Words) -> Vec<String> {
                 out.push(words.elsewhere.clone());
             }
             let detail: Vec<&str> = node.detail.lines().collect();
-            for line in detail.iter().take(10) {
+            for line in detail.iter().take(10).filter(|line| **line != node.label) {
                 out.push(super::graph::map_text(line));
             }
             if detail.len() > 10 {
@@ -1800,12 +2275,12 @@ mod tests {
     }
 
     fn canvas(map: &ProjectMap, pick: Option<usize>) -> SchemaCanvas<'_> {
-        PLACED.with(|p| *p.borrow_mut() = None);
+        PLACED.with(|p| p.borrow_mut().clear());
         SchemaCanvas {
             map,
             placed: placed(map, (0, usize::MAX)),
             common_schema: true,
-            root: PathBuf::from("/p"),
+            of: Of::Project(PathBuf::from("/p")),
             words: Words::now(),
             found: Vec::new(),
             focus: None,
@@ -1837,7 +2312,8 @@ mod tests {
     fn a_columns_tip_says_what_the_schema_knows_of_it() {
         let map = sample();
         let words = Words::now();
-        let tip = tip(&map, Hit::Field(1, 1), &words);
+        let of = Of::Project(PathBuf::from("/p"));
+        let tip = tip(&map, Hit::Field(1, 1), &words, &of);
         assert_eq!(tip[0], "bucket_id text");
         assert_eq!(tip[1], "Nullable, indexed");
         assert!(
@@ -1846,18 +2322,18 @@ mod tests {
         );
         assert!(tip.contains(&"the bucket it is in".to_string()), "{tip:?}");
         assert_eq!(tip.last().unwrap(), "m/0003.sql:9", "where it was added");
-        let referenced = super::tip(&map, Hit::Field(0, 0), &words);
+        let referenced = super::tip(&map, Hit::Field(0, 0), &words, &of);
         assert!(
             referenced.contains(&"Referenced by storage.objects.bucket_id".to_string()),
             "{referenced:?}"
         );
         assert_eq!(referenced[1], "Primary key, non-nullable");
-        let id = super::tip(&map, Hit::Field(1, 0), &words);
+        let id = super::tip(&map, Hit::Field(1, 0), &words, &of);
         assert!(
             id.contains(&"Default gen_random_uuid()".to_string()),
             "{id:?}"
         );
-        let card = super::tip(&map, Hit::Card(0), &words);
+        let card = super::tip(&map, Hit::Card(0), &words, &of);
         assert_eq!(
             card,
             [

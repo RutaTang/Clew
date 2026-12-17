@@ -3665,6 +3665,20 @@ fn broken_faces<Id: Ord + Copy>(glyphs: impl IntoIterator<Item = (Id, f32)>) -> 
     broken
 }
 
+/// How wide a character of the code's face is at `font_size`: for what is
+/// set out by its columns outside this view.
+pub(crate) fn char_width(font_size: f32) -> f32 {
+    thread_local! {
+        static LAST: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
+    }
+    LAST.with(|last| {
+        if last.get().0 != font_size {
+            last.set((font_size, measure_char_width::<iced::Renderer>(font_size)));
+        }
+        last.get().1
+    })
+}
+
 /// Measure the advance width of one monospace glyph at `font_size`.
 /// Paragraph shaping is done by the associated type, so no renderer instance
 /// is needed — the type parameter only selects the paragraph implementation.

@@ -160,6 +160,7 @@ impl App {
             show_lean_math: view_pref(VIEW_LEAN_MATH, true),
             lean_math: Default::default(),
             show_minimap: view_pref(VIEW_MINIMAP, false),
+            data_forms: HashMap::new(),
             show_inline_blame: view_pref(VIEW_BLAME, false),
             show_indent_guides: view_pref(VIEW_INDENT_GUIDES, false),
             peek_on_rest: view_pref(VIEW_PEEK_ON_REST, false),

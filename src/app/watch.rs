@@ -300,6 +300,7 @@ impl App {
                     // Refresh every pane showing this file, keeping the
                     // reader's scroll/caret/folds so nothing jumps.
                     let mut on_screen = false;
+                    let follow = self.logs_followed(&c.path);
                     for slot in &mut self.proj.panes {
                         if let Some(v) = slot.as_mut().filter(|v| v.abs == c.path) {
                             // A notebook pane's text is the parsed script
@@ -323,6 +324,9 @@ impl App {
                     }
                     if on_screen {
                         refreshed += 1;
+                        tasks.push(self.read_data_apart());
+                        tasks.push(self.follow_logs(&follow));
+                        tasks.push(self.draw_mermaid());
                         // `content_tasks` re-runs `git::try_info` over the NEW
                         // bytes. Retire any server blame still in flight for
                         // this file: it was requested against the pre-change

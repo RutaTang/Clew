@@ -23,6 +23,35 @@ With the keys on the code, Vim's reading keys work as they are — no mode to tu
 
 On a Mac, **⌃d** and **⌃u** scroll half a page, **⌃f** and **⌃b** a whole one, and **⌃o** and **⌃i** go back and forward. On Linux and Windows, where Ctrl is the command key, use Page Up and Page Down, and **Alt+←** and **Alt+→**.
 
+## Data Files
+
+Many files open as what they hold, in place of their text:
+
+| Opens as | Files |
+| --- | --- |
+| A table | CSV, TSV, Excel (`.xlsx`), Parquet, SQLite databases, logs, `.env` files, lock files, and AI models (`.onnx`, `.safetensors`, `.gguf`, `.pt`, `.npy`) |
+| A tree | JSON, YAML, TOML, and the files in a `.zip`, `.tar.gz` or other archive |
+| A diagram | The tables a `.sql` script creates, the jobs of a CI workflow, the services of a Docker Compose file, the steps of an ONNX model, and Mermaid (`.mmd`) |
+
+The switch beside the file's name shows the file another way, or as its text, and the next file of that kind opens the way you left this one. JSON Lines opens as a table where its records are alike, and as a tree otherwise.
+
+| Keys | What they do |
+| --- | --- |
+| **h j k l** or the arrow keys | Move by a cell. In a tree, **→** opens a row and **←** closes it |
+| **⇧** with an arrow key | Select the cells you pass |
+| **0 $**, **g G** | The first and last column; the first and last row |
+| **Enter** | In a tree, open or close the row; with **⇧**, everything inside it too. In a `.env` file, show or hide the value |
+| **/**, **n N** | Find, then step through the matches |
+| **⌘A**, **⌘C**, **y** | Select the whole table; copy what is selected, ready to paste into a spreadsheet |
+
+Click a column's name to sort by it, again to sort the other way, and once more for the file's own order. Drag a column's edge to change its width, or double-click the edge to fit what is in it.
+
+In a `.env` file the values that may be secret are hidden: click one to show it, and again to hide it. Copying a hidden value copies the value itself.
+
+In a diagram, drag to move about and scroll to zoom. Click a card to see what it is joined to, and click it again to go to it: in the text, in the tree, or in the rows of its table. The arrow keys pick the card beside it.
+
+A log opens at its end, and follows what is written to it while the end is in view.
+
 ## Windows
 
 **⌘N** opens another window beside the one in front, and **⌘W** closes one. Each window holds one folder: a folder opened where one is open already gets a window of its own, and a folder that is open already brings its window forward. To open another folder in the same window, close the folder first (Close Folder in the command palette).

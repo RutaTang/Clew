@@ -495,6 +495,26 @@ pub(crate) fn upright_rule<'a>(height: f32) -> Element<'a, Message> {
         .into()
 }
 
+/// A hairline down its place.
+pub(crate) fn down_rule<'a>() -> Element<'a, Message> {
+    container(space().width(1).height(Fill))
+        .style(|_: &iced::Theme| container::Style {
+            background: Some(theme::hairline().into()),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// A hairline across its place.
+pub(crate) fn across_rule<'a>() -> Element<'a, Message> {
+    container(space().width(Fill).height(1))
+        .style(|_: &iced::Theme| container::Style {
+            background: Some(theme::hairline().into()),
+            ..container::Style::default()
+        })
+        .into()
+}
+
 /// An empty slot: a zero-size placeholder that keeps a container's child
 /// positions stable while the thing it stands for is hidden (see `ui::view`).
 pub(crate) fn slot<'a>() -> Element<'a, Message> {

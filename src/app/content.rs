@@ -164,7 +164,83 @@ impl App {
         }
     }
 
+    /// Have the Mermaid files on screen drawn, those that are not.
+    pub(crate) fn draw_mermaid(&mut self) -> Task<Message> {
+        use crate::editor::data::Drawing;
+        let mut wanted: Vec<(u64, Arc<String>)> = Vec::new();
+        for v in self.proj.panes.iter().flatten() {
+            let chart = v.shows_data().and_then(|data| data.chart());
+            if let Some(Drawing::Mermaid { key, .. }) = chart.map(|chart| &chart.drawing)
+                && !self.proj.explain.svgs.contains_key(key)
+                && !wanted.iter().any(|(other, _)| other == key)
+            {
+                wanted.push((*key, v.source.clone()));
+            }
+        }
+        let store = self.proj.derived_dir.clone();
+        let mut missing = Vec::new();
+        for (key, src) in wanted {
+            if self.proj.explain.svg_failed.contains_key(&key) {
+                self.mermaid_failed(key);
+                continue;
+            }
+            let cached = store
+                .as_deref()
+                .and_then(|store| richmd::load_raw(store, key));
+            if let Some(raw) = cached {
+                self.insert_svg(key, richmd::prepare_svg(&raw, false));
+            } else if self.proj.explain.svg_drawing.insert(key) {
+                missing.push(richmd::Renderable {
+                    kind: "mermaid",
+                    key,
+                    src: src.to_string(),
+                    display: false,
+                });
+            }
+        }
+        if missing.is_empty() {
+            return Task::none();
+        }
+        let stamp = self.stamp();
+        let keys: Vec<u64> = missing.iter().map(|r| r.key).collect();
+        Task::perform(
+            run_render_batch(keys, move || generate_svgs(missing, store)),
+            move |map| {
+                Message::Content(ContentMsg::SvgsGenerated {
+                    stamp: stamp.clone(),
+                    generation: OF_A_FILE,
+                    map,
+                })
+            },
+        )
+    }
+
+    /// What is Mermaid's under `key` could not be drawn: the files it is of
+    /// are shown as their text.
+    fn mermaid_failed(&mut self, key: u64) {
+        use crate::editor::data::Drawing;
+        for v in self.proj.panes.iter_mut().flatten() {
+            let chart = v.data.as_mut().and_then(|data| data.chart.as_mut());
+            if let Some(Drawing::Mermaid {
+                key: of, failed, ..
+            }) = chart.map(|chart| &mut chart.drawing)
+                && *of == key
+            {
+                *failed = true;
+            }
+        }
+    }
+
     pub(crate) fn on_svgs_generated(&mut self, generation: u64, batch: SvgBatch) -> Task<Message> {
+        for key in batch.rendered.keys() {
+            self.proj.explain.svg_drawing.remove(key);
+        }
+        for failure in &batch.failed {
+            if self.proj.explain.svg_drawing.remove(&failure.key) {
+                self.mermaid_failed(failure.key);
+                self.status = tr!("Could not draw the diagram").into();
+            }
+        }
         // SVGs are keyed by content hash (and disk-cached), so inserting
         // is idempotent — accept them even from a superseded generation,
         // otherwise a concurrent `prepare_segments` bumping the counter
@@ -533,6 +609,10 @@ pub(crate) fn outline_entries(
     }
     out
 }
+
+/// The generation of a batch drawn for a file and no explanation: nothing is
+/// said of it once it is drawn.
+const OF_A_FILE: u64 = u64::MAX;
 
 impl App {
     /// Handle a [`ContentMsg`]: this feature's share of what `dispatch` routes

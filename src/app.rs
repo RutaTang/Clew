@@ -60,6 +60,7 @@ pub(crate) mod breakpoints_store;
 mod calls;
 mod connect;
 pub(crate) mod content;
+pub(crate) mod data;
 mod debug;
 mod docs;
 mod editor;

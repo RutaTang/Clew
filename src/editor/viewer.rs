@@ -21,7 +21,7 @@ use crate::analyze;
 /// The source of [`Viewer::generation`]: one counter for the whole process.
 static GENERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn next_generation() -> u64 {
+pub(crate) fn next_generation() -> u64 {
     GENERATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 use crate::codeview::Annotations;
@@ -158,6 +158,20 @@ pub const STICKY_MAX: usize = 5;
 /// body's region headed within them (`Viewer::skim_headers`).
 const SKIM_SIGNATURE_LINES: usize = 12;
 
+/// How far the reading of a text as data is, where it is done apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    Done,
+    /// Asked for. `again`: of a file read before, which is shown as it was
+    /// meanwhile.
+    Wanted {
+        again: bool,
+    },
+    Begun {
+        again: bool,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct Viewer {
     pub abs: PathBuf,
@@ -242,6 +256,20 @@ pub struct Viewer {
     /// in the code's place (`None` for a file read as text). `source` and
     /// `lines` are empty beside it.
     pub media: Option<super::media::Media>,
+    /// What the file holds, read as data — a table, a tree of JSON — and
+    /// shown in the code's place unless `show_source` is set. Its text is
+    /// in `source` as any file's, but for one that has none, or too much of
+    /// it, which `media` is of.
+    pub data: Option<super::data::Data>,
+    /// What it held when it last read as data, while its text does not: a
+    /// JSON file half written.
+    data_before: Option<super::data::Data>,
+    /// How far the reading of its text as data is, where that takes longer
+    /// than a window can wait.
+    pub reading: Reading,
+    /// What is picked of its data is yet to be put in view: it was opened
+    /// at a line before the pane had a size.
+    pub data_unseen: bool,
     /// A notebook's code language, when Clew knows it (`python`): the
     /// language its script is read in, by its language server among others.
     /// `lang_key` stays `None` for a notebook, which is no program to run
@@ -346,6 +374,94 @@ impl Viewer {
         self.notebook.as_ref().filter(|_| !self.show_source)
     }
 
+    /// What it holds as data, while that is what is on screen, and not the
+    /// text it is.
+    pub fn shows_data(&self) -> Option<&super::data::Data> {
+        self.data
+            .as_ref()
+            .filter(|data| !self.show_source && !data.is_undrawn())
+    }
+
+    /// A line of it is gone to: a diagram that has no such place gives way
+    /// to its tree, or to its text.
+    pub fn make_way_for_line(&mut self, line: usize) {
+        use super::data::Form;
+        if self.shows_data().is_none() {
+            return;
+        }
+        let Some(data) = self.data.as_mut() else {
+            return;
+        };
+        if data.chart().is_none_or(|chart| chart.has_line(line)) {
+            return;
+        }
+        let scroll = (self.scroll_x, self.scroll_y);
+        if data.has(Form::Tree) {
+            data.show(Form::Tree, data.sheet, scroll);
+        } else if self.media.is_none() {
+            data.show(Form::Source, data.sheet, scroll);
+            self.show_source = true;
+        }
+    }
+
+    /// Read its text as data, where that is what it is — or, where that
+    /// takes a while, ask for it to be read apart ([`Reading`]). `again`:
+    /// written again while it was read here.
+    pub fn read_data(&mut self, again: bool) {
+        match super::data::is_slow(&self.abs, self.source.len()) {
+            true => self.reading = Reading::Wanted { again },
+            false => {
+                let data = super::data::Data::of_text(&self.abs, &self.source);
+                self.take_data(data, again);
+            }
+        }
+    }
+
+    /// Its text is `data`: what the reader had open and picked in it before
+    /// is so still.
+    pub fn take_data(&mut self, mut data: Option<super::data::Data>, again: bool) {
+        self.reading = Reading::Done;
+        let was_text = self.data.is_none() && self.data_before.is_none();
+        let was = self.data.take().or(self.data_before.take());
+        match (&mut data, was) {
+            (Some(now), Some(was)) => now.carry(&was),
+            (None, was) => self.data_before = was,
+            _ => {}
+        }
+        self.data = data;
+        // A script written on until it makes a table is read on as it was.
+        if again
+            && was_text
+            && let Some(data) = &self.data
+            && data.origin == super::data::Origin::Sql
+        {
+            self.show_source = true;
+        }
+    }
+
+    /// Whether it is just opened, and what its text holds is still being
+    /// read: nothing is drawn of it until then.
+    pub fn awaits_data(&self) -> bool {
+        matches!(
+            self.reading,
+            Reading::Wanted { again: false } | Reading::Begun { again: false }
+        )
+    }
+
+    /// Whether what is on screen is its lines, scrolled by them: not a
+    /// notebook's cells, a rendered document, or data.
+    pub fn shows_lines(&self) -> bool {
+        self.shows_cells().is_none()
+            && self.shows_data().is_none()
+            && (self.md.is_none() || self.show_source)
+    }
+
+    /// Whether what is on screen is scrolled by no line of its text: a
+    /// notebook's cells, or data.
+    fn rows_are_its_own(&self) -> bool {
+        self.shows_cells().is_some() || self.shows_data().is_some()
+    }
+
     /// The path its language server knows it by: its own, or for a
     /// notebook, its script's (see [`notebook_script_path`]).
     pub fn lsp_path(&self) -> PathBuf {
@@ -371,6 +487,10 @@ impl Viewer {
             show_source: false,
             notebook: None,
             media: None,
+            data: None,
+            data_before: None,
+            reading: Reading::Done,
+            data_unseen: false,
             nb_expanded: HashSet::new(),
             script_lang: None,
             abs,
@@ -569,6 +689,7 @@ impl Viewer {
         self.md = parse_markdown(&self.abs, &self.rel, &source);
         self.line_starts = Arc::new(line_starts_of(&source));
         self.source = source;
+        self.read_data(!self.awaits_data());
         self.set_lines(Arc::new(lines)); // recomputes folds / header set / visible / max_cols
         self.highlighted = false;
         self.symbols.clear();
@@ -1000,7 +1121,7 @@ impl Viewer {
         let Some(l) = line else {
             return 0.0;
         };
-        if !self.viewport_measured || self.viewport_h <= 0.0 || self.shows_cells().is_some() {
+        if !self.viewport_measured || self.viewport_h <= 0.0 || self.rows_are_its_own() {
             return self.scroll_offset_for(line, line_height);
         }
         let l0 = l.saturating_sub(1);
@@ -1042,7 +1163,7 @@ impl Viewer {
         let last_at_top = rows.saturating_sub(1) as f32 * line_height;
         // A notebook's rendered cells are not its lines' height: no view-
         // based limit is right for it.
-        if self.bounds_h > 0.0 && self.shows_cells().is_none() {
+        if self.bounds_h > 0.0 && !self.rows_are_its_own() {
             last_at_top.min((rows as f32 * line_height - self.bounds_h).max(0.0))
         } else {
             last_at_top.max(0.0)
@@ -1076,7 +1197,7 @@ impl Viewer {
         // past the end.
         let was_most = self.most_scroll(line_height);
         self.bounds_h = height;
-        if self.shows_cells().is_some() {
+        if self.rows_are_its_own() {
             return None;
         }
         let most = self.most_scroll(line_height);
@@ -1386,9 +1507,7 @@ impl Viewer {
     /// a rendered document, a notebook's cells, or a picture: what the
     /// caret's keys and the jump labels are for.
     pub fn reads_as_code(&self) -> bool {
-        self.media.is_none()
-            && self.shows_cells().is_none()
-            && (self.md.is_none() || self.show_source)
+        self.media.is_none() && self.shows_lines()
     }
 
     /// Where a jump label goes on each of `rows` (display rows, folds

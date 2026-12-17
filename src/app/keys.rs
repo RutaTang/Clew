@@ -754,6 +754,17 @@ impl App {
             }
             return self.read_stand_in(&key, modifiers, diffing);
         }
+        // Data has keys of its own: from cell to cell, value to value.
+        if self.code_focused && !covered && ui::data_on_screen(self).is_some() {
+            if let Some(task) = self.data_key(&key, modifiers) {
+                self.clear_pending_keys();
+                return task;
+            }
+            // And none of those that go by the lines of the text.
+            if !modifiers.control() && matches!(key.as_ref(), Key::Character(_)) {
+                return Task::none();
+            }
+        }
 
         match key.as_ref() {
             // In-file find bar: Enter next, Shift+Enter prev.
@@ -775,6 +786,9 @@ impl App {
                 }
                 // A selection being made from the keys ends, as vim's does
                 // — before the find bar its steps were shown in goes.
+                if self.code_focused && self.data_let_go() {
+                    return Task::none();
+                }
                 if self.code_focused && ui::pane_cover(self).is_none() && self.end_visual() {
                     self.reader_moved_caret(self.proj.active);
                     return Task::none();
@@ -989,7 +1003,12 @@ impl App {
             }
             FindInFile => self.update(Message::Editor(EditorMsg::FindOpened)),
             // Nothing behind a search, or in place of a page that is no code.
-            SelectAll if self.proj.finder.open || !ui::code_on_screen(self) => return None,
+            SelectAll
+                if self.proj.finder.open
+                    || !(ui::code_on_screen(self) || ui::table_on_screen(self)) =>
+            {
+                return None;
+            }
             SelectAll => self.update(Message::Editor(EditorMsg::SelectAll)),
             CopySelection => {
                 if self.proj.finder.open {
