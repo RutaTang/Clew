@@ -17,6 +17,8 @@ libc = "0.2"
 flate2 = "1.1.9"
 lzma-rs = "0.3.0"
 tar = "0.4.46"
+# A `.tar.bz2` listed (pure Rust bzip2).
+bzip2 = "0.6.1"
 # Language detection only: without its command line (`cli`, on by default
 # from 15).
 tokei = { version = "15", default-features = false }

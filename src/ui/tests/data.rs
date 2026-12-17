@@ -365,9 +365,10 @@ fn the_switch_and_the_sheets_show_what_there_is() {
         .unwrap()
         .abs
         .with_file_name("a.xlsx");
-    let body = clew_protocol::FileBody::Tables {
-        sheets: sheets.to_vec(),
-    };
+    let body = clew_protocol::FileBody::Tables(clew_protocol::Sheets::of(
+        clew_protocol::Holds::Rows,
+        sheets.to_vec(),
+    ));
     let _ = app.apply_file_data(0, abs, 9_000, body);
     let _ = driven.send(&mut app, &[]);
     assert!(sim_of(&app).find("Prices").is_ok());
@@ -604,5 +605,326 @@ fn by_hand_data_files_drawn_to_pictures() {
         DataMsg::Room(Size::new(340.0, 600.0)),
     )));
     shoot(&app, "x02-split");
+    crate::theme::set_light(false);
+}
+
+/// A value kept hidden is shown by a press, and hidden by the next: not by
+/// a drag over it, and no other cell's press shows one.
+#[test]
+fn a_press_shows_a_secret_and_the_next_hides_it() {
+    let text = "PORT=3000\nKEY=made_up_51HxYzAbCdEfGh\nTOKEN=abcdefghijklmnop\n";
+    let (mut app, mut driven) = reading("data-secret", ".env", text);
+    let shown = |app: &App| -> Vec<bool> {
+        let sheet = data(app).table().unwrap();
+        (0..3).map(|row| !sheet.is_hidden((row, 1))).collect()
+    };
+    let cells: Vec<Point> = (0..3)
+        .map(|row| cell_at(&app, &mut driven, row, 1))
+        .collect();
+    let name = cell_at(&app, &mut driven, 1, 0);
+    click_on(&mut driven, &mut app, name);
+    click_on(&mut driven, &mut app, cells[0]);
+    assert_eq!(shown(&app), [true, false, false]);
+    click_on(&mut driven, &mut app, cells[1]);
+    assert_eq!(shown(&app), [true, true, false]);
+    click_on(&mut driven, &mut app, cells[1]);
+    assert_eq!(shown(&app), [true, false, false]);
+    drag(
+        &mut driven,
+        &mut app,
+        &[cells[1], cells[2], cells[1], cells[2]],
+    );
+    assert_eq!(shown(&app), [true, false, false], "a drag showed one");
+    assert_eq!(area(&app), Some((1..3, 1..2)));
+    let mut sim = sim_of(&app);
+    assert!(sim.find("made_up_51HxYzAbCdEfGh").is_err());
+}
+
+/// Where in the window a press picks a card of the diagram shown.
+fn card_point(app: &mut App, driven: &mut Driven) -> Point {
+    for y in (140..700).step_by(24) {
+        for x in (300..900).step_by(40) {
+            let at = Point::new(x as f32, y as f32);
+            click_on(driven, app, at);
+            if data(app).chart().is_some_and(|chart| chart.pick.is_some()) {
+                return at;
+            }
+        }
+    }
+    panic!("no card to press");
+}
+
+/// A card is picked by a press and gone to by the next — in the tree of a
+/// file that is one, in the text of another — and each view is drawn in the
+/// other's place.
+#[test]
+fn a_card_is_picked_and_then_gone_to() {
+    let show = |form| Message::Editor(EditorMsg::Data(0, DataMsg::Show(form)));
+    let sql = "CREATE TABLE a (id int primary key);\nCREATE TABLE b (a int references a(id));\n";
+    let (mut app, mut driven) = reading("data-card", "schema.sql", sql);
+    assert_eq!(data(&app).form, Form::Diagram);
+    let at = card_point(&mut app, &mut driven);
+    click_on(&mut driven, &mut app, at);
+    let v = app.proj.panes[0].as_ref().unwrap();
+    assert!(v.shows_data().is_none() && v.caret.is_some());
+    driven.deliver(&mut app, show(Form::Diagram));
+    let _ = driven.send(&mut app, &[]);
+
+    let compose = "services:\n  web:\n    image: a\n    depends_on: [db]\n  db:\n    image: b\n";
+    let (mut app, mut driven) = reading("data-service", "docker-compose.yml", compose);
+    let at = card_point(&mut app, &mut driven);
+    click_on(&mut driven, &mut app, at);
+    let tree = data(&app).tree().expect("its tree");
+    let path = tree.json.path(tree.pick.unwrap());
+    assert!(
+        ["services.web", "services.db"].contains(&path.as_str()),
+        "{path}"
+    );
+    for form in [Form::Diagram, Form::Tree, Form::Source, Form::Diagram] {
+        driven.deliver(&mut app, show(form));
+        let _ = driven.send(&mut app, &[]);
+    }
+    let fit = Message::Editor(EditorMsg::Data(0, DataMsg::FitDiagram));
+    driven.deliver(&mut app, fit);
+    let _ = driven.send(&mut app, &[]);
+}
+
+/// The note beside a diagram is on the card picked, at the margin's head:
+/// not level with a line of the text, which is not on screen.
+#[test]
+fn the_margin_is_of_the_card_picked() {
+    let sql = format!(
+        "CREATE TABLE a (id int primary key);\n{}CREATE TABLE b (a int references a(id));\n",
+        "\n".repeat(12)
+    );
+    let (mut app, mut driven) = reading("data-margin", "schema.sql", &sql);
+    let noted = |app: &App, said: &str| sim_of(app).find(said).ok().map(|note| note.bounds().y);
+    let map = data(&app).chart().unwrap().cards().unwrap().clone();
+    let mut tops = Vec::new();
+    for (label, said) in [("a", "table, line 1"), ("b", "table, line 14")] {
+        let card = map.nodes.iter().position(|n| n.label == label);
+        let pick = Message::Editor(EditorMsg::Data(0, DataMsg::Card(card)));
+        driven.deliver(&mut app, pick);
+        tops.push(noted(&app, said).unwrap_or_else(|| panic!("no note says {said}")));
+    }
+    assert_eq!(tops[0], tops[1], "level with its line");
+}
+
+/// A log opens with its last line in view, and what is written to it next
+/// comes into view after it.
+#[test]
+fn a_log_shows_its_last_line() {
+    let lines = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("2026-12-17 10:{:02}:{:02} INFO line {i}\n", i / 60, i % 60))
+            .collect()
+    };
+    let (mut app, mut driven) = reading("data-log-end", "server.log", &lines(400));
+    let row_h = app.line_height();
+    let end = |app: &App, driven: &mut Driven, rows: usize| {
+        let at = driven
+            .scrolled(app, crate::ui::code_scroll_id(0))
+            .unwrap()
+            .y;
+        let pane = pane_bounds(app, driven);
+        let last = head_h(row_h) + rows as f32 * row_h;
+        (last - row_h..=last + 2.0 * row_h).contains(&(at + pane.height))
+    };
+    let task = app.data_opened(0, None);
+    driven.carry_out(&app, task);
+    let _ = driven.send(&mut app, &[]);
+    assert!(end(&app, &mut driven, 400));
+    let more = lines(430);
+    let code = crate::highlight::plain_lines(&more);
+    let task = app.apply_file_refresh(
+        "server.log".into(),
+        more,
+        code,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    driven.carry_out(&app, task);
+    let _ = driven.send(&mut app, &[]);
+    assert!(
+        end(&app, &mut driven, 430),
+        "written to, it was not followed"
+    );
+}
+
+/// What Mermaid makes of the file in the pane, drawn here and now.
+fn mermaid_drawn(app: &mut App) {
+    let v = app.active_viewer().unwrap();
+    let src = v.source.to_string();
+    let batch = crate::app::tasks::generate_svgs(
+        vec![crate::richmd::Renderable {
+            kind: "mermaid",
+            key: crate::richmd::mermaid_key(&src),
+            src,
+            display: false,
+        }],
+        None,
+    );
+    let _ = app.on_svgs_generated(u64::MAX, batch);
+}
+
+/// By hand: every Mermaid file of `diagrams/more`, in both themes.
+#[test]
+#[ignore = "by hand: writes pictures to CLEW_TEST_DATA_PICTURES"]
+fn by_hand_every_mermaid_drawn_to_pictures() {
+    let (Some(out), Some(root)) = (
+        std::env::var_os("CLEW_TEST_DATA_PICTURES").map(PathBuf::from),
+        std::env::var_os("CLEW_TEST_DATA_ROOT").map(PathBuf::from),
+    ) else {
+        return;
+    };
+    let root = root.canonicalize().unwrap();
+    let mut app = readme_opened(root.clone());
+    let size = Size::new(1440.0, 900.0);
+    let _ = app.on_window_resized(size);
+    for entry in std::fs::read_dir(root.join("diagrams/more")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        crate::app::tests::open_synchronously(&mut app, &format!("diagrams/more/{name}"), None);
+        settle_data(&mut app);
+        for light in [true, false] {
+            crate::theme::set_light(light);
+            mermaid_drawn(&mut app);
+            let tone = if light { "light" } else { "dark" };
+            let kind = name.trim_end_matches(".mmd");
+            frame_at_2x(&app, &out, &format!("m-{kind}-{tone}"), size);
+        }
+    }
+}
+
+/// By hand, as `by_hand_data_files_drawn_to_pictures`: a file of each other
+/// kind that is shown as what it holds.
+#[test]
+#[ignore = "by hand: writes pictures to CLEW_TEST_DATA_PICTURES"]
+fn by_hand_every_kind_drawn_to_pictures() {
+    let (Some(out), Some(root)) = (
+        std::env::var_os("CLEW_TEST_DATA_PICTURES").map(PathBuf::from),
+        std::env::var_os("CLEW_TEST_DATA_ROOT").map(PathBuf::from),
+    ) else {
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    let mut app = readme_opened(root.canonicalize().unwrap());
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    let size = Size::new(1440.0, 900.0);
+    let _ = app.on_window_resized(size);
+    let open = |app: &mut App, rel: &str| {
+        crate::app::tests::open_synchronously(app, rel, None);
+        app.code_focused = true;
+        settle_data(app);
+    };
+    let act = |app: &mut App, msg: DataMsg| {
+        let _ = app.update(Message::Editor(EditorMsg::Data(0, msg)));
+    };
+    let shoot = |app: &App, name: &str| {
+        for light in [true, false] {
+            crate::theme::set_light(light);
+            let tone = if light { "light" } else { "dark" };
+            frame_at_2x(app, &out, &format!("{name}-{tone}"), size);
+        }
+    };
+    let pick = |spot| DataMsg::Pick {
+        spot,
+        extend: false,
+    };
+    let card = |app: &App, label: &str| {
+        let chart = data(app).chart().expect("a diagram");
+        let nodes = &chart.cards().expect("of cards").nodes;
+        nodes.iter().position(|n| n.label == label).expect(label)
+    };
+
+    open(&mut app, ".env");
+    shoot(&app, "k01-env");
+    act(&mut app, pick((3, 1)));
+    act(&mut app, DataMsg::Reveal((3, 1)));
+    let menu = DataMsg::Menu {
+        of: MenuOf::Cell((5, 1)),
+        x: 620.0,
+        y: 320.0,
+    };
+    act(&mut app, menu);
+    shoot(&app, "k02-env-shown");
+    act(&mut app, DataMsg::MenuClosed);
+
+    open(&mut app, "k8s/deployment.yaml");
+    shoot(&app, "k03-yaml");
+    open(&mut app, "bigCargo.toml");
+    shoot(&app, "k04-toml");
+
+    open(&mut app, "Cargo.lock");
+    shoot(&app, "k05-lock");
+    act(&mut app, DataMsg::Sheet(1));
+    shoot(&app, "k06-lock-several");
+
+    open(&mut app, "db/shop.db");
+    shoot(&app, "k07-database");
+    act(&mut app, DataMsg::Show(Form::Diagram));
+    shoot(&app, "k08-database-diagram");
+    act(&mut app, DataMsg::Show(Form::Table));
+    open(&mut app, "db/empty.db");
+    shoot(&app, "k09-database-empty");
+
+    open(&mut app, "site.zip");
+    shoot(&app, "k10-zip");
+    act(&mut app, DataMsg::Show(Form::Table));
+    shoot(&app, "k11-zip-table");
+
+    open(&mut app, "logs/server.log");
+    shoot(&app, "k12-log");
+    act(&mut app, DataMsg::Sheet(1));
+    shoot(&app, "k13-log-errors");
+
+    open(&mut app, "models/net.onnx");
+    shoot(&app, "k14-onnx");
+    act(&mut app, DataMsg::Show(Form::Table));
+    shoot(&app, "k15-onnx-table");
+    open(&mut app, "models/checkpoint.pt");
+    shoot(&app, "k16-checkpoint");
+
+    open(&mut app, "db/schema.sql");
+    shoot(&app, "k17-sql");
+    let orders = card(&app, "orders");
+    act(&mut app, DataMsg::Card(Some(orders)));
+    shoot(&app, "k18-sql-picked");
+
+    open(&mut app, ".github/workflows/release.yml");
+    shoot(&app, "k19-workflow");
+    open(&mut app, ".github/workflows/ci.yml");
+    shoot(&app, "k20-workflow");
+
+    open(&mut app, "docker-compose.yml");
+    shoot(&app, "k21-compose");
+    let api = card(&app, "api");
+    act(&mut app, DataMsg::Card(Some(api)));
+    shoot(&app, "k22-compose-picked");
+    act(
+        &mut app,
+        DataMsg::OpenCard {
+            card: api,
+            field: None,
+        },
+    );
+    shoot(&app, "k23-compose-opened");
+
+    for (name, rel) in [
+        ("k24-mermaid", "diagrams/checkout.mmd"),
+        ("k26-mermaid-sequence", "diagrams/login.mmd"),
+    ] {
+        open(&mut app, rel);
+        for light in [true, false] {
+            crate::theme::set_light(light);
+            // In the theme's colours, as a change of theme has it.
+            mermaid_drawn(&mut app);
+            let tone = if light { "light" } else { "dark" };
+            frame_at_2x(&app, &out, &format!("{name}-{tone}"), size);
+        }
+    }
+    open(&mut app, "diagrams/broken.mmd");
+    mermaid_drawn(&mut app);
+    shoot(&app, "k25-mermaid-broken");
     crate::theme::set_light(false);
 }

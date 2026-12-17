@@ -14,6 +14,8 @@ mod pages;
 mod thrift;
 mod zstandard;
 
+pub(crate) use zstandard::unpack as unpack_zstandard;
+
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 

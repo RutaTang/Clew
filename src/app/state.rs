@@ -1058,6 +1058,8 @@ pub struct ExplainState {
     /// like `svgs`, with the reason. They show as their source text, and are
     /// not handed to the renderer again until the next session.
     pub svg_failed: HashMap<u64, String>,
+    /// The Mermaid files' being drawn now ([`App::draw_mermaid`]).
+    pub svg_drawing: HashSet<u64>,
     /// Generation for async SVG passes, so a superseded batch is dropped.
     pub svg_gen: u64,
     /// True when the overlay is showing a function's per-block detail rather than

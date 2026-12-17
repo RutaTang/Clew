@@ -144,7 +144,7 @@
 {"Reply":{"id":1,"event":{"FileData":{"rel":"docs/shot.png","size":4,"body":{"Pdf":{"bytes":"JVBERi0xLjc="}}}}}}
 {"Reply":{"id":1,"event":{"FileData":{"rel":"docs/shot.png","size":4,"body":"Binary"}}}}
 {"Reply":{"id":1,"event":{"FileData":{"rel":"docs/shot.png","size":4,"body":"TooLarge"}}}}
-{"Reply":{"id":1,"event":{"FileData":{"rel":"docs/shot.png","size":4,"body":{"Tables":{"sheets":[{"name":"Sheet 1","columns":[{"name":"id","of":"int64"}],"header":false,"width":1,"text":"a1true[1]#N/A","ends":"AQAAAAIAACAGAABABgAAYAkAAIANAACg","rows":"AQAAAAIAAAADAAAABAAAAAUAAAAGAAAA","total":9,"whole":false}]}}}}}}
+{"Reply":{"id":1,"event":{"FileData":{"rel":"docs/shot.png","size":4,"body":{"Tables":{"holds":"Database","sheets":[{"name":"Sheet 1","columns":[{"name":"id","of":"int64"}],"header":false,"width":1,"text":"a1true[1]#N/AWARN512","ends":"AQAAAAIAACAGAABABgAAYAkAAIANAACgEQAAwBQAAOA=","rows":"AQAAAAIAAAADAAAABAAAAAUAAAAGAAAABwAAAAgAAAA=","numbers":"AgAAAAQAAAAGAAAACAAAAAoAAAAMAAAADgAAABAAAAA=","total":9,"whole":false}],"map":{"id":"sql.schema","title":"Database Schema","description":"","nodes":[{"label":"orders","kind":"table","file":"","line":0,"detail":"","fields":[{"name":"id","ty":"integer","key":true,"nullable":false,"unique":false,"identity":false,"generated":false,"indexed":false,"default":"","doc":"","file":"","line":0}]}],"edges":[{"from":0,"to":0,"label":"parent","fields":[[0,0]]}]}}}}}}}
 {"Reply":{"id":1,"event":{"FileData":{"rel":"docs/shot.png","size":4,"body":{"Json":{"text":"{\"a\":1}\n","whole":false}}}}}}
 {"Notification":{"event":{"Tree":{"root":"/p","seq":2,"tree":{"dirs":[],"files":[]},"files":[],"truncated":true,"tracked_ignored":[]}}}}
 {"Notification":{"event":{"FilesChanged":{"root":"/p","rels":["a.rs"]}}}}

@@ -30,6 +30,7 @@ mod clipped;
 mod mathflow;
 // A canvas drawn as layers: a tip over a diagram covers its words.
 mod corner_safe;
+mod drawing;
 mod dropdown;
 mod escape_clears;
 mod layered;
@@ -85,6 +86,7 @@ mod datatree;
 mod docs_stats;
 mod document;
 pub(crate) use data::{data_on_screen, table_on_screen};
+pub(crate) use schema::card_beside;
 // A picture that plays, where it is a GIF.
 mod film;
 mod glossary;

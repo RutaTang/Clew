@@ -360,6 +360,9 @@ impl App {
             let Some(v) = self.active_viewer_mut() else {
                 return Task::none();
             };
+            if let Some(line) = line {
+                v.make_way_for_line(line.saturating_sub(1));
+            }
             if v.shows_data().is_some() {
                 let opened = match line {
                     Some(_) => self.data_opened(pane, line),
@@ -670,7 +673,22 @@ impl App {
 
     /// `pane`'s file, just opened at line `target`, scrolled there: its code
     /// to `y` — or, shown as data, by its rows.
-    fn opened_at(&mut self, pane: usize, target: Option<usize>, y: f32) -> Task<Message> {
+    pub(crate) fn opened_at(
+        &mut self,
+        pane: usize,
+        target: Option<usize>,
+        y: f32,
+    ) -> Task<Message> {
+        // Not known yet what it is: once it is read.
+        if self.proj.panes[pane]
+            .as_ref()
+            .is_some_and(Viewer::awaits_data)
+        {
+            return self.read_data_apart();
+        }
+        if let (Some(line), Some(v)) = (target, self.proj.panes[pane].as_mut()) {
+            v.make_way_for_line(line.saturating_sub(1));
+        }
         let data = self.proj.panes[pane].as_ref().and_then(Viewer::shows_data);
         if data.is_some() {
             return self.data_opened(pane, target);
@@ -1285,6 +1303,7 @@ impl App {
             None => inactive.into_iter().collect(),
         };
         let mut on_screen = false;
+        let follow = self.logs_followed(&abs);
         for slot in &mut self.proj.panes {
             if let Some(v) = slot
                 && v.abs == abs
@@ -1331,7 +1350,12 @@ impl App {
                 .registry
                 .set(abs, incremental::content_hash(source.as_bytes()));
         }
-        self.follow_caret(Task::none())
+        let shown = Task::batch([
+            self.read_data_apart(),
+            self.follow_logs(&follow),
+            self.draw_mermaid(),
+        ]);
+        self.follow_caret(shown)
     }
 
     /// Ask the server for `rel`'s per-line blame + change status. It fills in
@@ -2560,6 +2584,7 @@ impl App {
             EditorMsg::MediaRoom { pane, room } => self.on_media_room(pane, room),
             EditorMsg::Data(pane, msg) => self.on_data(pane, msg),
             EditorMsg::DataRead { id, data } => self.on_data_read(id, data),
+            EditorMsg::TextRead { abs, source, data } => self.on_text_read(&abs, &source, data),
             EditorMsg::PictureZoom(pane) => self.on_picture_zoom(pane),
             EditorMsg::RevealFile(abs) => {
                 if let Err(why) = crate::app::content::reveal_in_file_manager(&abs) {

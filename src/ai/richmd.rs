@@ -601,7 +601,7 @@ pub fn prepare_svg(svg: &str, is_math: bool) -> PreparedSvg {
     let colored = if is_math {
         svg.replace("currentColor", &fg_hex())
     } else {
-        crate::ai::render::recolor_mermaid(svg)
+        crate::ai::render::recolor_mermaid(&without_page(svg))
     };
     let (svg, mut width, mut height) = if is_math {
         let (vw, vh) = viewbox_wh(svg).unwrap_or((40.0, 40.0));
@@ -625,6 +625,22 @@ pub fn prepare_svg(svg: &str, is_math: bool) -> PreparedSvg {
         width: width.max(1.0),
         height: height.max(1.0),
         full_width,
+    }
+}
+
+/// `svg` without the page it is drawn on: a sheet of another colour under
+/// it, where what it is shown on is its page.
+fn without_page(svg: &str) -> std::borrow::Cow<'_, str> {
+    let page = || {
+        let start = svg.find('>')? + 1;
+        let rest = svg.get(start..)?;
+        let sheet = &rest[..rest.find("/>")? + 2];
+        let is_page = sheet.starts_with("<rect ") && sheet.contains("fill=\"#FFFFFF\"");
+        is_page.then_some((start, start + sheet.len()))
+    };
+    match page() {
+        Some((start, end)) => format!("{}{}", &svg[..start], &svg[end..]).into(),
+        None => svg.into(),
     }
 }
 
@@ -1304,6 +1320,16 @@ mod tests {
         // Sized from the viewBox in em-units, not the pt attrs.
         assert!((p.width - 100.0 * MATH_SCALE).abs() < 0.5);
         assert!((p.height - 40.0 * MATH_SCALE).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_diagram_is_drawn_on_no_page_of_its_own() {
+        let sheet = r##"<rect x="-5" y="-1" width="9" height="9" fill="#FFFFFF"/>"##;
+        let part = r##"<rect x="0" y="0" width="2" height="2" fill="#F8FAFC"/>"##;
+        let of = |inside: &str| format!(r#"<svg viewBox="0 0 9 9">{inside}</svg>"#);
+        let both = of(&format!("{sheet}{part}"));
+        assert_eq!(without_page(&both), of(part));
+        assert_eq!(without_page(&of(part)), of(part));
     }
 
     #[test]

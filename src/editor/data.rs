@@ -1,26 +1,34 @@
 //! A data file as a pane shows it in the code's place: rows and columns
-//! ([`Sheet`]) — values set apart by commas, a workbook, a Parquet file, a
-//! list of JSON records — or a tree, folded ([`Tree`]), of JSON.
+//! ([`Sheet`]) — values set apart by commas, a workbook, a database, a log,
+//! a lock file's packages; a tree, folded ([`Tree`]), of JSON, YAML, TOML or
+//! an archive's files; or a diagram ([`Chart`]) of what refers to what.
 //!
-//! What is read of the file is clew-core's (`tables`, `jsontree`); here is
-//! what the reader makes of it: the rows in what order, what is picked,
-//! what is open. The views draw it (`ui::datatable`, `ui::datatree`), only
-//! the rows on screen of it.
+//! What is read of the file is clew-core's (`tables`, `jsontree`, `flows`);
+//! here is what the reader makes of it: the rows in what order, what is
+//! picked, what is open. The views draw it (`ui::datatable`, `ui::datatree`,
+//! `ui::schema`), only the rows on screen of it.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
+use clew_core::conftree::{is_toml, is_yaml};
 use clew_core::jsontree::{Id, Json, Kind, ROOT, is_json, is_json_lines};
 use clew_core::search::PreviewMatcher;
-use clew_core::tables::{self, Cell, CellKind, Table, delimited};
+use clew_core::tables::{self, Cell, CellKind, Holds, Sheets, Table, archive, delimited};
+use clew_core::{envfile, filekind, flows, lockfiles, logs, maps};
+use clew_protocol::ProjectMap;
+
+use crate::tr;
 
 use super::find::Match;
 
 /// How a data file is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Form {
+    /// Cards joined by lines, or a drawing.
+    Diagram,
     Table,
     Tree,
     /// The text it is, in the code view.
@@ -34,6 +42,119 @@ pub enum Origin {
     Rows,
     Json,
     JsonLines,
+    Yaml,
+    Toml,
+    Env,
+    Lock,
+    Log,
+    Database,
+    Archive,
+    Model,
+    Sql,
+    /// The jobs of a CI workflow.
+    Workflow,
+    /// The services of a Compose file.
+    Compose,
+    Mermaid,
+}
+
+/// A diagram of what is in a file, and where the reader is in it.
+#[derive(Debug, Clone)]
+pub struct Chart {
+    pub drawing: Drawing,
+    /// The card picked.
+    pub pick: Option<usize>,
+    /// Moves on when the whole of it is to be in view again.
+    pub fitted: u64,
+    /// The card a search is on, and what moves on as it goes to one.
+    pub focus: Option<usize>,
+    pub focused: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum Drawing {
+    /// Cards joined by lines: a database's tables, a workflow's jobs.
+    Cards(Arc<ProjectMap>),
+    /// What Mermaid draws of the text, by the key its drawing is kept
+    /// under; and the one shown until it is drawn.
+    Mermaid {
+        key: u64,
+        before: Option<u64>,
+        failed: bool,
+    },
+}
+
+impl Chart {
+    fn new(drawing: Drawing) -> Chart {
+        Chart {
+            drawing,
+            pick: None,
+            fitted: 0,
+            focus: None,
+            focused: 0,
+        }
+    }
+
+    pub fn cards(&self) -> Option<&Arc<ProjectMap>> {
+        match &self.drawing {
+            Drawing::Cards(map) => Some(map),
+            Drawing::Mermaid { .. } => None,
+        }
+    }
+
+    /// Have card `n` picked, and in the middle of the view.
+    pub fn go_to(&mut self, n: usize) {
+        self.pick = Some(n);
+        self.focus = Some(n);
+        self.focused += 1;
+    }
+
+    /// Whether `line` (from 0) is where a card begins — or is the file's
+    /// first, which is the whole of it.
+    pub fn has_line(&self, line: usize) -> bool {
+        let begins = |map: &Arc<ProjectMap>| map.nodes.iter().any(|node| node.line == line + 1);
+        line == 0 || self.cards().is_some_and(begins)
+    }
+
+    /// The card whose part of the file `line` (from 0) is in: the last that
+    /// begins before it.
+    fn card_on_line(&self, line: usize) -> Option<usize> {
+        let nodes = self.cards()?.nodes.iter().enumerate();
+        nodes
+            .filter(|(_, node)| node.line > 0 && node.line <= line + 1)
+            .max_by_key(|(_, node)| node.line)
+            .map(|(n, _)| n)
+    }
+}
+
+/// Where a card of a diagram is read on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardPlace {
+    Cell {
+        sheet: usize,
+        row: usize,
+    },
+    /// Counted from 0.
+    Line(usize),
+}
+
+/// Whether reading `path`, a text of `len` bytes, as data takes longer than
+/// a window can wait between two frames: kinds that are parsed as code is.
+pub fn is_slow(path: &Path, len: usize) -> bool {
+    const QUICK: usize = 64 * 1024;
+    len > QUICK
+        && (is_yaml(path) || is_toml(path) || lockfiles::is_lock(path) || filekind::is_sql(path))
+}
+
+/// Whether `path` names a file of Mermaid.
+pub fn is_mermaid(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["mmd", "mermaid"]
+                .iter()
+                .any(|of| ext.eq_ignore_ascii_case(of))
+        })
 }
 
 /// A data file, read, and where the reader is in it.
@@ -47,6 +168,10 @@ pub struct Data {
     /// The sheet shown.
     pub sheet: usize,
     pub tree: Option<Tree>,
+    pub chart: Option<Chart>,
+    /// Best opened as the text it is, where the reader has not said: SQL
+    /// that is more than the tables it makes.
+    pub text_first: bool,
     /// The room the pane gives it, as last measured.
     pub room: Option<iced::Size>,
     /// Moves on with what a search of it finds: the sheet shown, the order
@@ -63,23 +188,124 @@ impl Data {
         if source.trim().is_empty() {
             return None;
         }
+        // Packed alone, it is what it is unpacked: `a.csv.gz`.
+        let inner = archive::inner_name(path);
+        let path = inner.as_deref().unwrap_or(path);
+        if is_mermaid(path) {
+            let key = crate::ai::richmd::mermaid_key(source);
+            return Some(Data::charted(
+                Origin::Mermaid,
+                Drawing::Mermaid {
+                    key,
+                    before: None,
+                    failed: false,
+                },
+            ));
+        }
+        if filekind::is_sql(path) {
+            let map = maps::sql::of_text(source)?;
+            let few = map.nodes.len() < 2;
+            let mut data = Data::charted(Origin::Sql, Drawing::Cards(Arc::new(map)));
+            data.text_first = few;
+            return Some(data);
+        }
+        if envfile::is_env(path) {
+            let env = envfile::read(path, source)?;
+            let mut table = env.table;
+            named_here(&mut table);
+            let mut sheet = Sheet::new(table, Rows::Lines(env.lines.into()));
+            sheet.hidden = env.secret.contains(&true).then(|| Hidden {
+                column: envfile::VALUES,
+                shown: vec![false; env.secret.len()],
+                rows: env.secret.into(),
+            });
+            return Some(Data::new(Origin::Env, vec![sheet], None));
+        }
+        if logs::is_log(path) {
+            let log = logs::read(source, 0)?;
+            return Some(Data::of_log(log.tables()));
+        }
+        if let Some(data) = Data::of_lock(path, source) {
+            return Some(data);
+        }
         if delimited::is_delimited(path) {
             let rows = delimited::read(path, source, true);
             let sheet = Sheet::new(rows.table, Rows::Lines(rows.lines.into()));
             return (sheet.columns() > 0).then(|| Data::new(Origin::Rows, vec![sheet], None));
         }
-        if is_json(path) || is_json_lines(path) {
+        if is_json(path) || is_json_lines(path) || is_yaml(path) || is_toml(path) {
             return Data::of_json(path, source.clone(), true);
         }
         None
     }
 
-    /// `text`, JSON — or, not the `whole` of it, its first lines.
+    /// A lock file: its packages, and the tree it is written as.
+    fn of_lock(path: &Path, text: &Arc<String>) -> Option<Data> {
+        let lock = lockfiles::read(path, text)?;
+        let sheets = [Some(lock.packages), lock.repeated];
+        let sheets = sheets.into_iter().flatten().map(|mut table| {
+            named_here(&mut table);
+            let lines = table.numbers.iter().map(|&number| number - 1).collect();
+            Sheet::new(table, Rows::Lines(lines))
+        });
+        // Those that are JSON, YAML or TOML by another name are named as
+        // that; the rest are text of their own.
+        let tree = Json::read(path, text.clone())
+            .filter(|json| json.count(ROOT) > 0)
+            .map(|json| Tree::new(Arc::new(json), true));
+        Some(Data::new(Origin::Lock, sheets.collect(), tree))
+    }
+
+    fn of_log(tables: Vec<Table>) -> Data {
+        let sheets = tables.into_iter().map(|mut table| {
+            named_here(&mut table);
+            let lines = table.numbers.iter().map(|&number| number - 1).collect();
+            let mut sheet = Sheet::new(table, Rows::Lines(lines));
+            // What it says is what it is read for.
+            sheet.give_room(sheet.columns().saturating_sub(1));
+            sheet
+        });
+        Data::new(Origin::Log, sheets.collect(), None)
+    }
+
+    fn charted(origin: Origin, drawing: Drawing) -> Data {
+        let mut data = Data::new(origin, Vec::new(), None);
+        data.form = Form::Diagram;
+        data.chart = Some(Chart::new(drawing));
+        data
+    }
+
+    /// `text`, JSON and its like — or, not the `whole` of it, its first
+    /// lines.
     pub fn of_json(path: &Path, text: Arc<String>, whole: bool) -> Option<Data> {
+        if whole && let Some(data) = Data::of_lock(path, &text) {
+            return Some(data);
+        }
         let json = Arc::new(Json::read(path, text)?);
         // A lone value is its text.
         if json.count(ROOT) == 0 {
             return None;
+        }
+        if json.syntax().is_some() {
+            let flow = flows::flow_of(path).filter(|_| whole);
+            let map = flow.and_then(|flow| Some((flow, flows::map(flow, &json)?)));
+            let tree = Some(Tree::new(json, whole));
+            let Some((flow, map)) = map else {
+                let origin = match is_toml(path) {
+                    true => Origin::Toml,
+                    false => Origin::Yaml,
+                };
+                let mut data = Data::new(origin, Vec::new(), tree);
+                data.form = Form::Tree;
+                return Some(data);
+            };
+            let origin = match flow.is_compose() {
+                true => Origin::Compose,
+                false => Origin::Workflow,
+            };
+            let mut data = Data::charted(origin, Drawing::Cards(Arc::new(map)));
+            data.tree = tree;
+            return Some(data);
         }
         let origin = match json.is_lines() {
             true => Origin::JsonLines,
@@ -114,15 +340,52 @@ impl Data {
         Some(data)
     }
 
-    /// The `tables` read of a file that is no text, or is too long for it.
-    pub fn of_tables(tables: Vec<Table>) -> Data {
-        let sheets = tables
+    /// The tables read of a file that is no text, or is too long for it.
+    pub fn of_tables(read: Sheets) -> Data {
+        let Sheets { holds, sheets, map } = read;
+        let origin = match holds {
+            Holds::Rows => Origin::Rows,
+            Holds::Log => return Data::of_log(sheets),
+            Holds::Database => Origin::Database,
+            Holds::Archive => Origin::Archive,
+            Holds::Model => Origin::Model,
+            Holds::Sql => Origin::Sql,
+        };
+        let tree = (origin == Origin::Archive)
+            .then(|| sheets.first())
+            .flatten()
+            .map(|files| {
+                let said = |row: usize| seen_size(files.cell(row, archive::SIZE));
+                let names = (0..files.row_count())
+                    .map(|row| (files.cell(row, archive::NAME).text, said(row)));
+                Tree::new(Arc::new(Json::of_files(names)), files.whole)
+            });
+        let sheets = sheets
             .into_iter()
-            // A Parquet file's rows are counted from 1, its columns named
-            // apart; a sheet's as its program numbers them.
-            .map(|table| Sheet::new(table, Rows::From(1)))
+            .map(|mut table| {
+                // What Clew calls them, in the reader's language; a
+                // database's and a workbook's are the file's own.
+                if matches!(origin, Origin::Archive | Origin::Model) {
+                    named_here(&mut table);
+                }
+                match table.numbers.is_empty() {
+                    // A Parquet file's rows are counted from 1, its columns
+                    // named apart; a sheet's as its program numbers them.
+                    true => Sheet::new(table, Rows::From(1)),
+                    false => Sheet::new(table, Rows::Own),
+                }
+            })
             .collect();
-        Data::new(Origin::Rows, sheets, None)
+        let mut data = Data::new(origin, sheets, tree);
+        data.chart = map
+            .filter(ProjectMap::is_well_formed)
+            .map(|map| Chart::new(Drawing::Cards(Arc::new(map))));
+        data.form = match origin {
+            Origin::Archive => Form::Tree,
+            Origin::Model | Origin::Sql if data.chart.is_some() => Form::Diagram,
+            _ => Form::Table,
+        };
+        data
     }
 
     fn new(origin: Origin, sheets: Vec<Sheet>, tree: Option<Tree>) -> Data {
@@ -132,6 +395,8 @@ impl Data {
             sheets,
             sheet: 0,
             tree,
+            chart: None,
+            text_first: false,
             room: None,
             generation: super::viewer::next_generation(),
             kept_scroll: HashMap::new(),
@@ -146,6 +411,39 @@ impl Data {
 
     fn moved_on(&mut self) {
         self.generation = super::viewer::next_generation();
+    }
+
+    /// Where what card `card` is of is read — its `field`, where that was
+    /// pressed.
+    pub fn place_of(&self, card: usize, field: Option<usize>) -> Option<CardPlace> {
+        let node = self.chart.as_ref()?.cards()?.nodes.get(card)?;
+        let cell = |sheet: usize, row: usize| CardPlace::Cell { sheet, row };
+        match self.origin {
+            Origin::Database => {
+                let sheets = self.sheets.iter();
+                let mut named = sheets.map(|sheet| sheet.table.name == node.label);
+                Some(cell(named.position(|is| is)?, 0))
+            }
+            // A step's card says which row of them it is; what goes in and
+            // comes out is told of first.
+            Origin::Model if node.kind == "op" => {
+                let steps = |sheet: &Sheet| sheet.table.columns.len() == 5 && !sheet.is_numeric(4);
+                let sheet = self.sheets.iter().position(steps)?;
+                Some(cell(sheet, node.line.checked_sub(1)?))
+            }
+            Origin::Model => {
+                let told = |sheet: &Sheet| sheet.table.columns.len() == 2;
+                let at = self.sheets.iter().position(told)?;
+                let sheet = &self.sheets[at];
+                let says = |row: &usize| sheet.table.cell(*row, 1).text.contains(&node.label);
+                let row = (0..sheet.table.row_count()).find(says);
+                Some(cell(at, row.unwrap_or(0)))
+            }
+            _ => {
+                let line = field.and_then(|field| node.fields.get(field)?.line.checked_sub(1));
+                Some(CardPlace::Line(line.or(node.line.checked_sub(1))?))
+            }
+        }
     }
 
     /// The table shown, while one is.
@@ -172,9 +470,46 @@ impl Data {
         self.tree.as_mut().filter(|_| self.form == Form::Tree)
     }
 
+    /// The diagram shown, while it is.
+    pub fn chart(&self) -> Option<&Chart> {
+        self.chart.as_ref().filter(|_| self.form == Form::Diagram)
+    }
+
+    pub fn chart_mut(&mut self) -> Option<&mut Chart> {
+        self.chart.as_mut().filter(|_| self.form == Form::Diagram)
+    }
+
+    /// Whether it is a drawing that could not be drawn: the text it is of
+    /// is shown for it.
+    pub fn is_undrawn(&self) -> bool {
+        let drawing = self.chart.as_ref().map(|chart| &chart.drawing);
+        matches!(drawing, Some(Drawing::Mermaid { failed: true, .. }))
+    }
+
+    /// The ways a file of its kind can be shown, in the order they are
+    /// offered — one this file cannot be among them. None for a file that
+    /// is shown one way.
+    pub fn forms(&self) -> &'static [Form] {
+        use Form::{Diagram, Source, Table, Tree};
+        match self.origin {
+            Origin::Rows | Origin::Env | Origin::Log => &[Table, Source],
+            Origin::Json | Origin::JsonLines => &[Tree, Table, Source],
+            Origin::Yaml | Origin::Toml => &[Tree, Source],
+            Origin::Lock if self.tree.is_some() => &[Table, Tree, Source],
+            Origin::Lock => &[Table, Source],
+            Origin::Database => &[Table, Diagram],
+            Origin::Archive => &[Tree, Table],
+            Origin::Model if self.chart.is_some() => &[Diagram, Table],
+            Origin::Model => &[],
+            Origin::Workflow | Origin::Compose => &[Diagram, Tree, Source],
+            Origin::Sql | Origin::Mermaid => &[Diagram, Source],
+        }
+    }
+
     /// Whether it can be shown in `form`.
     pub fn has(&self, form: Form) -> bool {
         match form {
+            Form::Diagram => self.chart.is_some() && !self.is_undrawn(),
             Form::Table => !self.sheets.is_empty(),
             Form::Tree => self.tree.is_some(),
             Form::Source => true,
@@ -297,10 +632,22 @@ impl Data {
             }
             for row in 0..sheet.rows() {
                 for column in 0..columns {
-                    let cell = sheet.cell(row, column);
-                    if !cell.is_blank() && !matcher.ranges(cell.text).is_empty() {
+                    let (said, _) = sheet.seen(row, column);
+                    if !said.is_empty()
+                        && !sheet.is_hidden((row, column))
+                        && !matcher.ranges(&said).is_empty()
+                    {
                         out.push((row + 1, column, 0));
                     }
+                }
+            }
+        } else if let Some(map) = self.chart().and_then(Chart::cards) {
+            // A card by its name, or by a line of it.
+            for (n, node) in map.nodes.iter().enumerate() {
+                let says = |text: &str| !matcher.ranges(text).is_empty();
+                let lines = &node.fields;
+                if says(&node.label) || lines.iter().any(|f| says(&f.name) || says(&f.ty)) {
+                    out.push((n, 0, 0));
                 }
             }
         } else if let Some(tree) = self.tree() {
@@ -328,13 +675,19 @@ impl Data {
                 let sheet = self.table()?;
                 let (row, _) = sheet.pick?.head;
                 match (&self.tree, sheet.line(row)) {
+                    (_, Some(line)) => Some(line),
                     // A record of a list is on the line it begins on.
-                    (Some(tree), _) => {
+                    (Some(tree), None) => {
                         let id = tree.json.children(ROOT).nth(sheet.table_row(row))?;
                         Some(tree.json.line(id))
                     }
-                    (None, line) => line,
+                    (None, None) => None,
                 }
+            }
+            Form::Diagram => {
+                let chart = self.chart()?;
+                let line = chart.cards()?.nodes.get(chart.pick?)?.line;
+                line.checked_sub(1)
             }
             Form::Tree => {
                 let tree = self.tree()?;
@@ -349,7 +702,8 @@ impl Data {
     pub fn go_to_line(&mut self, line: usize) -> Option<usize> {
         match self.form {
             Form::Table => {
-                let row = match &self.tree {
+                let has_lines = self.table().is_some_and(Sheet::has_lines);
+                let row = match self.tree.as_ref().filter(|_| !has_lines) {
                     Some(tree) => {
                         let mut id = tree.json.at_line(line);
                         while let Some(parent) = tree.json.parent(id).filter(|&p| p != ROOT) {
@@ -374,6 +728,14 @@ impl Data {
                 let id = tree.json.at_line(line);
                 // The whole has no row of its own: its first value's.
                 tree.go_to(if id == ROOT { ROOT + 1 } else { id })
+            }
+            Form::Diagram => {
+                let chart = self.chart_mut()?;
+                match chart.card_on_line(line) {
+                    Some(card) => chart.go_to(card),
+                    None => chart.pick = None,
+                }
+                None
             }
             Form::Source => None,
         }
@@ -403,9 +765,102 @@ impl Data {
         if let (Some(tree), Some(old)) = (&mut self.tree, &was.tree) {
             tree.carry(old);
         }
+        if let (Some(chart), Some(old)) = (&mut self.chart, &was.chart) {
+            chart.carry(old);
+        }
         self.kept_scroll = was.kept_scroll.clone();
         self.room = was.room;
     }
+}
+
+impl Chart {
+    fn carry(&mut self, old: &Chart) {
+        (self.fitted, self.focused) = (old.fitted, old.focused);
+        match (&mut self.drawing, &old.drawing) {
+            (Drawing::Cards(map), Drawing::Cards(was)) => {
+                let picked = old.pick.and_then(|n| was.nodes.get(n));
+                self.pick = picked.and_then(|card| {
+                    let same = |node: &clew_protocol::MapNode| {
+                        node.label == card.label && node.kind == card.kind
+                    };
+                    map.nodes.iter().position(same)
+                });
+            }
+            // What was drawn stays until this is.
+            (
+                Drawing::Mermaid { key, before, .. },
+                Drawing::Mermaid {
+                    key: was,
+                    before: shown,
+                    failed,
+                },
+            ) if key != was => *before = if *failed { *shown } else { Some(*was) },
+            (
+                Drawing::Mermaid { before, failed, .. },
+                Drawing::Mermaid {
+                    before: shown,
+                    failed: did,
+                    ..
+                },
+            ) => (*before, *failed) = (*shown, *did),
+            _ => {}
+        }
+    }
+}
+
+/// `table`'s own name and its columns', said in the reader's language: for
+/// one whose names are Clew's and not the file's.
+fn named_here(table: &mut Table) {
+    let here = |name: &str| -> Option<&'static str> {
+        Some(match name {
+            "Name" => tr!("Name"),
+            "Value" => tr!("Value"),
+            "Comment" => tr!("Comment"),
+            "Package" => tr!("Package"),
+            "Version" => tr!("Version"),
+            "Used By" => tr!("Used By"),
+            "From" => tr!("From"),
+            "Time" => tr!("Time"),
+            "Level" => tr!("Level"),
+            "Message" => tr!("Message"),
+            "Size" => tr!("Size"),
+            "Packed" => tr!("Packed"),
+            "Modified" => tr!("Modified"),
+            "Type" => tr!("Type"),
+            "Shape" => tr!("Shape"),
+            "Parameters" => tr!("Parameters"),
+            "Operator" => tr!("Operator"),
+            "Inputs" => tr!("Inputs"),
+            "Outputs" => tr!("Outputs"),
+            "Attributes" => tr!("Attributes"),
+            "Packages" => tr!("Packages"),
+            "Several Versions" => tr!("Several Versions"),
+            "All" => tr!("All"),
+            "Errors" => tr!("Errors"),
+            "Warnings" => tr!("Warnings"),
+            "Tensors" => tr!("Tensors"),
+            "Details" => tr!("Details"),
+            "Nodes" => tr!("Nodes"),
+            "Values" => tr!("Values"),
+            _ => return None,
+        })
+    };
+    if let Some(name) = here(&table.name) {
+        table.name = name.to_string();
+    }
+    for column in &mut table.columns {
+        if let Some(name) = here(&column.name) {
+            column.name = name.to_string();
+        }
+    }
+}
+
+/// How large a cell of a size says something is, as it is read; nothing
+/// for what has none.
+fn seen_size(cell: Cell<'_>) -> String {
+    cell.text
+        .parse()
+        .map_or(String::new(), crate::ui::human_size)
 }
 
 /// Whether a list of records reads well across: few enough columns, most of
@@ -432,7 +887,23 @@ enum Rows {
     Lines(Arc<[u32]>),
     /// One after the other, from this.
     From(usize),
+    /// As the table itself numbers them, by no line of a file.
+    Own,
 }
+
+/// The values of a column shown only when asked for: what a program is
+/// given to keep.
+#[derive(Debug, Clone)]
+struct Hidden {
+    column: usize,
+    /// Which rows' are, and which of them the reader has asked to see.
+    rows: Arc<[bool]>,
+    shown: Vec<bool>,
+}
+
+/// What stands for a value that is hidden: as long for each, so that it
+/// says nothing of it.
+pub const DOTS: &str = "••••••••";
 
 /// A cell's row, as shown, and column.
 pub type Spot = (usize, usize);
@@ -485,6 +956,8 @@ pub struct Sort {
 pub struct Sum {
     pub count: usize,
     pub sum: f64,
+    /// Whether they are sizes, in bytes.
+    pub sizes: bool,
 }
 
 /// A table, and where the reader is in it.
@@ -497,6 +970,7 @@ pub struct Sheet {
     /// The columns of numbers, set at their right.
     numeric: Vec<bool>,
     order: Option<Arc<Vec<u32>>>,
+    hidden: Option<Hidden>,
     pub sorted: Option<Sort>,
     pub pick: Option<Pick>,
 }
@@ -531,6 +1005,7 @@ impl Sheet {
             widths: Vec::new(),
             numeric: Vec::new(),
             order: None,
+            hidden: None,
             sorted: None,
             pick: None,
         };
@@ -545,6 +1020,14 @@ impl Sheet {
             sheet.numeric.push(numeric);
         }
         sheet
+    }
+
+    /// Open `column` as wide as one alone is.
+    fn give_room(&mut self, column: usize) {
+        let (widest, _) = self.measure(column);
+        if let Some(width) = self.widths.get_mut(column) {
+            *width = widest.clamp(COLUMN_LEAST, LONE_COLUMN_MOST);
+        }
     }
 
     /// How wide `column`'s widest cell is, of those looked at, and whether
@@ -566,9 +1049,16 @@ impl Sheet {
             if cell.kind == CellKind::Null {
                 continue;
             }
-            widest = widest.max(cols_upto(cell.text, FITTED_MOST as usize));
+            let said = match cell.kind {
+                CellKind::Size => seen_size(cell).into(),
+                // By its first line: a cell is one.
+                _ => std::borrow::Cow::Borrowed(cell.text.lines().next().unwrap_or_default()),
+            };
+            widest = widest.max(cols_upto(&said, FITTED_MOST as usize));
             match cell.kind {
-                CellKind::Number | CellKind::Error => numbers += 1,
+                CellKind::Number | CellKind::Size => numbers += 1,
+                // What came to nothing among numbers; a log's word is one.
+                CellKind::Error if cell.text.starts_with('#') => numbers += 1,
                 _ if cell.is_blank() => {}
                 _ => others += 1,
             }
@@ -606,6 +1096,13 @@ impl Sheet {
         }
     }
 
+    /// Pick row `at` of the table, wherever it is shown.
+    pub fn go_to_row(&mut self, at: usize) -> Option<Spot> {
+        let row = self.shown_row(at)?;
+        self.pick_at((row, 0), false);
+        Some((row, 0))
+    }
+
     /// The last row that begins on `line` of the file or before it.
     fn row_on_line(&self, line: usize) -> Option<usize> {
         let Rows::Lines(lines) = &self.numbered else {
@@ -618,6 +1115,59 @@ impl Sheet {
     /// The cell shown at `row` and `column`.
     pub fn cell(&self, row: usize, column: usize) -> Cell<'_> {
         self.table.cell(self.table_row(row) + self.first(), column)
+    }
+
+    /// The cell shown at `row` and `column` as it is read there: what it
+    /// says, or what stands for it.
+    pub fn seen(&self, row: usize, column: usize) -> (std::borrow::Cow<'_, str>, CellKind) {
+        let cell = self.cell(row, column);
+        if self.is_hidden((row, column)) {
+            return (DOTS.into(), CellKind::Null);
+        }
+        match cell.kind {
+            CellKind::Size => (seen_size(cell).into(), cell.kind),
+            _ => (cell.text.into(), cell.kind),
+        }
+    }
+
+    /// Whether the value at `spot` is one to ask for, and is not asked for.
+    pub fn is_hidden(&self, spot: Spot) -> bool {
+        self.keeps(spot).is_some_and(|shown| !shown)
+    }
+
+    /// Whether the value at `spot`, one to ask for, is shown: `None` for
+    /// any other.
+    pub fn keeps(&self, (row, column): Spot) -> Option<bool> {
+        let hidden = self.hidden.as_ref().filter(|of| of.column == column)?;
+        let at = self.table_row(row);
+        hidden.rows.get(at)?.then(|| hidden.shown[at])
+    }
+
+    /// Show the value at `spot`, or hide it again: whether there is one to.
+    pub fn toggle_hidden(&mut self, spot: Spot) -> bool {
+        let Some(shown) = self.keeps(spot) else {
+            return false;
+        };
+        let at = self.table_row(spot.0);
+        if let Some(hidden) = &mut self.hidden {
+            hidden.shown[at] = !shown;
+        }
+        true
+    }
+
+    /// Whether every value there is to ask for is shown: `None` where there
+    /// is none.
+    pub fn all_shown(&self) -> Option<bool> {
+        let hidden = self.hidden.as_ref()?;
+        let mut asked = hidden.rows.iter().zip(&hidden.shown);
+        Some(asked.all(|(&is, &shown)| !is || shown))
+    }
+
+    /// Show every value there is to ask for, or none.
+    pub fn show_hidden(&mut self, show: bool) {
+        if let Some(hidden) = &mut self.hidden {
+            hidden.shown.fill(show);
+        }
     }
 
     /// What `column` is called: by the file, or by its letters.
@@ -650,22 +1200,28 @@ impl Sheet {
         match &self.numbered {
             Rows::Lines(lines) => lines.get(at).map_or(at, |&line| line as usize) + 1,
             Rows::From(first) => at + first,
+            Rows::Own => self.table.numbers.get(at).map_or(at, |&n| n as usize),
         }
+    }
+
+    fn has_lines(&self) -> bool {
+        matches!(self.numbered, Rows::Lines(_))
     }
 
     /// The line `row` begins on, from 0, where the file has lines.
     fn line(&self, row: usize) -> Option<usize> {
         match &self.numbered {
             Rows::Lines(_) => Some(self.number(row) - 1),
-            Rows::From(_) => None,
+            Rows::From(_) | Rows::Own => None,
         }
     }
 
     /// The greatest number a row has: what the column of them is as wide as.
     fn last_number(&self) -> usize {
         match &self.numbered {
-            Rows::Lines(lines) => lines.last().map_or(0, |&line| line as usize) + 1,
+            Rows::Lines(lines) => lines.iter().max().map_or(0, |&line| line as usize) + 1,
             Rows::From(first) => self.table.row_count() + first,
+            Rows::Own => self.table.numbers.last().map_or(0, |&n| n as usize),
         }
     }
 
@@ -709,7 +1265,7 @@ impl Sheet {
     /// Make `column` as wide as its longest cell.
     pub fn fit_column(&mut self, column: usize) {
         let widest = (0..self.rows())
-            .map(|row| cols_upto(self.cell(row, column).text, FITTED_MOST as usize))
+            .map(|row| cols_upto(&self.seen(row, column).0, FITTED_MOST as usize))
             .max()
             .unwrap_or(0);
         let named = self.measure(column).0;
@@ -832,19 +1388,24 @@ impl Sheet {
         if rows.len().saturating_mul(columns.len()) > MOST {
             return None;
         }
-        let (mut count, mut sum) = (0, 0.0);
+        let (mut count, mut sum, mut sizes) = (0, 0.0, 0);
         for row in rows {
             for column in columns.clone() {
                 let cell = self.cell(row, column);
-                if cell.kind == CellKind::Number
+                if matches!(cell.kind, CellKind::Number | CellKind::Size)
                     && let Some(value) = value_of(cell.text)
                 {
                     count += 1;
+                    sizes += usize::from(cell.kind == CellKind::Size);
                     sum += value;
                 }
             }
         }
-        (count > 1).then_some(Sum { count, sum })
+        (count > 1).then_some(Sum {
+            count,
+            sum,
+            sizes: sizes == count,
+        })
     }
 
     /// Show the rows in the order of `sort`, the cell picked still picked.
@@ -873,6 +1434,14 @@ impl Sheet {
     fn carry(&mut self, old: &Sheet) {
         if self.columns() == old.columns() {
             self.widths = old.widths.clone();
+        }
+        // What was asked for is shown still, by the name it has.
+        if let (Some(hidden), Some(was)) = (&mut self.hidden, &old.hidden) {
+            for (at, shown) in hidden.shown.iter_mut().enumerate() {
+                let name = self.table.cell(at, 0).text;
+                let mut before = was.shown.iter().enumerate().filter(|(_, shown)| **shown);
+                *shown = before.any(|(row, _)| old.table.cell(row, 0).text == name);
+            }
         }
         if let Some(sort) = old.sorted.filter(|sort| sort.column < self.columns()) {
             self.set_order(Some(sort));
@@ -911,7 +1480,7 @@ impl<'a> SortKey<'a> {
             return SortKey::None;
         }
         match cell.kind {
-            CellKind::Number => value_of(cell.text)
+            CellKind::Number | CellKind::Size => value_of(cell.text)
                 .filter(|value| !value.is_nan())
                 .map_or(SortKey::None, SortKey::Number),
             _ => SortKey::Text(cell.text, cell.text.to_lowercase()),
@@ -1551,7 +2120,8 @@ mod tests {
             sheet.sum(),
             Some(Sum {
                 count: 5,
-                sum: 19.0
+                sum: 19.0,
+                sizes: false,
             })
         );
         sheet.pick_row(1, false);
@@ -1735,6 +2305,235 @@ mod tests {
         assert!(of("a.CSV", "a,b\n1,2\n"));
     }
 
+    fn sample(name: &str) -> Data {
+        use clew_core::filekind::{Shown, read};
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/clew-core/tests/fixtures")
+            .join(name);
+        let file = std::fs::File::open(&path).unwrap();
+        match read(file, &path, 4 * 1024 * 1024).unwrap().1 {
+            Shown::Tables(sheets) => Data::of_tables(sheets),
+            _ => panic!("{name} holds no tables"),
+        }
+    }
+
+    #[test]
+    fn yaml_and_toml_are_trees() {
+        let yaml = data("a.yaml", "# one\na:\n  b: [1, 2]\nc: text\n");
+        assert_eq!((yaml.origin, yaml.form), (Origin::Yaml, Form::Tree));
+        assert_eq!(yaml.forms(), [Form::Tree, Form::Source]);
+        let toml = data("Cargo.toml", "[package]\nname = \"a\"\n");
+        assert_eq!((toml.origin, toml.form), (Origin::Toml, Form::Tree));
+        // A template is no YAML until it is filled in.
+        let template = Arc::new("a: {{ b }}\n{{- if c }}\nd: 1\n".to_string());
+        assert!(Data::of_text(Path::new("a.yaml"), &template).is_none());
+    }
+
+    #[test]
+    fn an_env_files_secrets_are_hidden_until_asked_for() {
+        let text =
+            "PORT=3000\nKEY=made_up_51HxYzAbCdEfGh\n# why\nDATABASE_URL=postgres://u:p@h/db\n";
+        let mut env = data(".env", text);
+        assert_eq!((env.origin, env.form), (Origin::Env, Form::Table));
+        let sheet = env.table_mut().unwrap();
+        let said = |sheet: &Sheet, row| sheet.seen(row, 1).0.into_owned();
+        assert_eq!(said(sheet, 0), "3000");
+        assert_eq!(said(sheet, 1), DOTS);
+        assert_eq!(sheet.keeps((0, 1)), None, "a port is no secret");
+        assert_eq!(sheet.keeps((1, 0)), None, "a name is none");
+        assert_eq!(sheet.all_shown(), Some(false));
+        // Nothing found in what is not to be seen, and a copy is the value.
+        assert!(env.find(&matcher("made_up")).is_empty());
+        let sheet = env.table_mut().unwrap();
+        sheet.pick_at((1, 1), false);
+        assert_eq!(sheet.copied().unwrap(), "made_up_51HxYzAbCdEfGh");
+        assert!(sheet.toggle_hidden((1, 1)) && !sheet.toggle_hidden((0, 1)));
+        assert_eq!(said(sheet, 1), "made_up_51HxYzAbCdEfGh");
+        assert_eq!(said(sheet, 2), DOTS);
+        assert_eq!(env.find(&matcher("made_up")), [(2, 1, 0)]);
+        // The file written again, a line before it: shown still, by name.
+        let mut now = data(".env", &format!("DEBUG=1\n{text}"));
+        now.carry(&env);
+        assert_eq!(said(now.table().unwrap(), 2), "made_up_51HxYzAbCdEfGh");
+        assert_eq!(said(now.table().unwrap(), 3), DOTS);
+        let sheet = now.table_mut().unwrap();
+        sheet.show_hidden(true);
+        assert_eq!(sheet.all_shown(), Some(true));
+        assert_eq!(said(sheet, 3), "postgres://u:p@h/db");
+        // A line of it, from 0: past the comment.
+        sheet.pick_at((3, 0), false);
+        assert_eq!(now.line(), Some(4));
+    }
+
+    #[test]
+    fn a_lock_file_is_its_packages_and_the_tree_it_is() {
+        let text = "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"b\"\nversion = \"2.0.0\"\ndependencies = [\"a\"]\n";
+        let mut lock = data("Cargo.lock", text);
+        assert_eq!((lock.origin, lock.form), (Origin::Lock, Form::Table));
+        assert_eq!(lock.forms(), [Form::Table, Form::Tree, Form::Source]);
+        assert_eq!(lock.sheets[0].cell(1, 0).text, "b");
+        lock.table_mut().unwrap().pick_at((1, 0), false);
+        let line = lock.line().unwrap();
+        assert_eq!(line, 6, "where it begins");
+        // To its tree, at the same package.
+        lock.show(Form::Tree, 0, (0.0, 0.0));
+        lock.go_to_line(line).unwrap();
+        assert_eq!(lock.line(), Some(line));
+    }
+
+    #[test]
+    fn a_logs_levels_are_marked_and_its_errors_set_apart() {
+        let text = "2026-12-17 10:00:00 INFO up\n2026-12-17 10:00:01 WARN slow\n2026-12-17 10:00:02 ERROR down\n  at main\n";
+        let mut log = data("a.log", text);
+        assert_eq!((log.origin, log.sheets.len()), (Origin::Log, 3));
+        let level = |log: &Data, row| log.table().unwrap().seen(row, 1).1;
+        assert_eq!(level(&log, 1), CellKind::Warning);
+        assert_eq!(level(&log, 2), CellKind::Error);
+        assert!(!log.table().unwrap().is_numeric(1), "its words stand left");
+        log.show(Form::Table, 1, (0.0, 0.0));
+        assert_eq!(log.table().unwrap().rows(), 2, "with what it says under it");
+        log.table_mut().unwrap().pick_at((0, 0), false);
+        assert_eq!(log.line(), Some(2), "by the line of the file");
+    }
+
+    #[test]
+    fn a_database_is_its_tables_and_what_joins_them() {
+        let mut shop = sample("sqlite/shop.db");
+        assert_eq!((shop.origin, shop.form), (Origin::Database, Form::Table));
+        assert!(shop.has(Form::Diagram));
+        shop.show(Form::Diagram, 0, (0.0, 0.0));
+        let map = shop.chart().unwrap().cards().unwrap().clone();
+        for (card, node) in map.nodes.iter().enumerate() {
+            match shop.place_of(card, None) {
+                Some(CardPlace::Cell { sheet, row: 0 }) => {
+                    assert_eq!(shop.sheets[sheet].table.name, node.label)
+                }
+                place => assert_eq!((place, node.kind.as_str()), (None, "view")),
+            }
+        }
+        assert!(shop.line().is_none(), "it has no lines");
+    }
+
+    #[test]
+    fn a_models_step_is_its_row() {
+        let net = sample("models/net.onnx");
+        assert_eq!((net.origin, net.form), (Origin::Model, Form::Diagram));
+        assert_eq!(net.forms(), [Form::Diagram, Form::Table]);
+        let map = net.chart().unwrap().cards().unwrap().clone();
+        for (card, node) in map.nodes.iter().enumerate() {
+            let Some(CardPlace::Cell { sheet, row }) = net.place_of(card, None) else {
+                panic!("{} has no row", node.label);
+            };
+            let cell = |column| net.sheets[sheet].cell(row, column).text;
+            match node.kind.as_str() {
+                "op" => assert_eq!(cell(0), node.label),
+                _ => assert!(cell(1).contains(&node.label), "{}", node.label),
+            }
+        }
+        let weights = sample("models/small.safetensors");
+        assert_eq!(weights.form, Form::Table);
+        assert!(weights.forms().is_empty(), "shown one way");
+    }
+
+    #[test]
+    fn a_script_of_tables_is_their_diagram_and_one_of_one_is_a_script() {
+        let two = "CREATE TABLE a (id int primary key);\nCREATE TABLE b (\n  id int,\n  a int references a(id)\n);\n";
+        let mut sql = data("schema.sql", two);
+        assert_eq!((sql.origin, sql.form), (Origin::Sql, Form::Diagram));
+        assert!(!sql.text_first);
+        let map = sql.chart().unwrap().cards().unwrap().clone();
+        let b = map.nodes.iter().position(|n| n.label == "b").unwrap();
+        assert_eq!(sql.place_of(b, None), Some(CardPlace::Line(1)));
+        assert_eq!(sql.place_of(b, Some(1)), Some(CardPlace::Line(3)));
+        // Gone to by a line of it, its card is picked.
+        sql.go_to_line(3);
+        assert_eq!(sql.chart().unwrap().pick, Some(b));
+        assert_eq!(sql.line(), Some(1));
+        assert!(data("one.sql", "CREATE TABLE a (id int);").text_first);
+        let query = Arc::new("SELECT 1;".to_string());
+        assert!(Data::of_text(Path::new("q.sql"), &query).is_none());
+    }
+
+    #[test]
+    fn a_workflow_is_its_jobs_and_a_compose_file_its_services() {
+        let ci = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make\n  test:\n    needs: build\n    steps:\n      - run: make test\n";
+        let mut ci = data(".github/workflows/ci.yml", ci);
+        assert_eq!((ci.origin, ci.form), (Origin::Workflow, Form::Diagram));
+        assert_eq!(ci.forms(), [Form::Diagram, Form::Tree, Form::Source]);
+        let chart = ci.chart_mut().unwrap();
+        assert!(chart.has_line(2) && chart.has_line(0) && !chart.has_line(5));
+        ci.go_to_line(7);
+        let map = ci.chart().unwrap().cards().unwrap().clone();
+        let test = map.nodes.iter().position(|n| n.label == "test");
+        assert_eq!(ci.chart().unwrap().pick, test);
+        // Written again with a job more, it is still the one picked.
+        let mut now = data(
+            ".github/workflows/ci.yml",
+            "on: push\njobs:\n  lint:\n    steps: []\n  test:\n    steps: []\n",
+        );
+        now.carry(&ci);
+        let chart = now.chart().unwrap();
+        let picked = &chart.cards().unwrap().nodes[chart.pick.unwrap()];
+        assert_eq!(picked.label, "test");
+        let compose =
+            "services:\n  web:\n    image: a\n    depends_on: [db]\n  db:\n    image: postgres\n";
+        let compose = data("docker-compose.yml", compose);
+        assert_eq!(compose.origin, Origin::Compose);
+        // One of nothing to run is its tree.
+        let empty = data(".github/workflows/a.yml", "name: a\n");
+        assert_eq!((empty.origin, empty.form), (Origin::Yaml, Form::Tree));
+    }
+
+    #[test]
+    fn an_archive_is_a_tree_of_its_files() {
+        let mut files = Table::of_columns("Files", &["Name", "Size", "Packed", "Modified"]);
+        for (name, size) in [("src/a.rs", "1536"), ("readme.md", "12"), ("empty/", "")] {
+            files.push(name, CellKind::Text);
+            match size {
+                "" => files.push("", CellKind::Null),
+                size => files.push(size, CellKind::Size),
+            }
+            files.end_row();
+        }
+        let mut zip = Data::of_tables(Sheets::of(Holds::Archive, vec![files]));
+        assert_eq!((zip.origin, zip.form), (Origin::Archive, Form::Tree));
+        let tree = zip.tree().unwrap();
+        let said: Vec<String> = (1..5).map(|id| tree.json.path(id)).collect();
+        assert_eq!(said, ["empty", "src", "src/a.rs", "readme.md"]);
+        assert_eq!(tree.json.written(3), "2 KB");
+        zip.show(Form::Table, 0, (0.0, 0.0));
+        let sheet = zip.table_mut().unwrap();
+        assert_eq!(sheet.seen(0, 1).0, "2 KB");
+        assert!(sheet.is_numeric(1));
+        sheet.pick_column(1);
+        let sum = sheet.sum().unwrap();
+        assert_eq!((sum.sum, sum.sizes), (1548.0, true));
+        // By how large they are, not by what is read there.
+        zip.sort(1);
+        assert_eq!(column(&zip, 0)[..2], ["readme.md", "src/a.rs"]);
+    }
+
+    #[test]
+    fn mermaid_is_drawn_and_what_cannot_be_is_its_text() {
+        let mut was = data("a.mmd", "graph TD; A-->B\n");
+        assert_eq!((was.origin, was.form), (Origin::Mermaid, Form::Diagram));
+        assert!(!was.is_undrawn() && was.has(Form::Diagram));
+        // Written again: what was drawn stays until this is.
+        let mut now = data("a.mmd", "graph TD; A-->C\n");
+        now.carry(&was);
+        let Drawing::Mermaid { before, .. } = now.chart().unwrap().drawing else {
+            panic!("a drawing");
+        };
+        assert!(before.is_some());
+        if let Some(Drawing::Mermaid { failed, .. }) = was.chart.as_mut().map(|c| &mut c.drawing) {
+            *failed = true;
+        }
+        assert!(was.is_undrawn() && !was.has(Form::Diagram));
+        let mut mended = data("a.mmd", "graph TD; A-->D\n");
+        mended.carry(&was);
+        assert!(!mended.is_undrawn());
+    }
+
     /// Every data file under `CLEW_TEST_DATA_SWEEP`, read as the app reads
     /// it: none panics, JSON another reader takes is a tree here and the
     /// other way round, a table's rows are all there, and everything can be
@@ -1747,7 +2546,43 @@ mod tests {
             return;
         };
         let kinds = [
-            "csv", "tsv", "json", "jsonl", "ndjson", "geojson", "jsonc", "xlsx", "xlsm", "parquet",
+            "csv",
+            "tsv",
+            "json",
+            "jsonl",
+            "ndjson",
+            "geojson",
+            "jsonc",
+            "xlsx",
+            "xlsm",
+            "parquet",
+            "yaml",
+            "yml",
+            "toml",
+            "sql",
+            "log",
+            "lock",
+            "zip",
+            "jar",
+            "whl",
+            "tar",
+            "tgz",
+            "gz",
+            "bz2",
+            "xz",
+            "zst",
+            "db",
+            "sqlite",
+            "sqlite3",
+            "onnx",
+            "safetensors",
+            "gguf",
+            "pt",
+            "pth",
+            "npy",
+            "npz",
+            "pkl",
+            "mmd",
         ];
         let mut counts = std::collections::BTreeMap::<String, [usize; 4]>::new();
         let matcher = PreviewMatcher::of_search(&clew_core::search::SearchOptions {
@@ -1767,10 +2602,12 @@ mod tests {
                     continue;
                 }
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                if !kind.is_file() || !kinds.contains(&ext) {
+                let named = envfile::is_env(&path) || lockfiles::is_lock(&path);
+                if !kind.is_file() || !(named || kinds.contains(&ext)) {
                     continue;
                 }
                 let of = counts.entry(ext.to_string()).or_default();
+                let started = std::time::Instant::now();
                 let Ok(file) = std::fs::File::open(&path) else {
                     continue;
                 };
@@ -1807,8 +2644,26 @@ mod tests {
                 }
                 let Some(mut data) = data else {
                     of[1] += 1;
+                    println!("TEXT\t{}", path.display());
                     continue;
                 };
+                let took = started.elapsed();
+                if took.as_millis() > 1_500 {
+                    println!("SLOW\t{took:?}\t{}", path.display());
+                }
+                println!(
+                    "READ\t{:?}\t{}\t{}",
+                    data.origin,
+                    data.sheets.len(),
+                    path.display()
+                );
+                if let Some(map) = data.chart.as_ref().and_then(Chart::cards).cloned() {
+                    assert!(map.is_well_formed(), "{}", path.display());
+                    let _ = crate::ui::card_beside(&map, None, (1.0, 0.0));
+                    for card in 0..map.nodes.len().min(50) {
+                        let _ = data.place_of(card, Some(0));
+                    }
+                }
                 of[0] += 1;
                 data.fit(8.0);
                 let _ = data.find(&matcher);

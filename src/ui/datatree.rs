@@ -14,6 +14,7 @@ use super::*;
 use crate::app::data::{DataMsg, MenuOf};
 use crate::editor::data::{self, CELL_PAD, TREE_MARK, TREE_PAD, TREE_STEP, TREE_TOP, Tree};
 use crate::find::FindState;
+use clew_core::conftree::Syntax;
 use clew_core::jsontree::{Id, Kind, Piece, ROOT};
 
 /// The side of the mark that opens a row.
@@ -368,6 +369,19 @@ impl DataTree<'_> {
         }
         let kind = json.kind(id);
         let mark = theme::dim();
+        if json.syntax() == Some(Syntax::Files) {
+            let name = data::one_line(&json.key(id).unwrap_or_default(), 200);
+            let tint = self.find_tint(id, 0);
+            pen.write(renderer, &name, theme::code_fg(), tint);
+            match kind.holds() {
+                true => pen.write(renderer, "/", mark, None),
+                false => {
+                    pen.x += 2.0 * self.char_w;
+                    pen.write(renderer, json.written(id), mark, self.find_tint(id, 1));
+                }
+            }
+            return;
+        }
         // Its name — or, in a list, its place there.
         if let Some(key) = json.key(id) {
             let tint = self.find_tint(id, 0);

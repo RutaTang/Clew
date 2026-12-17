@@ -143,6 +143,8 @@ pub enum Glyph {
     // Graph-map header
     List,
     Cube,
+    /// A box with its lid on: files packed in one.
+    Archive,
     Pause,
     Play,
     Book,
@@ -191,6 +193,10 @@ pub enum Glyph {
     FindMeaning,
     /// The reading trail: two stops joined by a winding path.
     Route,
+    /// A file as its diagram: a box, and two it leads to.
+    Diagram,
+    /// Values hidden until they are asked for: a field of dots.
+    Hidden,
     /// A value's flow: a path that bends back on itself to an arrow.
     Flow,
     /// What the reader shows (the View menu).
@@ -793,6 +799,20 @@ fn body(g: Glyph) -> &'static str {
         Minus => "<path d='M5 12h14'/>",
         // At 90%, its line kept: from edge to edge of the grid it stood
         // larger than the strip's boxes round it.
+        // 18.5 across and 17 high, as the table beside it is.
+        Diagram => {
+            "<rect x='2.75' y='8.5' width='7' height='7' rx='1.75'/>\
+             <rect x='14.75' y='3.5' width='6.5' height='6.5' rx='1.75'/>\
+             <rect x='14.75' y='14' width='6.5' height='6.5' rx='1.75'/>\
+             <path d='M9.75 12H12.25'/>\
+             <path d='M14.75 6.75H13.75a1.5 1.5 0 0 0-1.5 1.5V15.75a1.5 1.5 0 0 0 1.5 1.5H14.75'/>"
+        }
+        Hidden => {
+            "<rect x='2.5' y='6' width='19' height='12' rx='2.5'/>\
+             <circle cx='7.5' cy='12' r='1.35' fill='STROKE' stroke='none'/>\
+             <circle cx='12' cy='12' r='1.35' fill='STROKE' stroke='none'/>\
+             <circle cx='16.5' cy='12' r='1.35' fill='STROKE' stroke='none'/>"
+        }
         Network => {
             "<g transform='translate(12 12) scale(0.9) translate(-12 -12)' stroke-width='2.111'>\
              <rect x='16' y='16' width='6' height='6' rx='1'/><rect x='2' y='16' width='6' height='6' rx='1'/>\
@@ -841,6 +861,10 @@ fn body(g: Glyph) -> &'static str {
         }
         // The plugins' icons, each within 19 of the grid as the strip's
         // own are, drawn in its line.
+        Archive => {
+            "<rect x='2.75' y='4' width='18.5' height='4.75' rx='1.25'/>\
+             <path d='M4.5 8.75V18a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8.75'/><path d='M10 12.75h4'/>"
+        }
         Database => {
             "<ellipse cx='12' cy='6' rx='7.5' ry='3'/>\
              <path d='M4.5 6v12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6'/>\

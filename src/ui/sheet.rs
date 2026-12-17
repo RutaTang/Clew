@@ -230,16 +230,15 @@ fn folder_shown(app: &App, name: &str, folder: &str) -> String {
     // outputs.
     let wider = |a: &str, b: &str| file_tool_w(a, false).max(file_tool_w(b, false)) + TITLE_SPACING;
     let forms = app.active_viewer().map_or(0.0, |v| {
-        let open_all =
-            super::data::tree_opened(v).map_or(0.0, |_| file_tool_w("", true) + TITLE_SPACING);
+        let own = super::data::own_tool(v).map_or(0.0, |_| file_tool_w("", true) + TITLE_SPACING);
         match super::data::form_count(v) {
-            0 => open_all,
+            0 => own,
             n => {
                 let n = n as f32;
                 n * (file_tool_w("", true) + TROUGH_GAP) - TROUGH_GAP
                     + 2.0 * MARGIN_TABS_TROUGH_PAD
                     + TITLE_SPACING
-                    + open_all
+                    + own
             }
         }
     });
@@ -728,23 +727,17 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
     }
     // A tree's values opened all at once, or closed, beside the choice of
     // how it is read; with none to open it stays, faded.
-    if let Some((any, all)) = super::data::tree_opened(v) {
+    if let Some(own) = super::data::own_tool(v) {
         title = title.push(file_tool(
-            match all {
-                true => Glyph::CollapseAll,
-                false => Glyph::ExpandAll,
+            own.glyph,
+            own.label,
+            match (own.idle, own.lit) {
+                (true, _) => Tool::Faded,
+                (false, true) => Tool::On,
+                (false, false) => Tool::Off,
             },
-            if all {
-                tr!("Collapse All")
-            } else {
-                tr!("Expand All")
-            },
-            if any { Tool::Off } else { Tool::Faded },
             None,
-            Message::Editor(EditorMsg::Data(
-                app.proj.active,
-                crate::app::data::DataMsg::OpenAll(!all),
-            )),
+            Message::Editor(EditorMsg::Data(app.proj.active, own.act)),
             true,
         ));
     }

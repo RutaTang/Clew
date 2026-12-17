@@ -980,6 +980,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
+ "bzip2 0.6.1",
  "clew-protocol",
  "clew-rules",
  "flate2",

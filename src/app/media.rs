@@ -35,7 +35,7 @@ impl From<&str> for Loaded {
 /// The tables `body` is, taken out of it.
 fn tables_of(body: &mut FileBody) -> Option<Data> {
     match body {
-        FileBody::Tables { sheets } => Some(Data::of_tables(std::mem::take(sheets))),
+        FileBody::Tables(sheets) => Some(Data::of_tables(std::mem::take(sheets))),
         _ => None,
     }
 }
@@ -65,7 +65,7 @@ impl App {
     fn media_decoding(&self, abs: &Path, size: u64, body: FileBody) -> (Media, Task<Message>) {
         match body {
             // What they hold goes to the pane as it is.
-            FileBody::Tables { .. } => (Media::new(size, Body::Data), Task::none()),
+            FileBody::Tables(_) => (Media::new(size, Body::Data), Task::none()),
             FileBody::Json { text, whole } => {
                 let media = Media::new(size, Body::Reading);
                 let id = media.id;
@@ -155,14 +155,14 @@ impl App {
         v.data = tables_of(&mut body);
         let (media, decode) = self.media_of(&abs, size, body);
         v.media = Some(media);
+        self.take_form(&mut v);
         self.status.clear();
         // The pane's document is being replaced: any hover in flight is
         // about the file that was there.
         self.invalidate_hover();
         self.forget_gutter_tip(Some(pane));
         self.proj.panes[pane] = Some(v);
-        let scroll =
-            operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y: 0.0 });
+        let scroll = self.opened_at(pane, None, 0.0);
         // What the History view waited for this file to open for — its
         // Diff, a commit of it — is nothing a file that is no text has.
         self.forget_history_open(&abs);
@@ -182,6 +182,7 @@ impl App {
             return Task::none();
         }
         let data = tables_of(&mut body);
+        let follow = self.logs_followed(abs);
         let (media, decode) = self.media_of(abs, size, body);
         for v in self.proj.panes.iter_mut().flatten() {
             if v.abs != abs {
@@ -215,7 +216,7 @@ impl App {
                 }
             }
         }
-        decode
+        Task::batch([decode, self.follow_logs(&follow)])
     }
 
     /// JSON too long to be read on this thread, read: shown in every pane

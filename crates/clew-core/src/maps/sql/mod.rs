@@ -332,6 +332,27 @@ fn name_of(db: &files::Database) -> String {
     }
 }
 
+/// The tables the statements of `text` leave, and how they refer to each
+/// other: one file's, or what a database keeps of how it was made.
+pub fn of_text(text: &str) -> Option<ProjectMap> {
+    let mut schema = Schema::default();
+    schema.apply(&Changes {
+        rel: String::new(),
+        ops: ddl::ops(&files::up_part(text)),
+    });
+    schema_map(&schema, None)
+}
+
+/// The table `statement`, a `CREATE TABLE`, makes.
+pub(crate) fn table_of(statement: &str) -> Option<Table> {
+    let mut schema = Schema::default();
+    schema.apply(&Changes {
+        rel: String::new(),
+        ops: ddl::ops(statement),
+    });
+    schema.tables.into_values().next()
+}
+
 pub fn maps(corpus: &Corpus) -> Vec<ProjectMap> {
     let databases = schemas(corpus);
     let shown: Vec<&(files::Database, Schema)> = databases

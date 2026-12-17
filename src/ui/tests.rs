@@ -2102,7 +2102,13 @@ impl Driven {
     /// `message` through the app, and the widget operations it asks for
     /// run on the window built anew, as the runtime runs them.
     fn deliver(&mut self, app: &mut App, message: Message) {
-        let ops = ready_ops(app.update(message));
+        let task = app.update(message);
+        self.carry_out(app, task);
+    }
+
+    /// Do to the widgets what `task` asks of them now.
+    fn carry_out(&mut self, app: &App, task: iced::Task<Message>) {
+        let ops = ready_ops(task);
         let mut ui = UserInterface::build(
             super::view(app),
             self.size,
@@ -37980,7 +37986,7 @@ fn show_media(app: &mut App, rel: &str, bytes: Vec<u8>) {
             let _ = app.on_pdf_opened(id(app), bytes, pages);
         }
         Shown::Tables(sheets) => {
-            let _ = app.apply_file_data(pane, abs, size, FileBody::Tables { sheets });
+            let _ = app.apply_file_data(pane, abs, size, FileBody::Tables(sheets));
         }
         Shown::Json { text, whole } => {
             let data = crate::editor::data::Data::of_json(&abs, Arc::new(text.clone()), whole);

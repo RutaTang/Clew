@@ -6,7 +6,7 @@ use super::datatable::DataTable;
 use super::datatree::DataTree;
 use super::*;
 use crate::app::data::{DataAct, DataMenu, DataMsg, MenuOf};
-use crate::editor::data::{Data, Form, Origin, Sheet};
+use crate::editor::data::{Chart, Data, Drawing, Form, Origin, Sheet};
 use crate::keymap::Action;
 use iced::widget::column;
 
@@ -35,7 +35,19 @@ pub(crate) fn data_pane<'a>(
     let here = pane == app.proj.active;
     let finding = (here && app.proj.find.open).then_some(&app.proj.find);
     let foot = pill_over_code(app, pane);
+    if let Some(chart) = data.chart() {
+        return chart_pane(app, pane, chart);
+    }
     let table = data.table();
+    if table.is_none() && data.tree().is_none() {
+        // A database of no tables.
+        return container(empty_state(Glyph::Table, tr!("No Tables"), "", None))
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::Center)
+            .align_y(iced::Center)
+            .into();
+    }
     let body: Element<'a, Message> = if let Some(sheet) = table {
         DataTable::new(sheet, pane, app.font_size, app.line_height())
             .active(here && app.code_focused)
@@ -86,14 +98,40 @@ pub(crate) fn data_pane<'a>(
     } else {
         slot()
     };
-    // Against the margin, its rows end at a line: cut where the card beside
-    // them began, they read as running under it.
-    let edge = if table.is_some() && right_panel_shown(app) {
-        super::chrome::down_rule()
-    } else {
-        slot()
+    let edge = match table {
+        Some(_) => margin_edge(app),
+        None => slot(),
     };
     iced::widget::row![column![scroller, sheets].width(Fill).height(Fill), edge].into()
+}
+
+/// The diagram a file is shown as.
+fn chart_pane<'a>(app: &'a App, pane: usize, chart: &'a Chart) -> Element<'a, Message> {
+    let drawn: Element<'a, Message> = match &chart.drawing {
+        Drawing::Cards(map) => super::schema::file_diagram(app, pane, chart, map),
+        Drawing::Mermaid { key, before, .. } => {
+            let svgs = &app.proj.explain.svgs;
+            let drawn = svgs.get(key).or_else(|| svgs.get(before.as_ref()?));
+            match drawn {
+                Some(drawn) => super::drawing::drawing(drawn, chart.fitted),
+                None => space().into(),
+            }
+        }
+    };
+    // Each its own: a diagram, the rows and the tree.
+    let drawn = iced::widget::keyed_column([(u64::MAX - 1, drawn)])
+        .width(Fill)
+        .height(Fill);
+    iced::widget::row![drawn, margin_edge(app)].into()
+}
+
+/// What ends a view at a line against the margin: cut where the card
+/// beside it began, it read as running under it.
+fn margin_edge(app: &App) -> Element<'_, Message> {
+    match right_panel_shown(app) {
+        true => super::chrome::down_rule(),
+        false => slot(),
+    }
 }
 
 /// How tall the strip of a workbook's sheets stands.
@@ -159,12 +197,25 @@ pub(crate) fn data_menu<'a>(app: &'a App, menu: &'a DataMenu) -> Element<'a, Mes
         ..row
     };
     let data = data_on_screen(app);
+    let sheet = data.and_then(Data::table);
     let groups = match menu.of {
-        MenuOf::Cell(_) => vec![
-            vec![keyed(
-                Action::CopySelection,
-                row(Glyph::Copy, tr!("Copy"), DataAct::Copy),
-            )],
+        MenuOf::Cell(spot) => vec![
+            {
+                let copy = keyed(
+                    Action::CopySelection,
+                    row(Glyph::Copy, tr!("Copy"), DataAct::Copy),
+                );
+                match sheet.and_then(|sheet| sheet.keeps(spot)) {
+                    Some(shown) => {
+                        let label = match shown {
+                            true => tr!("Hide Value"),
+                            false => tr!("Show Value"),
+                        };
+                        vec![copy, row(Glyph::Hidden, label, DataAct::Reveal)]
+                    }
+                    None => vec![copy],
+                }
+            },
             vec![
                 row(Glyph::PickRow, tr!("Select Row"), DataAct::SelectRow),
                 row(
@@ -213,12 +264,18 @@ pub(crate) fn data_menu<'a>(app: &'a App, menu: &'a DataMenu) -> Element<'a, Mes
             let holds = data
                 .and_then(Data::tree)
                 .is_some_and(|tree| tree.json.kind(id).holds() && tree.json.count(id) > 0);
-            vec![
-                vec![
-                    keyed(
-                        Action::CopySelection,
-                        row(Glyph::Copy, tr!("Copy Value"), DataAct::Copy),
-                    ),
+            let files = data.is_some_and(|data| data.origin == Origin::Archive);
+            let copy = |label: &'static str| {
+                keyed(
+                    Action::CopySelection,
+                    row(Glyph::Copy, label, DataAct::Copy),
+                )
+            };
+            let copies = match files {
+                // What is copied of a file is where it is.
+                true => vec![copy(tr!("Copy Path"))],
+                false => vec![
+                    copy(tr!("Copy Value")),
                     // A line of many is the whole of its value: it has no
                     // path.
                     Row {
@@ -228,6 +285,9 @@ pub(crate) fn data_menu<'a>(app: &'a App, menu: &'a DataMenu) -> Element<'a, Mes
                         ..row(Glyph::Copy, tr!("Copy Path"), DataAct::CopyPath)
                     },
                 ],
+            };
+            vec![
+                copies,
                 vec![
                     Row {
                         able: holds,
@@ -307,9 +367,13 @@ pub(crate) fn data_facts(v: &Viewer, data: &Data) -> Vec<(String, String)> {
     let mut facts = Vec::new();
     if let Some(sheet) = data.table() {
         if let Some(sum) = sheet.sum() {
-            let average = rounded(sum.sum / sum.count as f64);
+            let said = |value: f64| match sum.sizes {
+                true => super::explain_view::human_size(value as u64),
+                false => rounded(value),
+            };
+            let average = said(sum.sum / sum.count as f64);
             facts.push(still(tr!("Average {n}", n = average)));
-            facts.push(still(tr!("Sum {n}", n = rounded(sum.sum))));
+            facts.push(still(tr!("Sum {n}", n = said(sum.sum))));
         }
         if let Some(pick) = sheet.pick {
             let (rows, columns) = pick.area();
@@ -375,6 +439,12 @@ fn size_of(sheet: &Sheet) -> String {
     };
     let rows = match (sheet.table.whole, sheet.table.total) {
         (true, _) => rows_said(&rows),
+        // The end of a log too long to be read whole.
+        (false, Some(total)) if sheet.table.numbers.first().is_some_and(|&n| n > 1) => tr!(
+            "Last {n} of {total} rows",
+            n = rows,
+            total = thousands(total as usize)
+        ),
         (false, Some(total)) => tr!(
             "First {n} of {total} rows",
             n = rows,
@@ -406,69 +476,111 @@ fn rounded(value: f64) -> String {
 }
 
 /// How a data file may be shown, over it: a table or the text it is, one
-/// press apart — or, of JSON, its tree too. `None` for what is only ever a
-/// table.
+/// press apart — or its tree, or its diagram. `None` for what is only ever
+/// shown one way.
 pub(crate) fn form_switch<'a>(app: &App, v: &'a Viewer) -> Option<Element<'a, Message>> {
     let data = v.data.as_ref()?;
     let pane = app.proj.active;
     let show = move |form: Form| Message::Editor(EditorMsg::Data(pane, DataMsg::Show(form)));
-    let forms: &[(Form, Glyph, &'static str)] = match data.origin {
-        Origin::Rows
-            if v.media.is_some() && !clew_core::tables::delimited::is_delimited(&v.abs) =>
-        {
-            return None;
-        }
-        Origin::Rows => &[
-            (Form::Table, Glyph::Table, tr!("Table")),
-            (Form::Source, Glyph::Note, tr!("Source")),
-        ],
-        _ => &[
-            (Form::Tree, Glyph::Tree, tr!("Tree")),
-            (Form::Table, Glyph::Table, tr!("Table")),
-            (Form::Source, Glyph::Note, tr!("Source")),
-        ],
-    };
-    let now = match v.show_source {
-        true => Form::Source,
-        false => data.form,
+    let now = match v.shows_data() {
+        Some(data) => data.form,
+        None => Form::Source,
     };
     let able = |form: Form| match form {
         Form::Source => v.media.is_none(),
         form => data.has(form),
     };
-    let segments: Vec<_> = forms
+    let segments: Vec<_> = forms_of(v)
         .iter()
-        .map(|&(form, glyph, label)| super::sheet::GlyphSegment {
-            glyph,
-            label,
-            keys: None,
-            chosen: form == now,
-            press: able(form).then(|| show(form)),
+        .map(|&form| {
+            let (glyph, label) = match form {
+                Form::Diagram => (Glyph::Diagram, tr!("Diagram")),
+                Form::Table => (Glyph::Table, tr!("Table")),
+                Form::Tree => (Glyph::Tree, tr!("Tree")),
+                Form::Source => (Glyph::Note, tr!("Source")),
+            };
+            super::sheet::GlyphSegment {
+                glyph,
+                label,
+                keys: None,
+                chosen: form == now,
+                press: able(form).then(|| show(form)),
+            }
         })
         .collect();
-    Some(super::sheet::glyph_trough(
-        segments,
-        tooltip::Position::Bottom,
-    ))
+    (!segments.is_empty()).then(|| super::sheet::glyph_trough(segments, tooltip::Position::Bottom))
+}
+
+/// The ways `v`'s file may be shown, as they are offered: none of one that
+/// is only ever a table — a workbook, whose text nobody reads.
+fn forms_of(v: &Viewer) -> &'static [Form] {
+    match &v.data {
+        Some(data) if data.origin == Origin::Rows && v.media.is_some() => {
+            let inner = clew_core::tables::archive::inner_name(&v.abs);
+            let path = inner.as_deref().unwrap_or(&v.abs);
+            match clew_core::tables::delimited::is_delimited(path) {
+                true => data.forms(),
+                false => &[],
+            }
+        }
+        Some(data) => data.forms(),
+        None => &[],
+    }
 }
 
 /// How many views [`form_switch`] offers of `v`.
 pub(crate) fn form_count(v: &Viewer) -> usize {
-    match &v.data {
-        None => 0,
-        Some(data) => match data.origin {
-            Origin::Rows
-                if v.media.is_some() && !clew_core::tables::delimited::is_delimited(&v.abs) =>
-            {
-                0
-            }
-            Origin::Rows => 2,
-            _ => 3,
-        },
-    }
+    forms_of(v).len()
 }
 
-/// Whether a tree has something to open, and whether all of it is.
-pub(crate) fn tree_opened(v: &Viewer) -> Option<(bool, bool)> {
-    Some(v.shows_data()?.tree()?.all_open())
+/// The tool that is a view's own, beside the choice of view: a tree's
+/// values opened all at once, or closed; hidden values shown; the whole of
+/// a diagram in view.
+pub(crate) struct OwnTool {
+    pub glyph: Glyph,
+    pub label: &'static str,
+    /// It does nothing now, and is faded.
+    pub idle: bool,
+    pub lit: bool,
+    pub act: DataMsg,
+}
+
+pub(crate) fn own_tool(v: &Viewer) -> Option<OwnTool> {
+    let data = v.shows_data()?;
+    if let Some(tree) = data.tree() {
+        let (any, all) = tree.all_open();
+        return Some(OwnTool {
+            glyph: match all {
+                true => Glyph::CollapseAll,
+                false => Glyph::ExpandAll,
+            },
+            label: match all {
+                true => tr!("Collapse All"),
+                false => tr!("Expand All"),
+            },
+            idle: !any,
+            lit: false,
+            act: DataMsg::OpenAll(!all),
+        });
+    }
+    if let Some(sheet) = data.table() {
+        let all = sheet.all_shown()?;
+        return Some(OwnTool {
+            glyph: Glyph::Hidden,
+            label: match all {
+                true => tr!("Hide Values"),
+                false => tr!("Show Values"),
+            },
+            idle: false,
+            lit: all,
+            act: DataMsg::RevealAll(!all),
+        });
+    }
+    data.chart().map(|_| OwnTool {
+        glyph: Glyph::Recenter,
+        label: tr!("Fit to View"),
+        idle: false,
+        lit: false,
+        act: DataMsg::FitDiagram,
+    })
 }

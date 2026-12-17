@@ -158,6 +158,20 @@ pub const STICKY_MAX: usize = 5;
 /// body's region headed within them (`Viewer::skim_headers`).
 const SKIM_SIGNATURE_LINES: usize = 12;
 
+/// How far the reading of a text as data is, where it is done apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    Done,
+    /// Asked for. `again`: of a file read before, which is shown as it was
+    /// meanwhile.
+    Wanted {
+        again: bool,
+    },
+    Begun {
+        again: bool,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct Viewer {
     pub abs: PathBuf,
@@ -250,6 +264,9 @@ pub struct Viewer {
     /// What it held when it last read as data, while its text does not: a
     /// JSON file half written.
     data_before: Option<super::data::Data>,
+    /// How far the reading of its text as data is, where that takes longer
+    /// than a window can wait.
+    pub reading: Reading,
     /// What is picked of its data is yet to be put in view: it was opened
     /// at a line before the pane had a size.
     pub data_unseen: bool,
@@ -360,13 +377,51 @@ impl Viewer {
     /// What it holds as data, while that is what is on screen, and not the
     /// text it is.
     pub fn shows_data(&self) -> Option<&super::data::Data> {
-        self.data.as_ref().filter(|_| !self.show_source)
+        self.data
+            .as_ref()
+            .filter(|data| !self.show_source && !data.is_undrawn())
     }
 
-    /// Read its text as data, where that is what it is: what the reader had
-    /// open and picked in it before is so still.
-    pub fn read_data(&mut self) {
-        let mut data = super::data::Data::of_text(&self.abs, &self.source);
+    /// A line of it is gone to: a diagram that has no such place gives way
+    /// to its tree, or to its text.
+    pub fn make_way_for_line(&mut self, line: usize) {
+        use super::data::Form;
+        if self.shows_data().is_none() {
+            return;
+        }
+        let Some(data) = self.data.as_mut() else {
+            return;
+        };
+        if data.chart().is_none_or(|chart| chart.has_line(line)) {
+            return;
+        }
+        let scroll = (self.scroll_x, self.scroll_y);
+        if data.has(Form::Tree) {
+            data.show(Form::Tree, data.sheet, scroll);
+        } else if self.media.is_none() {
+            data.show(Form::Source, data.sheet, scroll);
+            self.show_source = true;
+        }
+    }
+
+    /// Read its text as data, where that is what it is — or, where that
+    /// takes a while, ask for it to be read apart ([`Reading`]). `again`:
+    /// written again while it was read here.
+    pub fn read_data(&mut self, again: bool) {
+        match super::data::is_slow(&self.abs, self.source.len()) {
+            true => self.reading = Reading::Wanted { again },
+            false => {
+                let data = super::data::Data::of_text(&self.abs, &self.source);
+                self.take_data(data, again);
+            }
+        }
+    }
+
+    /// Its text is `data`: what the reader had open and picked in it before
+    /// is so still.
+    pub fn take_data(&mut self, mut data: Option<super::data::Data>, again: bool) {
+        self.reading = Reading::Done;
+        let was_text = self.data.is_none() && self.data_before.is_none();
         let was = self.data.take().or(self.data_before.take());
         match (&mut data, was) {
             (Some(now), Some(was)) => now.carry(&was),
@@ -374,6 +429,23 @@ impl Viewer {
             _ => {}
         }
         self.data = data;
+        // A script written on until it makes a table is read on as it was.
+        if again
+            && was_text
+            && let Some(data) = &self.data
+            && data.origin == super::data::Origin::Sql
+        {
+            self.show_source = true;
+        }
+    }
+
+    /// Whether it is just opened, and what its text holds is still being
+    /// read: nothing is drawn of it until then.
+    pub fn awaits_data(&self) -> bool {
+        matches!(
+            self.reading,
+            Reading::Wanted { again: false } | Reading::Begun { again: false }
+        )
     }
 
     /// Whether what is on screen is its lines, scrolled by them: not a
@@ -417,6 +489,7 @@ impl Viewer {
             media: None,
             data: None,
             data_before: None,
+            reading: Reading::Done,
             data_unseen: false,
             nb_expanded: HashSet::new(),
             script_lang: None,
@@ -616,7 +689,7 @@ impl Viewer {
         self.md = parse_markdown(&self.abs, &self.rel, &source);
         self.line_starts = Arc::new(line_starts_of(&source));
         self.source = source;
-        self.read_data();
+        self.read_data(!self.awaits_data());
         self.set_lines(Arc::new(lines)); // recomputes folds / header set / visible / max_cols
         self.highlighted = false;
         self.symbols.clear();

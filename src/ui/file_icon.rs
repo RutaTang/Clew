@@ -178,6 +178,16 @@ fn by_extension(ext: &str) -> Option<FileMark> {
         "csv" | "tsv" => tile("CSV", 0x2E8B57),
         "xlsx" | "xlsm" | "xls" => tile("XL", 0x1D6F42),
         "parquet" => tile("PQ", 0x3F7CAC),
+        "db" | "db3" | "sqlite" | "sqlite3" | "s3db" | "sl3" => {
+            mark(Glyph::Database, Some(0x3F7CAC))
+        }
+        "zip" | "jar" | "war" | "whl" | "apk" | "ipa" | "vsix" | "nupkg" | "tar" | "tgz"
+        | "tbz" | "tbz2" | "txz" | "tzst" | "gz" | "bz2" | "xz" | "zst" => {
+            mark(Glyph::Archive, None)
+        }
+        "onnx" | "safetensors" | "gguf" | "pt" | "pth" | "ckpt" => tile("AI", 0x7A5AF8),
+        "npy" | "npz" => tile("NP", 0x4D77CF),
+        "mmd" | "mermaid" => mark(Glyph::Diagram, Some(0xE0407A)),
         "pdf" => tile("PDF", 0xE5252A),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "icns" | "tif" | "tiff"
         | "avif" | "heic" | "svg" => mark(Glyph::Image, Some(0x9A6FD6)),
@@ -258,6 +268,9 @@ fn drawn(glyph: Glyph) -> [f32; 4] {
         Glyph::OpenBook => [2.0, 3.0, 22.0, 21.0],
         Glyph::Image => [3.0, 4.0, 21.0, 20.0],
         Glyph::File | Glyph::TextFile => [4.0, 2.0, 20.0, 22.0],
+        Glyph::Database => [4.5, 3.0, 19.5, 21.0],
+        Glyph::Archive => [2.75, 4.0, 21.25, 20.0],
+        Glyph::Diagram => [2.75, 3.5, 21.25, 20.5],
         _ => [0.0, 0.0, 24.0, 24.0],
     }
 }
@@ -470,6 +483,10 @@ mod tests {
         assert_eq!(glyph("logo.PNG"), Some(Glyph::Image));
         assert_eq!(glyph("LICENSE"), Some(Glyph::TextFile));
         assert_eq!(glyph("notes.txt"), Some(Glyph::TextFile));
+        assert_eq!(glyph("shop.sqlite3"), Some(Glyph::Database));
+        assert_eq!(glyph("site.tar.gz"), Some(Glyph::Archive));
+        assert_eq!(glyph("flow.mmd"), Some(Glyph::Diagram));
+        assert_eq!(letters("net.onnx"), Some("AI"));
         // Nothing known: the plain page — a dotfile's dot is not an
         // extension, nor is an unknown one.
         assert_eq!(mark_of("data.xyz"), PLAIN);

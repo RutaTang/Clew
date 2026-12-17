@@ -27,7 +27,7 @@ pub mod table;
 mod words;
 
 pub use payload::*;
-pub use table::{Cell, CellKind, Table, TableColumn};
+pub use table::{Cell, CellKind, Holds, Sheets, Table, TableColumn};
 
 /// Bumped on any incompatible change. The client refuses a server whose version
 /// differs (and, for a remote, fetches the matching clew-server binary).
@@ -722,14 +722,15 @@ pub enum FileBody {
         #[serde(with = "crate::bytes")]
         bytes: Vec<u8>,
     },
-    /// Rows and columns: a workbook's sheets, a Parquet file's rows, or
-    /// those of a file of comma-separated values longer than is read as
-    /// text — each as far as it is read for display.
-    Tables { sheets: Vec<Table> },
-    /// JSON longer than is read as text: the whole of it, or — a file of
-    /// one value a line — its first lines.
+    /// Rows and columns, and how they refer to each other: a workbook's
+    /// sheets, a database's tables, the files of an archive, a model's
+    /// tensors — or those of a file of comma-separated values or a log
+    /// longer than is read as text. Each as far as it is read for display.
+    Tables(Sheets),
+    /// JSON — or YAML, TOML, a lock file — longer than is read as text: the
+    /// whole of it, or — a file of one value a line — its first lines.
     Json { text: String, whole: bool },
-    /// Neither text nor anything drawn: an archive, a program, a font.
+    /// Neither text nor anything drawn: a program, a font.
     Binary,
     /// Larger than is read for display.
     TooLarge,

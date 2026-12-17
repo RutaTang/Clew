@@ -35,6 +35,10 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
                 && d.abs == v.abs
             {
                 diff_view(app, pane, d)
+            } else if v.awaits_data() {
+                // What it is shown as is known in a moment: its text, drawn
+                // until then, came and went.
+                space().width(Fill).height(Fill).into()
             } else if let Some(data) = v.shows_data() {
                 // Rows and columns, or a tree of what it holds.
                 super::data::data_pane(app, pane, v, data)
@@ -2112,9 +2116,12 @@ fn notes_beside_code<'a>(
 const MARGIN_GATHER_W: f32 = 320.0;
 
 /// Whether the active pane shows something else in `v`'s code's place —
-/// its diff, or Time Travel — as [`pane_view`] decides.
+/// its diff, Time Travel, or what it holds as data — as [`pane_view`]
+/// decides.
 fn code_replaced(app: &App, v: &Viewer) -> bool {
-    time_travel_on_screen(app).is_some() || app.proj.diff.as_ref().is_some_and(|d| d.abs == v.abs)
+    time_travel_on_screen(app).is_some()
+        || app.proj.diff.as_ref().is_some_and(|d| d.abs == v.abs)
+        || v.shows_data().is_some()
 }
 
 /// A note's head: the name it is about (as code, for a function) and what

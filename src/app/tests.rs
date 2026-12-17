@@ -733,6 +733,7 @@ fn land_active_load(app: &mut App, abs: PathBuf, line: Option<usize>) {
                     | EditorMsg::PictureDecoded { .. }
                     | EditorMsg::PdfOpened { .. }
                     | EditorMsg::DataRead { .. }
+                    | EditorMsg::TextRead { .. }
             ) | Message::Lsp(LspMsg::Staged { .. })
         )
     };
@@ -789,7 +790,7 @@ fn server_file_content(
             return body(clew_protocol::FileBody::Pdf { bytes });
         }
         clew_core::filekind::Shown::Tables(sheets) => {
-            return body(clew_protocol::FileBody::Tables { sheets });
+            return body(clew_protocol::FileBody::Tables(sheets));
         }
         clew_core::filekind::Shown::Json { text, whole } => {
             return body(clew_protocol::FileBody::Json { text, whole });

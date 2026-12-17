@@ -12,6 +12,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::conftree::{self, Draft, Syntax, is_toml, is_yaml};
 use crate::tables::{CellKind, MAX_CELLS, MAX_TEXT, Table};
 
 /// The most values read of a file.
@@ -106,6 +107,19 @@ pub struct Json {
     starts: Vec<u32>,
     /// One value a line.
     lines: bool,
+    /// YAML's or TOML's values, which are not where they read in the text.
+    made: Option<Made>,
+}
+
+/// The values of a file that is no JSON ([`crate::conftree`]).
+#[derive(Debug)]
+struct Made {
+    syntax: Syntax,
+    /// What each name and value says, as JSON writes it: what a [`Node`]'s
+    /// places are in.
+    text: String,
+    /// Where each value, or its name, begins in the file.
+    at: Vec<u32>,
 }
 
 /// A piece of a value written on one line ([`Json::preview`]).
@@ -122,15 +136,24 @@ impl Json {
         if text.len() >= NOWHERE as usize {
             return None;
         }
-        let lines = is_json_lines(path);
-        let (nodes, lines) = match lines {
-            true => (read_lines(&text)?, true),
-            false => match read_one(&text) {
+        let mut made = None;
+        let (nodes, lines) = if is_json_lines(path) {
+            (read_lines(&text)?, true)
+        } else if is_yaml(path) || is_toml(path) {
+            let (draft, syntax) = match is_yaml(path) {
+                true => (conftree::yaml(&text)?, Syntax::Yaml),
+                false => (conftree::toml(&text)?, Syntax::Toml),
+            };
+            let (nodes, of) = set_out(draft, syntax)?;
+            made = Some(of);
+            (nodes, false)
+        } else {
+            match read_one(&text) {
                 Some(nodes) => (nodes, false),
                 // Named as one value and written a value a line, as many
                 // an export is.
                 None => (read_lines(&text).filter(|nodes| nodes[0].count > 1)?, true),
-            },
+            }
         };
         let starts = std::iter::once(0)
             .chain(
@@ -145,7 +168,43 @@ impl Json {
             nodes,
             starts,
             lines,
+            made,
         })
+    }
+
+    /// The files `names`, each by its path and what is said of it, as a tree
+    /// of their folders.
+    pub fn of_files<'n>(names: impl Iterator<Item = (&'n str, String)>) -> Json {
+        let draft = conftree::files(names);
+        let (nodes, made) = set_out(draft, Syntax::Files).unwrap_or_else(|| {
+            let none = conftree::files(std::iter::empty());
+            set_out(none, Syntax::Files).expect("a root is short enough to be told of")
+        });
+        Json {
+            text: Arc::new(String::new()),
+            nodes,
+            starts: vec![0],
+            lines: false,
+            made: Some(made),
+        }
+    }
+
+    /// The value named `name` of the record `id`.
+    pub fn get(&self, id: Id, name: &str) -> Option<Id> {
+        self.children(id)
+            .find(|&child| self.key(child).is_some_and(|key| key == name))
+    }
+
+    /// What the value named `name` of the record `id` says, where it says
+    /// one thing.
+    pub fn said_at(&self, id: Id, name: &str) -> Option<Cow<'_, str>> {
+        let value = self.get(id, name)?;
+        (!self.kind(value).holds() && self.kind(value) != Kind::Null).then(|| self.said(value))
+    }
+
+    /// What it was written in, where that is not JSON.
+    pub fn syntax(&self) -> Option<Syntax> {
+        self.made.as_ref().map(|made| made.syntax)
     }
 
     /// Whether it is one value a line.
@@ -163,9 +222,8 @@ impl Json {
     }
 
     fn slice(&self, (start, end): (u32, u32)) -> &str {
-        self.text
-            .get(start as usize..end as usize)
-            .unwrap_or_default()
+        let text = self.made.as_ref().map_or(&**self.text, |made| &made.text);
+        text.get(start as usize..end as usize).unwrap_or_default()
     }
 
     pub fn kind(&self, id: Id) -> Kind {
@@ -227,6 +285,9 @@ impl Json {
 
     /// The first place in the text that is `id`'s: its name, or itself.
     fn begins(&self, id: Id) -> u32 {
+        if let Some(made) = &self.made {
+            return made.at.get(id as usize).copied().unwrap_or(0);
+        }
         let node = &self.nodes[id as usize];
         match node.key.0 {
             NOWHERE => node.value.0,
@@ -246,6 +307,17 @@ impl Json {
         let Some(&start) = self.starts.get(line) else {
             return ROOT;
         };
+        if let Some(made) = &self.made {
+            // A table is where it is first named, and what is added to it
+            // further down with it: they are in no order of their lines.
+            let end = self.starts.get(line + 1).copied().unwrap_or(u32::MAX);
+            let ids = || (1..self.nodes.len()).map(|id| (made.at[id], id as Id));
+            let here = ids().filter(|&(at, _)| at >= start && at < end).min();
+            let before = ids()
+                .filter(|&(at, _)| at < start)
+                .max_by_key(|&(at, id)| (at, std::cmp::Reverse(id)));
+            return here.or(before).map_or(ROOT, |(_, id)| id);
+        }
         let next = self.nodes.partition_point(|node| {
             let begins = match node.key.0 {
                 NOWHERE => node.value.0,
@@ -278,6 +350,12 @@ impl Json {
         let mut path = String::new();
         for id in steps.into_iter().rev() {
             match self.key(id) {
+                Some(key) if self.syntax() == Some(Syntax::Files) => {
+                    if !path.is_empty() {
+                        path.push('/');
+                    }
+                    path.push_str(&key);
+                }
                 Some(key) if is_name(&key) => {
                     if !path.is_empty() {
                         path.push('.');
@@ -298,11 +376,28 @@ impl Json {
     /// `id` to be copied: a text as it reads, a list or a record as JSON
     /// set out over lines.
     pub fn copied(&self, id: Id) -> String {
+        if self.syntax() == Some(Syntax::Files) {
+            return self.path(id);
+        }
         if !self.kind(id).holds() {
             return self.said(id).into_owned();
         }
-        if self.lines && id == ROOT {
+        if (self.lines || self.made.is_some()) && id == ROOT {
             return self.text.to_string();
+        }
+        match self.syntax() {
+            Some(Syntax::Yaml) => {
+                let mut out = String::new();
+                self.yaml_into(id, 0, &mut out);
+                out.truncate(out.trim_end_matches('\n').len());
+                return out;
+            }
+            Some(Syntax::Toml) => {
+                let mut out = String::new();
+                self.toml_into(id, &mut out);
+                return out;
+            }
+            Some(Syntax::Files) | None => {}
         }
         let mut out = String::new();
         // What is open: each one's values left to write.
@@ -361,6 +456,95 @@ impl Json {
                     open.pop();
                 }
             }
+        }
+    }
+
+    /// What `id` holds as YAML's lines, set `depth` steps in.
+    fn yaml_into(&self, id: Id, depth: usize, out: &mut String) {
+        let values = self
+            .children(id)
+            .filter(|&child| self.kind(child) != Kind::Comment);
+        for (n, child) in values.enumerate() {
+            // The first of a list's record is on the line of its dash.
+            if n > 0 || out.is_empty() || out.ends_with('\n') {
+                out.push_str(&"  ".repeat(depth));
+            }
+            match self.key(child) {
+                Some(key) => {
+                    out.push_str(&conftree::yaml_text(&key));
+                    out.push(':');
+                }
+                None => out.push('-'),
+            }
+            let kind = self.kind(child);
+            if kind.holds() && self.count(child) > 0 {
+                match (self.kind(id), kind) {
+                    (Kind::List, _) => out.push(' '),
+                    _ => out.push('\n'),
+                }
+                self.yaml_into(child, depth + 1, out);
+                continue;
+            }
+            let said = self.said(child);
+            match kind {
+                Kind::List => out.push_str(" []"),
+                Kind::Record => out.push_str(" {}"),
+                Kind::Text if said.contains('\n') => {
+                    out.push_str(" |-");
+                    for line in said.split('\n') {
+                        out.push('\n');
+                        if !line.is_empty() {
+                            out.push_str(&"  ".repeat(depth + 1));
+                            out.push_str(line);
+                        }
+                    }
+                }
+                Kind::Text => {
+                    out.push(' ');
+                    out.push_str(&conftree::yaml_text(&said));
+                }
+                _ if said.is_empty() => {}
+                _ => {
+                    out.push(' ');
+                    out.push_str(&said);
+                }
+            }
+            out.push('\n');
+        }
+    }
+
+    /// `id` as a value of TOML, on one line.
+    fn toml_into(&self, id: Id, out: &mut String) {
+        let values = || {
+            self.children(id)
+                .filter(|&child| self.kind(child) != Kind::Comment)
+        };
+        match self.kind(id) {
+            Kind::List => {
+                out.push('[');
+                for (n, child) in values().enumerate() {
+                    out.push_str(if n > 0 { ", " } else { "" });
+                    self.toml_into(child, out);
+                }
+                out.push(']');
+            }
+            Kind::Record if self.count(id) == 0 => out.push_str("{}"),
+            Kind::Record => {
+                out.push_str("{ ");
+                for (n, child) in values().enumerate() {
+                    out.push_str(if n > 0 { ", " } else { "" });
+                    out.push_str(&conftree::toml_key(&self.key(child).unwrap_or_default()));
+                    out.push_str(" = ");
+                    self.toml_into(child, out);
+                }
+                out.push_str(" }");
+            }
+            Kind::Text => {
+                out.push('"');
+                out.push_str(self.written(id));
+                out.push('"');
+            }
+            _ => out.push_str(self.written(id)),
         }
     }
 
@@ -628,6 +812,75 @@ fn unescaped(raw: &str) -> Cow<'_, str> {
     }
     out.push_str(rest);
     out.into()
+}
+
+/// A file's values in the order a tree has them: each after what holds it,
+/// before what is beside it.
+fn set_out(draft: Draft, syntax: Syntax) -> Option<(Vec<Node>, Made)> {
+    let mut nodes: Vec<Node> = Vec::with_capacity(draft.values.len());
+    let mut made = Made {
+        syntax,
+        text: String::new(),
+        at: Vec::with_capacity(draft.values.len()),
+    };
+    let write = |text: &mut String, said: &str, kind: Kind| {
+        let from = text.len() as u32;
+        match kind {
+            // Between its quotes, as JSON has it.
+            Kind::Text => {
+                let quoted = quoted(said);
+                text.push_str(&quoted[1..quoted.len() - 1]);
+            }
+            _ => text.push_str(said),
+        }
+        (from, text.len() as u32)
+    };
+    // What is open: a value, its number here, how many of what it holds
+    // are written, and how many of those are no comments.
+    let mut open: Vec<(usize, Id, usize, u32)> = Vec::new();
+    let mut next = Some((0usize, ROOT, 0u32));
+    loop {
+        if let Some((value, parent, at)) = next.take() {
+            let read = &draft.values[value];
+            let id = nodes.len() as Id;
+            let key = match &read.key {
+                Some(key) => write(&mut made.text, key, Kind::Text),
+                None => (NOWHERE, NOWHERE),
+            };
+            let place = write(&mut made.text, &read.text, read.kind);
+            let held = read.inside.iter();
+            let count = held.filter(|&&v| draft.values[v].kind != Kind::Comment);
+            nodes.push(Node {
+                kind: read.kind,
+                key,
+                value: place,
+                parent,
+                end: id + 1,
+                count: count.count() as u32,
+                at,
+            });
+            made.at.push(read.at);
+            if made.text.len() >= NOWHERE as usize {
+                return None;
+            }
+            open.push((value, id, 0, 0));
+        }
+        let Some((value, id, done, counted)) = open.last_mut() else {
+            return Some((nodes, made));
+        };
+        let inside = &draft.values[*value].inside;
+        match inside.get(*done) {
+            Some(&child) => {
+                next = Some((child, *id, *counted));
+                *done += 1;
+                *counted += u32::from(draft.values[child].kind != Kind::Comment);
+            }
+            None => {
+                nodes[*id as usize].end = nodes.len() as Id;
+                open.pop();
+            }
+        }
+    }
 }
 
 /// The file as one value.

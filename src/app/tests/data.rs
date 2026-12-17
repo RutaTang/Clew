@@ -345,3 +345,273 @@ fn a_parquet_file_is_a_table_with_no_text() {
     )));
     assert!(!app.proj.find.matches.is_empty());
 }
+
+const SCHEMA: &str = "\
+CREATE TABLE customers (
+  id integer PRIMARY KEY,
+  name text
+);
+
+CREATE TABLE orders (
+  id integer PRIMARY KEY,
+  customer_id integer REFERENCES customers(id)
+);
+";
+
+/// `text` written in the file's place, read again as the watcher reads it.
+fn written_again(app: &mut App, rel: &str, text: &str) -> Task<Message> {
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    std::fs::write(root.join(rel), text).unwrap();
+    let lines = highlight::plain_lines(text);
+    app.apply_file_refresh(
+        rel.to_string(),
+        text.to_string(),
+        lines,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
+fn card(app: &App, label: &str) -> usize {
+    let map = data(app).chart().unwrap().cards().unwrap();
+    map.nodes.iter().position(|n| n.label == label).unwrap()
+}
+
+fn picked(app: &App) -> Option<String> {
+    let chart = data(app).chart()?;
+    Some(chart.cards()?.nodes[chart.pick?].label.clone())
+}
+
+/// A script of tables opens as their diagram: a card is picked, pressed
+/// again it is gone to in the text — which is no choice of how the next
+/// script opens — and an arrow picks the one beside it.
+#[test]
+fn a_scripts_tables_are_cards_that_lead_to_its_text() {
+    let mut app = reading("data-sql", "schema.sql", SCHEMA);
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    std::fs::write(root.join("again.sql"), SCHEMA).unwrap();
+    std::fs::write(root.join("one.sql"), "CREATE TABLE a (id int);\n").unwrap();
+    assert_eq!(
+        (data(&app).origin, data(&app).form),
+        (Origin::Sql, Form::Diagram)
+    );
+
+    let orders = card(&app, "orders");
+    act(&mut app, DataMsg::Card(Some(orders)));
+    assert_eq!(app.active_viewer().unwrap().caret, Some((5, 0)));
+    assert_eq!(app.proj.explain.view, app.cursor_target(), "the margin's");
+    assert!(format!("{:?}", app.proj.explain.view).contains("orders"));
+    assert_eq!(copy(&mut app).as_deref(), Some("orders"));
+    named(&mut app, Named::ArrowRight);
+    assert_eq!(picked(&app).as_deref(), Some("customers"));
+    named(&mut app, Named::ArrowLeft);
+    assert_eq!(picked(&app).as_deref(), Some("orders"));
+    named(&mut app, Named::Escape);
+    assert_eq!(picked(&app), None);
+
+    act(
+        &mut app,
+        DataMsg::OpenCard {
+            card: orders,
+            field: Some(1),
+        },
+    );
+    let v = app.active_viewer().unwrap();
+    assert!(v.shows_data().is_none());
+    assert_eq!(v.caret, Some((7, 0)), "the column's line");
+    open_synchronously(&mut app, "again.sql", None);
+    assert!(crate::ui::data_on_screen(&app).is_some(), "still a diagram");
+
+    // Gone to by a line: where a table begins, its card; within, the text.
+    open_synchronously(&mut app, "schema.sql", Some(6));
+    assert_eq!(picked(&app).as_deref(), Some("orders"));
+    open_synchronously(&mut app, "again.sql", Some(8));
+    let v = app.active_viewer().unwrap();
+    assert!(v.shows_data().is_none());
+    assert_eq!(v.caret.map(|(line, _)| line), Some(7));
+
+    // A diagram asked for says nothing of a script of one table.
+    act(&mut app, DataMsg::Show(Form::Diagram));
+    open_synchronously(&mut app, "one.sql", None);
+    assert!(app.active_viewer().unwrap().shows_data().is_none());
+    act(&mut app, DataMsg::Show(Form::Diagram));
+    assert!(data(&app).chart().is_some());
+    act(&mut app, DataMsg::Show(Form::Source));
+    open_synchronously(&mut app, "schema.sql", None);
+    assert!(app.active_viewer().unwrap().shows_data().is_none());
+}
+
+/// A script with no table is text, and stays what its reader reads while
+/// one is written in it.
+#[test]
+fn a_script_stays_text_as_a_table_is_written_in_it() {
+    let mut app = reading("data-sql-text", "a.sql", "SELECT 1;\n");
+    assert!(app.active_viewer().unwrap().data.is_none());
+    let _ = written_again(&mut app, "a.sql", SCHEMA);
+    let v = app.active_viewer().unwrap();
+    assert!(v.data.is_some() && v.show_source);
+    act(&mut app, DataMsg::Show(Form::Diagram));
+    assert_eq!(data(&app).chart().unwrap().cards().unwrap().nodes.len(), 2);
+}
+
+/// A workflow is its jobs; a job pressed again is itself in the tree, and
+/// back in the diagram it is picked.
+#[test]
+fn a_workflows_job_is_gone_to_in_its_tree() {
+    let ci = "on: push\njobs:\n  build:\n    steps:\n      - run: make\n  test:\n    needs: build\n    steps:\n      - run: make test\n";
+    let root = fixture_project("data-ci");
+    std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    std::fs::write(root.join(".github/workflows/ci.yml"), ci).unwrap();
+    let mut app = blank_app();
+    scan_synchronously(&mut app, root);
+    open_synchronously(&mut app, ".github/workflows/ci.yml", None);
+    dismiss_overlays(&mut app);
+    app.code_focused = true;
+    act(&mut app, DataMsg::Room(Size::new(800.0, 400.0)));
+    assert_eq!(data(&app).origin, Origin::Workflow);
+
+    let test = card(&app, "test");
+    act(&mut app, DataMsg::Card(Some(test)));
+    named(&mut app, Named::Enter);
+    assert_eq!(path(&app).as_deref(), Some("jobs.test"));
+    act(&mut app, DataMsg::Show(Form::Diagram));
+    assert_eq!(picked(&app).as_deref(), Some("test"));
+    // A step's line is in no diagram: its tree is.
+    open_synchronously(&mut app, "src/lib.rs", None);
+    open_synchronously(&mut app, ".github/workflows/ci.yml", Some(9));
+    assert_eq!(path(&app).as_deref(), Some("jobs.test.steps[0]"));
+}
+
+/// A secret is shown where it is asked for, and copied without being.
+#[test]
+fn a_secret_is_copied_unseen_and_shown_when_asked_for() {
+    let mut app = reading(
+        "data-env",
+        ".env",
+        "PORT=3000\nKEY=made_up_51HxYzAbCdEfGh\nTOKEN=abcdefghijklmnop\n",
+    );
+    let said = |app: &App, row| data(app).table().unwrap().seen(row, 1).0.into_owned();
+    typed(&mut app, "jjl");
+    assert_eq!(place(&app).as_deref(), Some("B2"));
+    let hidden = said(&app, 1);
+    assert!(!hidden.contains("made_up"), "{hidden}");
+    assert_eq!(copy(&mut app).as_deref(), Some("made_up_51HxYzAbCdEfGh"));
+    named(&mut app, Named::Enter);
+    assert_eq!(said(&app, 1), "made_up_51HxYzAbCdEfGh");
+    assert_eq!(said(&app, 2), hidden, "one as long as another");
+    act(&mut app, DataMsg::RevealAll(true));
+    assert_eq!(said(&app, 2), "abcdefghijklmnop");
+    act(&mut app, DataMsg::RevealAll(false));
+    act(
+        &mut app,
+        DataMsg::Menu {
+            of: MenuOf::Cell((2, 1)),
+            x: 0.0,
+            y: 0.0,
+        },
+    );
+    act(&mut app, DataMsg::Act(DataAct::Reveal));
+    assert_eq!(said(&app, 2), "abcdefghijklmnop");
+    assert_eq!(said(&app, 1), hidden);
+}
+
+/// A log opens at its end and stays there as it is written to — unless its
+/// reader went back in it.
+#[test]
+fn a_log_is_read_from_its_end_and_followed() {
+    let lines = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("2026-12-17 10:{:02}:{:02} INFO line {i}\n", i / 60, i % 60))
+            .collect()
+    };
+    let mut app = reading("data-log", "server.log", lines(300));
+    let row_h = app.line_height();
+    let at = |app: &App| app.active_viewer().unwrap().scroll_y;
+    assert_eq!(at(&app), 300.0 * row_h);
+    let _ = written_again(&mut app, "server.log", &lines(340));
+    assert_eq!(at(&app), 340.0 * row_h, "written to, it was not followed");
+    app.active_viewer_mut().unwrap().scroll_y = 20.0 * row_h;
+    let _ = written_again(&mut app, "server.log", &lines(360));
+    assert_eq!(at(&app), 20.0 * row_h, "read on, it was moved");
+    // Gone to by a line, it is that line's.
+    open_synchronously(&mut app, "src/lib.rs", None);
+    open_synchronously(&mut app, "server.log", Some(12));
+    assert_eq!(place(&app).as_deref(), Some("A12"));
+}
+
+/// A file that takes a while to read as data is read apart: nothing is
+/// drawn of it until then, and it opens at the line it was opened at.
+#[test]
+fn a_long_file_is_read_away_from_the_window() {
+    let mut text = String::from("packages:\n");
+    for n in 0..6_000 {
+        text.push_str(&format!("  p{n}:\n    version: {n}\n"));
+    }
+    let mut app = reading("data-long", "a.yaml", "a: 1\n");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    std::fs::write(root.join("long.yaml"), &text).unwrap();
+    open_synchronously(&mut app, "long.yaml", Some(8));
+    act(&mut app, DataMsg::Room(Size::new(800.0, 400.0)));
+    assert!(!app.active_viewer().unwrap().awaits_data());
+    assert_eq!(path(&app).as_deref(), Some("packages.p3"));
+
+    // Asked for, it is not read here.
+    let before = data(&app).generation();
+    let task = written_again(&mut app, "long.yaml", &format!("{text}more: 1\n"));
+    assert_eq!(data(&app).generation(), before, "shown as it was meanwhile");
+    drive(&mut app, task, |m| {
+        matches!(m, Message::Editor(EditorMsg::TextRead { .. }))
+    });
+    let json = &data(&app).tree().unwrap().json;
+    assert_eq!(json.count(clew_core::jsontree::ROOT), 2);
+    assert_eq!(path(&app).as_deref(), Some("packages.p3"));
+}
+
+/// A Mermaid file is drawn; what cannot be is its text, until it can.
+#[test]
+fn a_mermaid_file_is_drawn_or_is_its_text() {
+    let drawn = |app: &mut App, task: Task<Message>| {
+        drive(app, task, |m| matches!(m, Message::Content(_)));
+    };
+    let mut app = reading("data-mermaid", "a.mmd", "flowchart TD\n  A --> B\n");
+    let task = app.data_opened(0, None);
+    drawn(&mut app, task);
+    let shown = |app: &App| crate::ui::data_on_screen(app).is_some();
+    assert!(shown(&app));
+    // Opened first, its drawing is under way: asked for once.
+    app.proj.explain.svg_drawing.clear();
+    let task = app.draw_mermaid();
+    drawn(&mut app, task);
+    assert_eq!(app.proj.explain.svgs.len(), 1);
+
+    let task = written_again(&mut app, "a.mmd", "flowchart TD\n  A[ --> {{{\n  ??? ---\n");
+    drawn(&mut app, task);
+    assert!(!shown(&app), "{}", app.status);
+    let task = written_again(&mut app, "a.mmd", "flowchart TD\n  A --> C\n");
+    drawn(&mut app, task);
+    assert!(shown(&app));
+    assert_eq!(app.proj.explain.svgs.len(), 2);
+}
+
+/// A database's card leads to its table's rows, and one with none — a
+/// view's — is put down.
+#[test]
+fn a_databases_card_leads_to_its_rows() {
+    let bytes = include_bytes!("../../../crates/clew-core/tests/fixtures/sqlite/shop.db");
+    let mut app = reading("data-db", "shop.db", bytes);
+    assert_eq!(
+        (data(&app).origin, data(&app).form),
+        (Origin::Database, Form::Table)
+    );
+    act(&mut app, DataMsg::Show(Form::Diagram));
+    let (users, totals) = (card(&app, "users"), card(&app, "totals"));
+    act(&mut app, DataMsg::Card(Some(totals)));
+    let open = |card| DataMsg::OpenCard { card, field: None };
+    act(&mut app, open(totals));
+    assert_eq!(picked(&app), None);
+    act(&mut app, open(users));
+    let sheet = data(&app).table().expect("its rows");
+    assert_eq!(sheet.table.name, "users");
+    assert_eq!(place(&app).as_deref(), Some("A1"));
+}

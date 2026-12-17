@@ -54,6 +54,18 @@ pub enum DataMsg {
     },
     MenuClosed,
     Act(DataAct),
+    /// A card of a diagram picked — or, pressed again, what it is of gone
+    /// to.
+    Card(Option<usize>),
+    OpenCard {
+        card: usize,
+        field: Option<usize>,
+    },
+    /// The whole of a diagram in view.
+    FitDiagram,
+    /// A value that is kept hidden shown, or hidden again; and every one.
+    Reveal(Spot),
+    RevealAll(bool),
 }
 
 /// What a right-click in a data file was on.
@@ -81,6 +93,7 @@ pub enum DataAct {
     SelectRow,
     SelectColumn,
     SelectAll,
+    Reveal,
     /// The rows from the column's least, or its most — or as they are in
     /// the file.
     Sort(Option<bool>),
@@ -91,16 +104,77 @@ impl App {
     /// Read `v`'s text as data, where it is some, to be shown as the reader
     /// last had a file of its kind shown.
     pub(crate) fn read_data(&self, v: &mut Viewer) {
-        v.read_data();
+        v.read_data(false);
         self.take_form(v);
     }
 
-    fn take_form(&self, v: &mut Viewer) {
+    /// Have the files in the panes that are to be read as data, and take a
+    /// while to be, read away from the window.
+    pub(crate) fn read_data_apart(&mut self) -> Task<Message> {
+        use crate::editor::viewer::Reading;
+        let mut tasks = Vec::new();
+        for v in self.proj.panes.iter_mut().flatten() {
+            let Reading::Wanted { again } = v.reading else {
+                continue;
+            };
+            v.reading = Reading::Begun { again };
+            let (abs, source) = (v.abs.clone(), v.source.clone());
+            tasks.push(Task::perform(
+                async move {
+                    let (path, text) = (abs.clone(), source.clone());
+                    let read = move || Data::of_text(&path, &text).map(Box::new);
+                    let data = tokio::task::spawn_blocking(read).await.ok().flatten();
+                    (abs, source, data)
+                },
+                |(abs, source, data)| Message::Editor(EditorMsg::TextRead { abs, source, data }),
+            ));
+        }
+        Task::batch(tasks)
+    }
+
+    /// What `source`, the text of `abs`, holds, read: shown in every pane
+    /// that waits for it — one just opened, at the line it was opened at.
+    pub(crate) fn on_text_read(
+        &mut self,
+        abs: &Path,
+        source: &Arc<String>,
+        data: Option<Box<Data>>,
+    ) -> Task<Message> {
+        use crate::editor::viewer::Reading;
+        let mut opened = Vec::new();
+        for pane in 0..self.proj.panes.len() {
+            let Some(mut v) = self.proj.panes[pane].take() else {
+                continue;
+            };
+            if v.abs == abs
+                && Arc::ptr_eq(&v.source, source)
+                && let Reading::Begun { again } = v.reading
+            {
+                v.take_data(data.as_deref().cloned(), again);
+                if !again {
+                    self.take_form(&mut v);
+                    opened.push((pane, v.target_line, v.scroll_y));
+                }
+            }
+            self.proj.panes[pane] = Some(v);
+        }
+        self.fit_data();
+        Task::batch(
+            opened
+                .into_iter()
+                .map(|(pane, target, y)| self.opened_at(pane, target, y)),
+        )
+    }
+
+    pub(crate) fn take_form(&self, v: &mut Viewer) {
         let Some(data) = &mut v.data else {
             return;
         };
         match self.data_forms.get(&data.origin) {
             Some(Form::Source) => v.show_source = v.media.is_none(),
+            // A script of one table is a script: the diagram asked for of
+            // another says nothing of it.
+            _ if data.text_first => v.show_source = v.media.is_none(),
             Some(&form) if data.has(form) => data.form = form,
             _ => {}
         }
@@ -220,16 +294,36 @@ impl App {
             }
             DataMsg::MenuClosed => self.proj.data_menu = None,
             DataMsg::Act(act) => return self.on_data_act(act),
+            DataMsg::Card(card) => {
+                if let Some(chart) = data.chart_mut() {
+                    chart.pick = card;
+                }
+            }
+            DataMsg::OpenCard { card, field } => return self.open_card(pane, card, field),
+            DataMsg::FitDiagram => {
+                if let Some(chart) = data.chart_mut() {
+                    chart.fitted += 1;
+                }
+            }
+            DataMsg::Reveal(spot) => {
+                if let Some(sheet) = data.table_mut() {
+                    sheet.toggle_hidden(spot);
+                }
+            }
+            DataMsg::RevealAll(shown) => {
+                if let Some(sheet) = data.table_mut() {
+                    sheet.show_hidden(shown);
+                }
+            }
         }
-        self.data_caret(pane);
-        Task::none()
+        self.data_caret(pane)
     }
 
     /// The file's caret is where the reader is in its data: Back and the
-    /// trail return to it, and its text opens at it.
-    fn data_caret(&mut self, pane: usize) {
+    /// trail return to it, its text opens at it, and the margin is of it.
+    fn data_caret(&mut self, pane: usize) -> Task<Message> {
         let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) else {
-            return;
+            return Task::none();
         };
         if let Some(line) = v.shows_data().and_then(Data::line)
             && v.media.is_none()
@@ -238,11 +332,99 @@ impl App {
             v.target_line = None;
             self.reader_moved_caret(pane);
         }
+        self.follow_caret(Task::none())
     }
 
     /// Show `pane`'s file as `form`: at what was read in the view it
     /// leaves. Files of its kind are shown so from now on.
     fn show_data_as(&mut self, pane: usize, form: Form) -> Task<Message> {
+        let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) else {
+            return Task::none();
+        };
+        let Some(data) = v.data.as_ref() else {
+            return Task::none();
+        };
+        let can = match form {
+            Form::Source => v.media.is_none(),
+            form => data.has(form),
+        };
+        if can {
+            self.data_forms.insert(data.origin, form);
+        }
+        self.turn_data_to(pane, form)
+    }
+
+    /// What card `card` of `pane`'s diagram is of — its `field`, where that
+    /// was pressed — gone to: a table's rows, or a line of the file, in its
+    /// tree or its text.
+    fn open_card(&mut self, pane: usize, card: usize, field: Option<usize>) -> Task<Message> {
+        let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) else {
+            return Task::none();
+        };
+        let Some(data) = v.data.as_mut() else {
+            return Task::none();
+        };
+        if let Some(chart) = data.chart_mut() {
+            chart.pick = Some(card);
+        }
+        match data.place_of(card, field) {
+            Some(data::CardPlace::Cell { sheet, row }) => {
+                let (x, y) = data.show(Form::Table, sheet, (v.scroll_x, v.scroll_y));
+                (v.scroll_x, v.scroll_y) = (x, y);
+                let spot = data.table_mut().and_then(|sheet| sheet.go_to_row(row));
+                match spot {
+                    Some(_) => self.data_in_view(pane, true),
+                    None => self.data_scrolled_to(pane, x, y),
+                }
+            }
+            Some(data::CardPlace::Line(line)) => {
+                let form = match data.has(Form::Tree) {
+                    true => Form::Tree,
+                    false if v.media.is_none() => Form::Source,
+                    // A script too long to be read as text.
+                    false => {
+                        if let Some(chart) = data.chart_mut() {
+                            chart.pick = None;
+                        }
+                        return Task::none();
+                    }
+                };
+                let turned = self.turn_data_to(pane, form);
+                let gone = match form {
+                    Form::Tree => {
+                        if let Some(v) = self.proj.panes[pane].as_mut()
+                            && let Some(data) = v.data.as_mut()
+                        {
+                            data.go_to_line(line);
+                        }
+                        self.fit_data();
+                        let follow = self.data_caret(pane);
+                        Task::batch([follow, self.data_in_view(pane, true)])
+                    }
+                    _ => {
+                        let line_height = self.line_height();
+                        if let Some(v) = self.proj.panes[pane].as_mut() {
+                            v.caret = Some((line, 0));
+                            v.scroll_y = v.scroll_offset_for(Some(line + 1), line_height);
+                        }
+                        let scrolled = self.restore_code_scroll(pane);
+                        self.follow_caret(scrolled)
+                    }
+                };
+                Task::batch([turned, gone])
+            }
+            // Read nowhere on — a database's view: put down again.
+            None => {
+                if let Some(chart) = data.chart_mut() {
+                    chart.pick = None;
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Turn `pane`'s file to `form`, at what was read in the view it leaves.
+    fn turn_data_to(&mut self, pane: usize, form: Form) -> Task<Message> {
         let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) else {
             return Task::none();
         };
@@ -255,7 +437,6 @@ impl App {
             }
             let line = data.line();
             data.show(form, data.sheet, (v.scroll_x, v.scroll_y));
-            self.data_forms.insert(data.origin, form);
             v.show_source = true;
             v.scroll_x = 0.0;
             v.scroll_y = 0.0;
@@ -272,7 +453,6 @@ impl App {
         if !data.has(form) {
             return Task::none();
         }
-        self.data_forms.insert(data.origin, form);
         // From its text, at the caret's line; from its other view, at what
         // was picked there.
         let from = match v.show_source {
@@ -289,10 +469,11 @@ impl App {
         (v.scroll_x, v.scroll_y) = (x, y);
         let found = from.and_then(|line| data.go_to_line(line));
         self.fit_data();
-        match found {
+        let shown = match found {
             Some(_) => self.data_in_view(pane, true),
             None => self.data_scrolled_to(pane, x, y),
-        }
+        };
+        Task::batch([shown, self.draw_mermaid()])
     }
 
     /// Scroll `pane`'s data to `x`, `y`.
@@ -313,7 +494,7 @@ impl App {
         let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) else {
             return Task::none();
         };
-        let Some(data) = v.shows_data() else {
+        let Some(data) = v.shows_data().filter(|data| data.chart().is_none()) else {
             return Task::none();
         };
         let was = (v.scroll_x, v.scroll_y);
@@ -350,7 +531,12 @@ impl App {
         v.target_line = None;
         let found = target.and_then(|line| v.data.as_mut()?.go_to_line(line.saturating_sub(1)));
         self.fit_data();
-        match found {
+        if target.is_none()
+            && let Some(end) = self.log_end(pane)
+        {
+            return self.data_scrolled_to(pane, 0.0, end);
+        }
+        let shown = match found {
             Some(_) => {
                 let Some(v) = self.proj.panes[pane].as_mut() else {
                     return Task::none();
@@ -364,7 +550,46 @@ impl App {
                 self.data_in_view(pane, true)
             }
             None => self.data_scrolled_to(pane, 0.0, 0.0),
+        };
+        Task::batch([shown, self.draw_mermaid()])
+    }
+
+    /// Where `pane` is scrolled to for the last line of the log it shows to
+    /// be in view: `None` of anything else, and of a log its reader put in
+    /// an order of their own. What a program said last is what its log is
+    /// opened for.
+    fn log_end(&self, pane: usize) -> Option<f32> {
+        let v = self.proj.panes.get(pane)?.as_ref()?;
+        let data = v.shows_data()?;
+        let sheet = data.table().filter(|sheet| sheet.sorted.is_none())?;
+        if data.origin != data::Origin::Log {
+            return None;
         }
+        // Past the end: the view stops at it, however much it shows.
+        Some(sheet.rows() as f32 * self.line_height())
+    }
+
+    /// The panes that show the end of `abs`, a log: what is written to it
+    /// next is to come into view.
+    pub(crate) fn logs_followed(&self, abs: &Path) -> Vec<usize> {
+        let at_end = |&pane: &usize| -> bool {
+            let Some(v) = self.proj.panes[pane].as_ref().filter(|v| v.abs == abs) else {
+                return false;
+            };
+            let room = v.data.as_ref().and_then(|data| data.room);
+            let shown = room.map_or(0.0, |room| room.height);
+            self.log_end(pane)
+                .is_some_and(|end| v.scroll_y + shown >= end)
+        };
+        (0..self.proj.panes.len()).filter(at_end).collect()
+    }
+
+    /// The panes of `follow` are at the end of the logs they show again.
+    pub(crate) fn follow_logs(&mut self, follow: &[usize]) -> Task<Message> {
+        Task::batch(follow.iter().map(|&pane| match self.log_end(pane) {
+            Some(end) => self.data_scrolled_to(pane, 0.0, end),
+            None => Task::none(),
+        }))
     }
 
     // -- what is found ---------------------------------------------------------
@@ -398,9 +623,11 @@ impl App {
             sheet.pick_at((first.saturating_sub(1), second), false);
         } else if let Some(tree) = data.tree_mut() {
             tree.go_to(first as Id);
+        } else if let Some(chart) = data.chart_mut() {
+            chart.go_to(first);
         }
-        self.data_caret(pane);
-        self.data_in_view(pane, true)
+        let follow = self.data_caret(pane);
+        Task::batch([follow, self.data_in_view(pane, true)])
     }
 
     // -- the keys --------------------------------------------------------------
@@ -418,6 +645,9 @@ impl App {
         let row_h = self.line_height();
         let foot = ui::pill_over_code(self, pane);
         let data = self.data_mut()?;
+        if let Some(picked) = data.chart().map(|chart| chart.pick) {
+            return self.chart_key(pane, picked, key, modifiers);
+        }
         let page = data.page(row_h, foot) as i64;
         const FAR: i64 = i64::MAX / 4;
         let cmd = modifiers.command();
@@ -443,6 +673,10 @@ impl App {
             Key::Named(Named::End) | Key::Character("$") => (0, FAR),
             Key::Character("g") => (-FAR, 0),
             Key::Character("G") => (FAR, 0),
+            Key::Named(Named::Enter) if data.table().is_some() => {
+                let spot = data.table()?.pick?.head;
+                return Some(self.on_data(pane, DataMsg::Reveal(spot)));
+            }
             Key::Named(Named::Enter | Named::Space) => {
                 let id = data.tree()?.pick?;
                 return Some(self.on_data(pane, DataMsg::Node { id, deep: extend }));
@@ -475,8 +709,52 @@ impl App {
                 }
             }
         }
-        self.data_caret(pane);
-        Some(self.data_in_view(pane, false))
+        let follow = self.data_caret(pane);
+        Some(Task::batch([follow, self.data_in_view(pane, false)]))
+    }
+
+    /// A key pressed with a diagram on screen: an arrow picks the card that
+    /// way, Enter goes to what it is of.
+    fn chart_key(
+        &mut self,
+        pane: usize,
+        picked: Option<usize>,
+        key: &keyboard::Key,
+        modifiers: keyboard::Modifiers,
+    ) -> Option<Task<Message>> {
+        use keyboard::Key;
+        use keyboard::key::Named;
+        if modifiers.command() || modifiers.alt() {
+            return None;
+        }
+        let way = match key.as_ref() {
+            Key::Named(Named::ArrowDown) | Key::Character("j") => (0.0, 1.0),
+            Key::Named(Named::ArrowUp) | Key::Character("k") => (0.0, -1.0),
+            Key::Named(Named::ArrowRight) | Key::Character("l") => (1.0, 0.0),
+            Key::Named(Named::ArrowLeft) | Key::Character("h") => (-1.0, 0.0),
+            Key::Named(Named::Enter | Named::Space) => {
+                let open = DataMsg::OpenCard {
+                    card: picked?,
+                    field: None,
+                };
+                return Some(self.on_data(pane, open));
+            }
+            Key::Character("/") => return Some(self.find_in_data()),
+            Key::Character("n") if self.proj.find.open => {
+                return Some(self.update(Message::Editor(EditorMsg::FindStep(1))));
+            }
+            Key::Character("N") if self.proj.find.open => {
+                return Some(self.update(Message::Editor(EditorMsg::FindStep(-1))));
+            }
+            Key::Character("y") => return Some(self.copy_data()),
+            _ => return None,
+        };
+        let chart = self.data_mut()?.chart_mut()?;
+        let map = chart.cards()?.clone();
+        if let Some(card) = ui::card_beside(&map, picked, way) {
+            chart.go_to(card);
+        }
+        Some(self.data_caret(pane))
     }
 
     /// `/`: the find bar, what is typed looked for from what is picked on.
@@ -488,14 +766,18 @@ impl App {
                     .pick
                     .map_or((0, 0), |pick| (pick.head.0 + 1, pick.head.1)),
                 (_, Some(tree)) => (tree.pick.unwrap_or_default() as usize, 0),
-                _ => (0, 0),
+                _ => (data.chart().and_then(|chart| chart.pick).unwrap_or(0), 0),
             });
         self.proj.find.from_caret = from;
         self.on_find_opened()
     }
 
-    /// Esc: what is picked comes down to one cell. Whether there was more.
+    /// Esc: what is picked comes down to one cell, and a card is put down.
+    /// Whether there was more.
     pub(crate) fn data_let_go(&mut self) -> bool {
+        if let Some(chart) = self.data_mut().and_then(Data::chart_mut) {
+            return chart.pick.take().is_some();
+        }
         let Some(sheet) = self.data_mut().and_then(Data::table_mut) else {
             return false;
         };
@@ -522,6 +804,10 @@ impl App {
             };
             let (rows, columns) = pick.area();
             (sheet.copied(), rows.len() * columns.len())
+        } else if let Some(chart) = data.chart() {
+            let picked = chart.cards().zip(chart.pick);
+            let card = picked.and_then(|(map, card)| map.nodes.get(card));
+            (card.map(|card| card.label.clone()), 1)
         } else {
             let picked = data.tree().and_then(|tree| Some((tree, tree.pick?)));
             (picked.map(|(tree, id)| tree.json.copied(id)), 1)
@@ -573,6 +859,11 @@ impl App {
                     }
                 }
             }
+            DataAct::Reveal => {
+                if let (MenuOf::Cell(spot), Some(sheet)) = (menu.of, data.table_mut()) {
+                    sheet.toggle_hidden(spot);
+                }
+            }
             DataAct::Sort(down) => {
                 if let MenuOf::Column(column) = menu.of {
                     data.sort_by(down.map(|down| Sort { column, down }));
@@ -584,7 +875,6 @@ impl App {
                 }
             }
         }
-        self.data_caret(pane);
-        Task::none()
+        self.data_caret(pane)
     }
 }

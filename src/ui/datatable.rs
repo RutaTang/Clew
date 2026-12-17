@@ -4,6 +4,8 @@
 //! As the code view is ([`crate::codeview`]): the widget is as large as all
 //! of the table, inside a scrollable, and draws only what is in view.
 
+use std::borrow::Cow;
+
 use iced::advanced::text::{self, Renderer as _};
 use iced::advanced::widget::{Widget, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, layout, mouse, renderer, svg};
@@ -13,7 +15,7 @@ use super::*;
 use crate::app::data::{DataMsg, MenuOf};
 use crate::editor::data::{self, CELL_PAD, Pick, Sheet, Spot};
 use crate::find::FindState;
-use clew_core::tables::{Cell, CellKind};
+use clew_core::tables::CellKind;
 
 /// How near a column's edge the pointer takes hold of it.
 const EDGE: f32 = 4.0;
@@ -74,6 +76,8 @@ struct Drag {
     scrolled: Option<std::time::Instant>,
     /// What it was last told to reach.
     told: Option<Spot>,
+    /// Begun on a value kept hidden, and still on it.
+    asks: bool,
 }
 
 #[derive(Default)]
@@ -254,18 +258,19 @@ impl<'a> DataTable<'a> {
 }
 
 /// `cell` as it is written in its place: what is missing said so.
-fn shown(cell: Cell<'_>) -> &str {
-    match cell.kind {
-        CellKind::Null if cell.text.is_empty() => "null",
-        _ => cell.text,
+fn shown(sheet: &Sheet, (row, column): Spot) -> (Cow<'_, str>, CellKind) {
+    match sheet.seen(row, column) {
+        (said, CellKind::Null) if said.is_empty() => ("null".into(), CellKind::Null),
+        seen => seen,
     }
 }
 
-fn ink(cell: Cell<'_>) -> Color {
-    match cell.kind {
+fn ink(kind: CellKind) -> Color {
+    match kind {
         CellKind::Null => theme::dim(),
         CellKind::Nested => theme::fg_muted(),
         CellKind::Error => theme::danger(),
+        CellKind::Warning => theme::warning(),
         _ => theme::code_fg(),
     }
 }
@@ -379,6 +384,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DataTable<'_> {
                 };
                 let click = mouse::Click::new(at, mouse::Button::Left, state.click);
                 state.click = Some(click);
+                let extend = state.modifiers.shift();
                 let drag = |what: Dragged, told: Option<Spot>| Drag {
                     what,
                     at: at - viewport.position(),
@@ -386,8 +392,10 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DataTable<'_> {
                     moved: false,
                     scrolled: None,
                     told,
+                    asks: !extend
+                        && matches!(what, Dragged::Cells)
+                        && told.is_some_and(|spot| self.sheet.keeps(spot).is_some()),
                 };
-                let extend = state.modifiers.shift();
                 match part {
                     Part::Corner => shell.publish(self.act(DataMsg::PickAll)),
                     Part::Head(column) => shell.publish(self.act(DataMsg::Sort(column))),
@@ -432,9 +440,25 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DataTable<'_> {
                 }));
                 shell.capture_event();
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                if state.drag.take().is_some() =>
-            {
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                let Some(drag) = state.drag.take() else {
+                    return;
+                };
+                // A value kept hidden, pressed and let go of where it was:
+                // shown, or hidden again.
+                if let Drag {
+                    what: Dragged::Cells,
+                    told: Some(spot),
+                    asks: true,
+                    ..
+                } = drag
+                    && cursor
+                        .position()
+                        .and_then(|at| self.part_at(at, bounds, viewport))
+                        == Some(Part::Cell(spot))
+                {
+                    shell.publish(self.act(DataMsg::Reveal(spot)));
+                }
                 shell.request_redraw();
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -525,6 +549,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DataTable<'_> {
         match part {
             Some(Part::Edge(_)) => mouse::Interaction::ResizingHorizontally,
             Some(Part::Head(_) | Part::Number(_) | Part::Corner) => mouse::Interaction::Pointer,
+            Some(Part::Cell(spot)) if self.sheet.keeps(spot).is_some() => {
+                mouse::Interaction::Pointer
+            }
             Some(_) => mouse::Interaction::Idle,
             None => mouse::Interaction::None,
         }
@@ -609,6 +636,7 @@ impl DataTable<'_> {
             return;
         }
         drag.told = Some(spot);
+        drag.asks = false;
         shell.publish(self.act(match drag.what {
             Dragged::Rows => DataMsg::PickRow {
                 row: spot.0,
@@ -702,14 +730,13 @@ impl DataTable<'_> {
         }
         for row in seen.rows.clone() {
             for column in seen.columns.clone() {
-                let cell = sheet.cell(row, column);
-                let written = shown(cell);
+                let (written, kind) = shown(sheet, (row, column));
                 if written.is_empty() {
                     continue;
                 }
                 let place = self.cell_box((row, column), origin);
                 let room = place.width - 2.0 * CELL_PAD;
-                let text = data::one_line(written, self.cols(room).max(1));
+                let text = data::one_line(&written, self.cols(room).max(1));
                 let right = sheet.is_numeric(column);
                 draw_run(
                     renderer,
@@ -724,7 +751,7 @@ impl DataTable<'_> {
                         row_h: self.row_h,
                         size: self.size,
                         font: crate::fonts::CODE,
-                        ink: ink(cell),
+                        ink: ink(kind),
                         right,
                     },
                     Rectangle {
@@ -982,10 +1009,10 @@ impl DataTable<'_> {
     }
 
     fn is_cut(&self, spot: Spot) -> bool {
-        let text = self.sheet.cell(spot.0, spot.1).text;
+        let (text, _) = self.sheet.seen(spot.0, spot.1);
         let width = self.edges[spot.1 + 1] - self.edges[spot.1];
         let room = self.cols(width - 2.0 * CELL_PAD);
-        data::cols_upto(text, room + 1) > room || text.contains('\n')
+        data::cols_upto(&text, room + 1) > room || text.contains('\n')
     }
 
     /// The cell picked, whole, where its place has no room for it: raised
@@ -1000,7 +1027,7 @@ impl DataTable<'_> {
         /// How wide it is made, and how far down the view, at most.
         const WIDEST: usize = 72;
         const DEEPEST: f32 = 0.6;
-        let cell = self.sheet.cell(spot.0, spot.1);
+        let (said, kind) = self.sheet.seen(spot.0, spot.1);
         let place = self.cell_box(spot, origin);
         let here = self.cols(place.width - 2.0 * CELL_PAD);
         let most_cols = self
@@ -1008,11 +1035,11 @@ impl DataTable<'_> {
             .clamp(here.clamp(8, WIDEST), WIDEST.max(here));
         let most_rows = ((body.height * DEEPEST) / self.row_h).floor().max(1.0) as usize;
         // No more of it is looked at than can be shown.
-        let mut cut = (most_cols * most_rows * 4).min(cell.text.len());
-        while !cell.text.is_char_boundary(cut) {
+        let mut cut = (most_cols * most_rows * 4).min(said.len());
+        while !said.is_char_boundary(cut) {
             cut -= 1;
         }
-        let text = &cell.text[..cut];
+        let text = &said[..cut];
         let lines = data::wrapped(text, most_cols);
         let widest = lines
             .iter()
@@ -1021,7 +1048,7 @@ impl DataTable<'_> {
             .max()
             .unwrap_or(0)
             .max(here);
-        let cut_short = lines.len() > most_rows || cut < cell.text.len();
+        let cut_short = lines.len() > most_rows || cut < said.len();
         let shown = lines.len().min(most_rows);
         let width = (widest as f32 * self.char_w + 2.0 * CELL_PAD).max(place.width);
         let height = shown as f32 * self.row_h;
@@ -1076,7 +1103,7 @@ impl DataTable<'_> {
                         row_h: self.row_h,
                         size: self.size,
                         font: crate::fonts::CODE,
-                        ink: ink(cell),
+                        ink: ink(kind),
                         right: false,
                     },
                     card,

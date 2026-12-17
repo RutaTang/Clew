@@ -19,18 +19,25 @@ pub enum CellKind {
     Null,
     /// A list or a record, as its JSON.
     Nested,
-    /// What a formula came to that is no value: `#DIV/0!`.
+    /// What a formula came to that is no value: `#DIV/0!` — or the word a
+    /// log says an error by.
     Error,
+    /// The word a log says a warning by.
+    Warning,
+    /// How many bytes something is, as a number.
+    Size,
 }
 
 impl CellKind {
-    const ALL: [CellKind; 6] = [
+    const ALL: [CellKind; 8] = [
         CellKind::Text,
         CellKind::Number,
         CellKind::Bool,
         CellKind::Null,
         CellKind::Nested,
         CellKind::Error,
+        CellKind::Warning,
+        CellKind::Size,
     ];
 }
 
@@ -65,6 +72,46 @@ pub struct TableColumn {
     pub of: String,
 }
 
+/// What a file of tables is: what its tables are of, and how they are
+/// shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Holds {
+    /// Rows: a workbook, a Parquet file, comma-separated values.
+    #[default]
+    Rows,
+    /// A log's lines.
+    Log,
+    /// A database's tables.
+    Database,
+    /// The files of an archive.
+    Archive,
+    /// The tensors of a trained model, its steps, what it says of itself.
+    Model,
+    /// The tables a file of SQL makes: how they refer to each other, and no
+    /// rows.
+    Sql,
+}
+
+/// The tables read of a file that is no text, or is too long for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sheets {
+    pub holds: Holds,
+    pub sheets: Vec<Table>,
+    /// How they refer to each other, or what a model does: cards joined by
+    /// lines.
+    pub map: Option<crate::ProjectMap>,
+}
+
+impl Sheets {
+    pub fn of(holds: Holds, sheets: Vec<Table>) -> Sheets {
+        Sheets {
+            holds,
+            sheets,
+            map: None,
+        }
+    }
+}
+
 /// The bits of a cell's word that say where it ends in the text; those
 /// above them, what it holds ([`CellKind`]).
 const END_BITS: u32 = 29;
@@ -89,6 +136,10 @@ pub struct Table {
     /// How many cells there are up to the end of each row.
     #[serde(with = "crate::words")]
     rows: Vec<u32>,
+    /// What each row is numbered, where that is not from 1 on: the line of
+    /// the file it is on, of rows picked from among others.
+    #[serde(with = "crate::words")]
+    pub numbers: Vec<u32>,
     /// How many rows the file holds, where it says: more than are here,
     /// when they are not all here.
     pub total: Option<u64>,
@@ -107,6 +158,19 @@ impl Table {
             whole: true,
             ..Table::default()
         }
+    }
+
+    /// An empty table of the sheet `name`, its columns named `columns`.
+    pub fn of_columns(name: impl Into<String>, columns: &[&str]) -> Table {
+        let mut table = Table::named(name);
+        table.columns = columns
+            .iter()
+            .map(|name| TableColumn {
+                name: name.to_string(),
+                of: String::new(),
+            })
+            .collect();
+        table
     }
 
     /// Add a cell to the row being read, its text written by `write`. Past

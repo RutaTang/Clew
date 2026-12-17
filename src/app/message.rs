@@ -511,6 +511,13 @@ pub enum EditorMsg {
         id: u64,
         data: Option<Box<crate::editor::data::Data>>,
     },
+    /// What `source`, the text of `abs`, holds, read away from the window:
+    /// `None` where it is only text.
+    TextRead {
+        abs: PathBuf,
+        source: Arc<String>,
+        data: Option<Box<crate::editor::data::Data>>,
+    },
     /// The room `pane` gives a file that is no text, as it is shown and
     /// whenever it changes: a PDF's pages are laid out and drawn for it.
     MediaRoom {
@@ -2974,6 +2981,7 @@ impl EditorMsg {
             | EditorMsg::PdfPageDrawn { .. }
             | EditorMsg::Data(..)
             | EditorMsg::DataRead { .. }
+            | EditorMsg::TextRead { .. }
             | EditorMsg::MediaRoom { .. }
             | EditorMsg::PictureZoom(..)
             | EditorMsg::RevealFile(..)

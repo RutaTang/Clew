@@ -397,6 +397,8 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             &[&widest],
             ts::SMALL,
         ));
+    } else if app.active_viewer().is_some_and(Viewer::awaits_data) {
+        // Nothing is said of it before it is known what it is.
     } else if let Some((v, data)) = app.active_viewer().and_then(|v| Some((v, v.shows_data()?))) {
         // Rows and columns, or what JSON holds: no line of text, so none
         // of what is said of one.

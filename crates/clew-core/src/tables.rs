@@ -7,11 +7,14 @@
 //! rows, where one past what is read as text had no view at all. What is
 //! read of it is a [`Table`], its cells text already.
 
+pub mod archive;
 pub mod delimited;
+pub mod model;
 pub mod parquet;
+pub mod sqlite;
 pub mod workbook;
 
-pub use clew_protocol::{Cell, CellKind, Table, TableColumn};
+pub use clew_protocol::{Cell, CellKind, Holds, Sheets, Table, TableColumn};
 
 /// The most cells read of a file, over all its sheets.
 pub const MAX_CELLS: usize = 1_500_000;
@@ -38,6 +41,15 @@ impl Room {
     /// Whether `table`, as read so far, has none left.
     pub(crate) fn full(&self, table: &Table) -> bool {
         table.cell_count() >= self.cells || table.text_len() >= self.text
+    }
+
+    /// What is left for one of `among` that are to share it.
+    pub(crate) fn shared(self, among: usize) -> Room {
+        let among = among.max(1);
+        Room {
+            cells: self.cells / among,
+            text: self.text / among,
+        }
     }
 
     /// What is left after `table`.
