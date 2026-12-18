@@ -1829,6 +1829,7 @@ pub fn checked_view(view: View) -> View {
                 })
             }
             Block::Diagram(d) => {
+                let given = d.groups.len();
                 let groups: Vec<DiagramGroup> = d
                     .groups
                     .into_iter()
@@ -1841,7 +1842,9 @@ pub fn checked_view(view: View) -> View {
                     .collect();
                 cut |= d.cards.len() > MAX_CARDS || d.lines.len() > MAX_LINES;
                 // A card of no group there is stands nowhere: kept out, and
-                // the lines by their places among the rest.
+                // the lines by their places among the rest. One whose group
+                // was past the most there may be is left out as too much,
+                // which the page says.
                 let mut places: Vec<Option<u32>> = Vec::new();
                 let mut cards: Vec<DiagramCard> = Vec::new();
                 for c in d.cards.into_iter().take(MAX_CARDS) {
@@ -1859,6 +1862,7 @@ pub fn checked_view(view: View) -> View {
                     let grouped = (card.group as usize) < groups.len();
                     let stands = grouped && left.row(size);
                     cut |= grouped && !stands;
+                    cut |= !grouped && (card.group as usize) < given;
                     places.push(stands.then_some(cards.len() as u32));
                     cards.extend(stands.then_some(card));
                 }
@@ -2244,6 +2248,82 @@ mod tests {
             matches!(view.blocks.last(), Some(Block::Notice(n)) if n.text == CUT_NOTICE),
             "said to be cut short"
         );
+    }
+
+    /// A diagram keeps the groups there is room for. A card of a group
+    /// past them is left out with its lines, and the page says so; a card
+    /// that names no group at all was never part of it, and groups past
+    /// the most that hold no card are no loss.
+    #[test]
+    fn a_diagram_says_when_its_groups_were_too_many() {
+        let group = |n: usize| DiagramGroup {
+            title: format!("Group {n}"),
+            icon: None,
+            column: (n % 3) as u32,
+        };
+        let card = |group: usize| DiagramCard {
+            title: format!("Card of {group}"),
+            group: group as u32,
+            at: None,
+            tag: None,
+            tag_icon: None,
+            level: None,
+            action: None,
+        };
+        let line = |from: usize, to: usize| DiagramLine {
+            from: from as u32,
+            to: to as u32,
+            label: "uses".into(),
+        };
+        let checked = |groups: usize, cards: Vec<DiagramCard>, lines: Vec<DiagramLine>| {
+            checked_view(View {
+                title: "t".into(),
+                blocks: vec![Block::Diagram(Diagram {
+                    groups: (0..groups).map(group).collect(),
+                    cards,
+                    lines,
+                    about: None,
+                })],
+            })
+        };
+        let said = |view: &View| matches!(view.blocks.last(), Some(Block::Notice(n)) if n.text == CUT_NOTICE);
+        let drawn = |view: &View| match &view.blocks[0] {
+            Block::Diagram(d) => (d.groups.len(), d.cards.len(), d.lines.len()),
+            other => panic!("{other:?}"),
+        };
+
+        // Two groups too many, a card in each, each joined to the first.
+        let all = MAX_GROUPS + 2;
+        let view = checked(
+            all,
+            (0..all).map(card).collect(),
+            (1..all).map(|n| line(n, 0)).collect(),
+        );
+        assert_eq!(drawn(&view), (MAX_GROUPS, MAX_GROUPS, MAX_GROUPS - 1));
+        assert!(said(&view), "what was left out is said");
+
+        // As many as there may be: all of it, and nothing to say.
+        let view = checked(
+            MAX_GROUPS,
+            (0..MAX_GROUPS).map(card).collect(),
+            (1..MAX_GROUPS).map(|n| line(n, 0)).collect(),
+        );
+        assert_eq!(drawn(&view), (MAX_GROUPS, MAX_GROUPS, MAX_GROUPS - 1));
+        assert!(!said(&view));
+
+        // Groups past the most with no card in them: nothing is missing.
+        let view = checked(all, (0..3).map(card).collect(), vec![line(1, 0)]);
+        assert_eq!(drawn(&view), (MAX_GROUPS, 3, 1));
+        assert!(!said(&view));
+
+        // A card of a group that was never given is not of the diagram.
+        let view = checked(
+            2,
+            vec![card(0), card(1), card(7)],
+            vec![line(1, 0), line(2, 0)],
+        );
+        assert_eq!(drawn(&view), (2, 2, 1));
+        assert!(!said(&view));
     }
 
     /// A row's action is kept when Clew can run it, and left out — the

@@ -128,16 +128,6 @@ impl Across {
 /// A curve of a line: its ends, and between them what it is bent toward.
 type Curve = [Point; 4];
 
-/// The point of `curve` at `t`, from 0 at its start to 1 at its end.
-fn along(curve: Curve, t: f32) -> Point {
-    let s = 1.0 - t;
-    let part = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
-    let sum = |of: fn(&Point) -> f32| -> f32 {
-        curve.iter().zip(part).map(|(p, part)| of(p) * part).sum()
-    };
-    Point::new(sum(|p| p.x), sum(|p| p.y))
-}
-
 /// What was picked, and what was said under the pointer as it was last drawn.
 #[derive(Default)]
 pub(super) struct State {
@@ -387,12 +377,16 @@ impl Cards<'_> {
         r.width >= 130.0
     }
 
-    /// What each line of the picked card's own says is done, on the line
-    /// where it leaves the card it goes to or comes from: there the lines
-    /// are as far apart as the cards, where they all meet at the picked one.
-    fn draw_labels(&self, frame: &mut Frame, across: Across, picked: usize) {
+    /// What each line of the picked card's own says is done, and where:
+    /// beside the card it goes to or comes from, level with where the line
+    /// leaves it. There the lines are as far apart as the cards, where at
+    /// the picked one they all meet; and a long label set along its line
+    /// would be carried to where the lines close in on each other. One
+    /// that would still lie over another is left out.
+    fn labels(&self, across: Across, picked: usize) -> Vec<(Rectangle, String)> {
         const FROM_CARD: f32 = 8.0;
         let most = across.gap() - 14.0;
+        let mut out: Vec<(Rectangle, String)> = Vec::new();
         for (n, line) in self.diagram.lines.iter().enumerate() {
             let other = match [line.from as usize, line.to as usize] {
                 [from, to] if from == picked => to,
@@ -411,31 +405,36 @@ impl Cards<'_> {
             }
             let wide = super::steady::width_of(&words, size, font) + 8.0;
             let curves = self.curves(across, n);
-            // The curve at that card, from the card on.
-            let curve = match self.rect(across, other).x < own.x {
-                true => curves[0],
-                false => {
-                    let [a, b, c, d] = curves[curves.len() - 1];
-                    [d, c, b, a]
-                }
+            // Where the line leaves that card, and toward which side.
+            let before = self.rect(across, other).x < own.x;
+            let Some(end) = (match before {
+                true => curves.first().map(|curve| curve[0]),
+                false => curves.last().map(|curve| curve[3]),
+            }) else {
+                continue;
             };
-            let away = FROM_CARD + wide / 2.0;
-            let middle = (0..=20)
-                .map(|step| along(curve, step as f32 / 20.0))
-                .find(|p| (p.x - curve[0].x).abs() >= away)
-                .unwrap_or(curve[0]);
-            let r = Rectangle::new(
-                Point::new(middle.x - wide / 2.0, middle.y - 8.0),
-                Size::new(wide, 16.0),
-            );
+            let left = match before {
+                true => end.x + FROM_CARD,
+                false => end.x - FROM_CARD - wide,
+            };
+            let r = Rectangle::new(Point::new(left, end.y - 8.0), Size::new(wide, 16.0));
+            if out.iter().all(|(placed, _)| !placed.intersects(&r)) {
+                out.push((r, words));
+            }
+        }
+        out
+    }
+
+    fn draw_labels(&self, frame: &mut Frame, across: Across, picked: usize) {
+        for (r, words) in self.labels(across, picked) {
             let behind = Path::rounded_rectangle(r.position(), r.size(), 5.0.into());
             frame.fill(&behind, ground());
             frame.fill_text(Text {
                 content: words,
                 position: r.center(),
                 color: theme::fg_muted(),
-                size: Pixels(size),
-                font,
+                size: Pixels(ts::CAPTION),
+                font: crate::fonts::UI_MEDIUM,
                 align_x: iced::alignment::Horizontal::Center.into(),
                 align_y: iced::alignment::Vertical::Center,
                 ..Text::default()
@@ -802,6 +801,111 @@ mod tests {
         assert_eq!(cards.reached(3, false), BTreeSet::from([0, 2, 3]));
         assert_eq!(cards.reached(4, false), BTreeSet::from([1, 4]));
         assert_eq!(cards.reached(2, true), BTreeSet::from([2, 3]));
+    }
+
+    /// A card that fourteen others use, each by arguments of its own, some
+    /// long: the others in the first column, it in the second.
+    fn used_by_many() -> Diagram {
+        let group = |title: &str, column| DiagramGroup {
+            title: title.into(),
+            icon: Some("globe".into()),
+            column,
+        };
+        let card = |title: String, group| DiagramCard {
+            title,
+            group,
+            at: None,
+            tag: None,
+            tag_icon: None,
+            level: None,
+            action: None,
+        };
+        let says = [
+            "vpc_id",
+            "ipv6_cidr_block, vpc_id",
+            "default_route_table_id",
+            "vpc_id",
+            "vpc_id",
+            "default_network_acl_id",
+            "name",
+        ];
+        let mut cards: Vec<DiagramCard> = (0..14).map(|n| card(format!("user {n}"), 0)).collect();
+        cards.push(card("this".into(), 1));
+        Diagram {
+            groups: vec![group("Network", 0), group("VPC", 1)],
+            lines: (0..14)
+                .map(|n| DiagramLine {
+                    from: n,
+                    to: 14,
+                    label: says[n as usize % says.len()].into(),
+                })
+                .collect(),
+            cards,
+            about: Some(14),
+        }
+    }
+
+    /// What the lines of a picked card say is read where many meet it: no
+    /// label over another, each in the room between the columns and level
+    /// with the card its line leaves.
+    #[test]
+    fn the_labels_of_a_picked_card_keep_clear_of_each_other() {
+        let diagram = used_by_many();
+        let arranged = arranged(&diagram);
+        let cards = Cards {
+            diagram: &diagram,
+            arranged: &arranged,
+            open: Box::new(|_| Message::Noop),
+        };
+        for width in [700.0, 900.0, 1400.0] {
+            let across = cards.across(width);
+            let labels = cards.labels(across, 14);
+            assert_eq!(labels.len(), 14, "one for each line, at {width}");
+            let own = cards.rect(across, 14);
+            for (n, (r, words)) in labels.iter().enumerate() {
+                let user = cards.rect(across, n);
+                assert!(
+                    r.x >= user.x + user.width && r.x + r.width <= own.x,
+                    "{words} between the columns at {width}: {r:?}"
+                );
+                assert!(
+                    (r.center_y() - user.center_y()).abs() < 0.5,
+                    "{words} level with its card at {width}: {r:?} {user:?}"
+                );
+                for (other, _) in &labels[..n] {
+                    assert!(!r.intersects(other), "{words} over another at {width}");
+                }
+            }
+        }
+        // From the other side: what the picked card uses says it at its
+        // own end too.
+        let mut turned = used_by_many();
+        for line in &mut turned.lines {
+            (line.from, line.to) = (line.to, line.from);
+        }
+        turned.groups[0].column = 1;
+        turned.groups[1].column = 0;
+        let arranged = self::arranged(&turned);
+        let cards = Cards {
+            diagram: &turned,
+            arranged: &arranged,
+            open: Box::new(|_| Message::Noop),
+        };
+        let across = cards.across(900.0);
+        let labels = cards.labels(across, 14);
+        assert_eq!(labels.len(), 14);
+        let own = cards.rect(across, 14);
+        for (n, (r, words)) in labels.iter().enumerate() {
+            let used = cards.rect(across, n);
+            assert!(
+                r.x >= own.x + own.width && r.x + r.width <= used.x,
+                "{words}: {r:?}"
+            );
+            assert!((r.center_y() - used.center_y()).abs() < 0.5, "{words}");
+            for (other, _) in &labels[..n] {
+                assert!(!r.intersects(other), "{words} over another");
+            }
+        }
     }
 
     /// The cards keep their size and stand in the middle of a wide ground,
