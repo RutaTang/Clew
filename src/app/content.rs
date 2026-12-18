@@ -622,6 +622,10 @@ impl App {
             ContentMsg::SvgsGenerated {
                 generation, map, ..
             } => self.on_svgs_generated(generation, map),
+            ContentMsg::FormulasDrawn { drawn } => {
+                self.on_formulas_drawn(drawn);
+                Task::none()
+            }
             ContentMsg::OpenLink(url) => self.on_open_link(url),
             ContentMsg::WebPicture { url, picture } => {
                 self.web_pictures.insert(url, picture);

@@ -62,6 +62,7 @@ mod connect;
 pub(crate) mod content;
 pub(crate) mod data;
 mod debug;
+pub(crate) mod docmath;
 mod docs;
 mod editor;
 pub(crate) mod embedding;

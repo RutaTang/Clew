@@ -70,7 +70,8 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
             }
         }
         // A folder with no file Clew reads: there is no tree to pick from,
-        // so it is not "No File Open" that is the news here.
+        // so it is not "No File Open" that is the news here. Said as every
+        // empty place is, with no button to another folder under it.
         (None, None)
             if app
                 .proj
@@ -82,10 +83,7 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
                 Glyph::Folder,
                 tr!("Nothing Here to Read"),
                 "",
-                Some((
-                    tr!("Open Folder…"),
-                    Message::Project(ProjectMsg::OpenFolderPressed),
-                )),
+                None,
             ))
             .on_press(Message::Editor(EditorMsg::PaneFocused(pane)))
             .into()
@@ -1413,8 +1411,17 @@ pub(crate) fn markdown_pane<'a>(
     v: &Viewer,
     doc: &'a crate::editor::mddoc::Doc,
 ) -> Element<'a, Message> {
+    let page = super::document::document(app, doc);
+    // A file of formulas just opened: held back the moment they take to
+    // typeset, so the page is not drawn with gaps and then again with
+    // its formulas. One read again with a formula more is drawn as it is.
+    let page = if app.doc_math.mostly_coming(doc) {
+        super::late::late(&v.abs, page)
+    } else {
+        page
+    };
     mouse_area(reader_scroll(
-        scrollable(super::document::document(app, doc))
+        scrollable(page)
             .width(Fill)
             .height(Fill)
             .direction(thin_scroll())

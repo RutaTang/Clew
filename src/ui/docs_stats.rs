@@ -749,17 +749,15 @@ pub(crate) fn overview_home(app: &App) -> Element<'_, Message> {
         ))
         .into(),
         // No code: nothing to explain — Explain All here said there was
-        // nothing for it to do — and a page as every empty one is, with the
-        // way to a folder with some: a small dim line at the page's top
-        // was easy to miss.
+        // nothing for it to do — and a page as every empty one is, its
+        // sign and its title: a small dim line at the page's top was easy
+        // to miss. No button to another folder under it: the folder open
+        // is the one the reader chose, and the menu opens any other.
         None if app.no_code() => on_page_edge(super::sidebar::empty_state(
             Glyph::Folder,
             tr!("No Code Here"),
             "",
-            Some((
-                tr!("Open Folder…"),
-                Message::Project(ProjectMsg::OpenFolderPressed),
-            )),
+            None,
         )),
         None => on_page_edge(overview_status(app)),
     };

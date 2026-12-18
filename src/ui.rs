@@ -28,6 +28,7 @@ mod anchored;
 mod baseline;
 mod clipped;
 mod mathflow;
+mod mathtext;
 // A canvas drawn as layers: a tip over a diagram covers its words.
 mod corner_safe;
 mod drawing;

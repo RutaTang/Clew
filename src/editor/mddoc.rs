@@ -7,15 +7,21 @@
 //! rules, lists, a `<details>`' summary — is read as the markdown it stands
 //! for, and what a centred block holds is kept centred. Each code block's
 //! lines are highlighted once, as the code view highlights them.
+//!
+//! Mathematics is read as GitHub reads it: `$…$` in a line, `$$…$$` and a
+//! fenced block named `math` on their own. iced's reader knows none of
+//! them, so each formula is handed to it as a link no file holds
+//! ([`math_link`]), carried through as any link is and found again where
+//! the words are drawn ([`formula_of`]).
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use iced::widget::markdown::{self, Bullet, Item};
 use iced::widget::{image, svg};
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::editor::media::Film;
 use crate::highlight::HlLine;
@@ -39,6 +45,12 @@ pub struct Doc {
     /// Its pictures on the web, by address, each once: downloaded to be
     /// drawn (`app::webpics`).
     pub web: Vec<String>,
+    /// Its formulas, each once, in the order they are met: typeset off the
+    /// window's thread (`app::docmath`).
+    pub math: Vec<Formula>,
+    /// Every one of them has been typeset, or found not to be TeX: noted
+    /// by what typesets them, so a document is looked through once.
+    pub math_done: Cell<bool>,
     /// Its pictures in the project, each read once it is drawn, and again
     /// once its file has changed.
     drawings: RefCell<HashMap<PathBuf, (Stamp, Option<Drawing>)>>,
@@ -103,6 +115,77 @@ struct Schemes {
     dark: Option<String>,
 }
 
+/// A formula of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Formula {
+    /// What it is kept under once typeset: its TeX's, and how it is set.
+    pub key: u64,
+    pub tex: String,
+    /// In a line of text (`$…$`), not on its own (`$$…$$`).
+    pub inline: bool,
+}
+
+impl Formula {
+    fn new(tex: &str, inline: bool) -> Formula {
+        Formula {
+            key: crate::incremental::content_hash(format!("formula:{inline}:{tex}").as_bytes()),
+            tex: tex.to_string(),
+            inline,
+        }
+    }
+
+    /// As it is written in a file: what is shown of one that is not TeX.
+    pub fn written(&self) -> String {
+        let marks = if self.inline { "$" } else { "$$" };
+        [marks, self.tex.as_str(), marks].concat()
+    }
+}
+
+/// What the address of a formula's link begins with.
+const MATH_SCHEME: &str = "clew-math:";
+
+/// The markdown a formula is handed to iced's reader as: a link, its
+/// address the TeX in hex — letters and digits alone, so nothing in it is
+/// read as markdown, a table's `|` or a backtick — after how it is set.
+fn math_link(formula: &Formula) -> String {
+    use std::fmt::Write;
+    let how = if formula.inline { 'i' } else { 'd' };
+    let mut link = format!("[⋯](<{MATH_SCHEME}{how}:");
+    for byte in formula.tex.bytes() {
+        let _ = write!(link, "{byte:02x}");
+    }
+    link.push_str(">)");
+    link
+}
+
+/// The formula the link to `url` stands for ([`math_link`]): `None` for
+/// any other link.
+pub fn formula_of(url: &str) -> Option<Formula> {
+    let rest = url.strip_prefix(MATH_SCHEME)?;
+    let (how, hex) = rest.split_once(':')?;
+    let inline = match how {
+        "i" => true,
+        "d" => false,
+        _ => return None,
+    };
+    if hex.len() % 2 != 0 || !hex.is_ascii() {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+        .collect();
+    let tex = String::from_utf8(bytes?).ok()?;
+    Some(Formula::new(&tex, inline))
+}
+
+/// Whether a fence's info names mathematics: its first word, as GitHub
+/// reads a block fenced as `math`.
+fn fence_is_math(info: &str) -> bool {
+    info.split(|c: char| c == ',' || c == '{' || c.is_whitespace())
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("math"))
+}
+
 impl Doc {
     /// The picture in the file at `path`, as the file is now: `None` for one
     /// that is not there, or is no picture read here.
@@ -149,6 +232,7 @@ pub fn parse(source: &str, rel: &str) -> Doc {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
     let parser = Parser::new_ext(source, options);
@@ -163,8 +247,60 @@ pub fn parse(source: &str, rel: &str) -> Doc {
     let mut runs = Runs::default();
     let mut at = 0;
     let mut depth = 0usize;
+    // The fenced block of mathematics being read: where it stands in the
+    // file, and its TeX so far.
+    let mut fenced: Option<(std::ops::Range<usize>, String)> = None;
+    // How many links and pictures the words being read are the words of.
+    let mut linked = 0usize;
     for (event, range) in parser.into_offset_iter() {
+        match &event {
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => linked += 1,
+            Event::End(TagEnd::Link | TagEnd::Image) => linked = linked.saturating_sub(1),
+            _ => {}
+        }
         match event {
+            // A formula, in a line or on its own: in its place, the link
+            // that stands for it. What has a backtick in it is none — a
+            // price before code with a dollar in it, the code read as the
+            // formula's end — and stays as it is written, code and all.
+            // So does a formula in the words of a link or of a picture:
+            // a link in a link is no link, and the outer one was lost.
+            Event::InlineMath(tex) | Event::DisplayMath(tex) if tex.contains('`') || linked > 0 => {
+            }
+            Event::InlineMath(tex) if range.start >= at => {
+                runs.push(&source[at..range.start]);
+                runs.math(&tex, true);
+                at = range.end;
+            }
+            Event::DisplayMath(tex) if range.start >= at => {
+                runs.push(&source[at..range.start]);
+                runs.math(&tex, false);
+                at = range.end;
+            }
+            // A fenced block named `math` is a formula on its own.
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if range.start >= at && fence_is_math(&info) =>
+            {
+                fenced = Some((range, String::new()));
+                depth += 1;
+            }
+            Event::Text(text) if fenced.is_some() => {
+                if let Some((_, tex)) = fenced.as_mut() {
+                    tex.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) if fenced.is_some() => {
+                if let Some((block, tex)) = fenced.take() {
+                    runs.push(&source[at..block.start]);
+                    runs.math(&tex, false);
+                    // The line the block ended is ended still.
+                    if source[..block.end].ends_with('\n') {
+                        runs.push("\n");
+                    }
+                    at = block.end;
+                }
+                depth = depth.saturating_sub(1);
+            }
             // A block of HTML at the top of the file: read as markdown, and
             // where it opens a centred block, what follows centred until
             // that block is closed.
@@ -216,6 +352,8 @@ pub fn parse(source: &str, rel: &str) -> Doc {
         schemes: runs.schemes,
         dir,
         web,
+        math_done: Cell::new(runs.formulas.is_empty()),
+        math: runs.formulas,
         drawings: RefCell::default(),
     }
 }
@@ -296,6 +434,9 @@ struct Runs {
     /// What the `<source>`s of the `<picture>` being read give: `None`
     /// outside one.
     picture: Option<Schemes>,
+    /// The file's formulas, each once, and which have been met.
+    formulas: Vec<Formula>,
+    met: HashSet<u64>,
 }
 
 /// How a piece of HTML stands in the file.
@@ -314,6 +455,22 @@ const HOLDERS: [&str; 12] = [
 ];
 
 impl Runs {
+    /// A formula, where it stands: the link that stands for it
+    /// ([`math_link`]), and the formula noted to be typeset.
+    fn math(&mut self, tex: &str, inline: bool) {
+        // Its lines are one: a formula in a quote or a list would have
+        // each line after its first begin the quote, or the item, again.
+        let tex = tex.split_whitespace().collect::<Vec<_>>().join(" ");
+        if tex.is_empty() {
+            return;
+        }
+        let formula = Formula::new(&tex, inline);
+        self.push(&math_link(&formula));
+        if self.met.insert(formula.key) {
+            self.formulas.push(formula);
+        }
+    }
+
     /// Add markdown to the run being written: a new run where the
     /// centring changed.
     fn push(&mut self, text: &str) {
@@ -959,6 +1116,124 @@ mod tests {
                 .any(|(t, style)| t == "fn" && style.is_some()),
             "{lines:?}"
         );
+    }
+
+    /// A file's formulas are read as GitHub reads them — `$…$` in a line,
+    /// `$$…$$` and a block fenced as `math` on their own — each noted
+    /// once, in the order they are met, and each in its place among the
+    /// words as the link that stands for it. A price is no formula, nor is
+    /// what is written in code.
+    #[test]
+    fn formulas_are_read_as_github_reads_them() {
+        let doc = parse(
+            "Let $x^2$ be, and $x^2$ again:\n\n$$ \\int_0^1\n  f $$\n\n\
+             ```math\na \\\\\nb\n```\n\nIt costs $5 or $10, and `$c$` is code.\n",
+            "notes.md",
+        );
+        let read: Vec<(&str, bool)> = doc
+            .math
+            .iter()
+            .map(|formula| (formula.tex.as_str(), formula.inline))
+            .collect();
+        assert_eq!(
+            read,
+            [("x^2", true), ("\\int_0^1 f", false), ("a \\\\ b", false)]
+        );
+        assert!(!doc.math_done.get(), "none of them is typeset");
+        let style = crate::theme::document_markdown_settings_at(16.0).style;
+        let paragraphs: Vec<&markdown::Text> = doc.blocks[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Paragraph(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        let stood_for = |text: &markdown::Text| -> Vec<Formula> {
+            text.spans(style)
+                .iter()
+                .filter_map(|span| formula_of(span.link.as_deref()?))
+                .collect()
+        };
+        assert_eq!(
+            stood_for(paragraphs[0]),
+            [doc.math[0].clone(), doc.math[0].clone()]
+        );
+        assert_eq!(stood_for(paragraphs[1]), [doc.math[1].clone()]);
+        assert_eq!(stood_for(paragraphs[2]), [doc.math[2].clone()]);
+        let last = paragraphs.last().expect("the prices");
+        assert!(stood_for(last).is_empty());
+        assert_eq!(words(last), "It costs $5 or $10, and $c$ is code.");
+        // A file with none has none to wait for.
+        let plain = parse("No formula, only $5.\n", "notes.md");
+        assert!(plain.math.is_empty() && plain.math_done.get());
+        // In a link's words a formula stays as written, and the link a
+        // link; after the link, the next is a formula again.
+        let doc = parse("[On $x$](https://example.com/x), then $y$.\n", "notes.md");
+        let read: Vec<&str> = doc
+            .math
+            .iter()
+            .map(|formula| formula.tex.as_str())
+            .collect();
+        assert_eq!(read, ["y"]);
+        let Item::Paragraph(text) = &doc.blocks[0].items[0] else {
+            panic!("{:#?}", doc.blocks[0].items[0]);
+        };
+        let spans = text.spans(style);
+        assert!(
+            spans.iter().any(|span| span.text.contains("$x$")
+                && span.link.as_deref() == Some("https://example.com/x")),
+            "{spans:#?}"
+        );
+    }
+
+    /// The link that stands for a formula carries it whole, whatever is in
+    /// it: what markdown would read — a table's bar, a backtick, brackets,
+    /// a star — and letters of any language. No other link is a formula.
+    #[test]
+    fn a_formulas_link_carries_it_whole() {
+        for tex in [
+            "a | b",
+            "a`b",
+            "f[g](h) *x* _y_ <z>",
+            "\\text{面积} = \\pi r^2",
+            "x",
+        ] {
+            for inline in [true, false] {
+                let formula = Formula::new(tex, inline);
+                let link = math_link(&formula);
+                let address = link
+                    .strip_prefix("[⋯](<")
+                    .and_then(|rest| rest.strip_suffix(">)"))
+                    .expect("a link");
+                assert!(
+                    address
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '-'),
+                    "{address}"
+                );
+                assert_eq!(formula_of(address), Some(formula));
+            }
+        }
+        for other in [
+            "https://example.com",
+            "clew-math:x:00",
+            "clew-math:i:0",
+            "clew-math:i:zz",
+        ] {
+            assert_eq!(formula_of(other), None, "{other}");
+        }
+        // In a table's cell, in a quote, in a list: each is found there.
+        let doc = parse(
+            "| a |\n| --- |\n| $x \\mid y$ |\n\n> $q$\n\n- $l$\n",
+            "notes.md",
+        );
+        let read: Vec<&str> = doc
+            .math
+            .iter()
+            .map(|formula| formula.tex.as_str())
+            .collect();
+        assert_eq!(read, ["x \\mid y", "q", "l"]);
     }
 
     /// A relative link is read from the file's folder, one from the top

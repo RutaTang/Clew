@@ -21257,6 +21257,9 @@ fn explain_with_nothing_to_explain_says_so_once() {
     let mut sim = sim_elem(super::docs_stats::overview_home(&app));
     assert!(shows(&mut sim, "No Code Here"));
     assert!(!shows(&mut sim, "Explain All"), "a dead end offered");
+    // Nor a button to another folder under it: an empty place says what
+    // it is, and the folder open is the one the reader chose.
+    assert!(!shows(&mut sim, "Open Folder…"), "a button under it");
     drop(sim);
     // The pane, with the setup sheet put aside: it stands over the window.
     let sheet = app.setup.take();
@@ -21264,13 +21267,8 @@ fn explain_with_nothing_to_explain_says_so_once() {
     let mut sim = sim_of(&app);
     assert!(!shows(&mut sim, "No File Open"));
     assert!(shows(&mut sim, "Nothing Here to Read"));
+    assert!(!shows(&mut sim, "Open Folder…"), "a button under it");
     drop(sim);
-    let sent = click(sim_of(&app), "Open Folder…");
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Project(ProjectMsg::OpenFolderPressed))),
-        "the way to a folder with something in it: {sent:?}"
-    );
     app.setup = sheet;
     // A first open's sheet is about its own folder, whatever is open (or
     // nothing): it said "Nothing left to explain." of a folder with no
@@ -29771,6 +29769,89 @@ fn a_readme_reads_as_github_shows_it() {
             [Message::Content(ContentMsg::Copy(code))] if code == "cargo install nano-vectordb-rs"
         ),
         "{copies:?}"
+    );
+}
+
+/// A markdown file's formulas are asked for as it is opened and typeset
+/// off the window's thread; till they come, a file just opened is held
+/// back, and what is written of a formula keeps its room unpainted.
+/// Typeset, a formula has its room among the words round it and is drawn
+/// there, its TeX no longer on the page nor the link that stood for it.
+/// What is not TeX is shown as it is written. And the file is looked
+/// through for formulas once.
+#[test]
+fn a_documents_formulas_are_typeset_where_they_stand() {
+    use crate::app::docmath::Known;
+    let mut app = crate::app::tests::scanned_app_with(
+        "document-formulas",
+        &[(
+            "notes.md",
+            "Let $x^2$ be, and\n\n$$ \\int_0^1 f $$\n\nbut $$ \\notacommand{x} $$ is none.\n",
+        )],
+    );
+    crate::app::tests::open_synchronously(&mut app, "notes.md", None);
+    let doc = app
+        .active_viewer()
+        .and_then(|viewer| viewer.md.clone())
+        .expect("a document");
+    assert_eq!(doc.math.len(), 3);
+    assert!(app.doc_math.mostly_coming(&doc), "typeset before asked for");
+    assert!(
+        doc.math
+            .iter()
+            .all(|formula| matches!(app.doc_math.known(formula.key), Known::Coming))
+    );
+    // The first paragraph's words, as they are set.
+    let style = crate::theme::document_markdown_settings_at(16.0).style;
+    let first = match &doc.blocks[0].items[0] {
+        iced::widget::markdown::Item::Paragraph(words) => words.spans(style).to_vec(),
+        other => panic!("{other:#?}"),
+    };
+    let set = |app: &App| super::document::with_rooms(&app.doc_math, first.clone(), 16.0, 1.5);
+    let (spans, drawn) = set(&app);
+    let said: Vec<&str> = spans.iter().map(|span| span.text.as_ref()).collect();
+    assert_eq!(said, ["Let ", "$x^2$", " be, and"]);
+    assert_eq!(spans[1].color, Some(iced::Color::TRANSPARENT));
+    assert!(drawn.is_empty(), "drawn before it is typeset");
+    app.markdown_math_settle();
+    assert!(!app.doc_math.mostly_coming(&doc));
+    let typeset: Vec<bool> = doc
+        .math
+        .iter()
+        .map(|formula| matches!(app.doc_math.known(formula.key), Known::Typeset(_)))
+        .collect();
+    assert_eq!(typeset, [true, true, false]);
+    assert!(matches!(app.doc_math.known(doc.math[2].key), Known::Unread));
+    // Looked through once more, with nothing left to ask for: noted.
+    let _ = app.update(Message::Tick);
+    assert!(doc.math_done.get());
+
+    let (spans, drawn) = set(&app);
+    assert_eq!(spans.len(), 3);
+    assert_eq!(
+        (spans[0].text.as_ref(), spans[2].text.as_ref()),
+        ("Let ", " be, and")
+    );
+    assert!(
+        !spans[1].text.is_empty() && spans[1].text.chars().all(|letter| letter == 'l'),
+        "{:?}",
+        spans[1].text
+    );
+    assert_eq!(spans[1].color, Some(iced::Color::TRANSPARENT));
+    assert_eq!(spans[1].link, None, "a formula's room is no link to press");
+    let [formula] = drawn.as_slice() else {
+        panic!("{} formulas drawn", drawn.len());
+    };
+    assert_eq!(formula.span, 1);
+    assert!(formula.width > 0.5 && formula.height > 0.5, "x² is no dot");
+
+    let mut sim = sim_elem(super::document::document(&app, &doc));
+    for gone in ["x^2", "\\int", "⋯", "clew-math"] {
+        assert!(!shows(&mut sim, gone), "{gone:?} is on the page");
+    }
+    assert!(
+        shows(&mut sim, "$$\\notacommand{x}$$"),
+        "what is not TeX is not shown as written"
     );
 }
 
@@ -39270,6 +39351,48 @@ fn a_press_on_the_architecture_picks_a_box_and_a_second_goes_inside() {
     }
     assert_eq!(app.proj.arch.path.len(), 1, "inside the package");
     assert_eq!(app.proj.arch.pointed, None, "nothing picked in it");
+}
+
+/// A folder with no code has nothing to draw: the Architecture page says
+/// so in its middle, as the Roadmap and the Overview say what they lack,
+/// where it drew the folder's bare boundary with "0 files" in a panel
+/// beside it. None of them offers another folder.
+#[test]
+fn a_folder_with_no_code_is_said_in_every_pages_middle() {
+    use crate::{ArchMsg, OverviewMsg, RoadMsg};
+    let root = crate::app::tests::fixture_project("no-code-pages");
+    std::fs::remove_file(root.join("src/lib.rs")).unwrap();
+    let mut app = blank_app();
+    crate::app::tests::scan_synchronously(&mut app, root);
+    assert!(app.no_code());
+    let size = Size::new(app.window_width, app.window_height);
+    let says = |app: &App, words: &[&str], not: &[&str]| {
+        let mut sim = sim_sized(app, size);
+        for w in words {
+            assert!(shows(&mut sim, w), "{w:?} is said");
+        }
+        for w in not {
+            assert!(!shows(&mut sim, w), "{w:?} is not said");
+        }
+    };
+
+    let shown = app.update(Message::Arch(ArchMsg::Show));
+    crate::app::tests::settle(&mut app, shown);
+    let level = app.proj.arch.level.as_ref().expect("the folder's level");
+    assert!(level.nodes.is_empty(), "a box of no code: {level:?}");
+    says(
+        &app,
+        &["Architecture", "Nothing to Draw"],
+        &["0 files", "100%", "Open Folder…"],
+    );
+
+    let shown = app.update(Message::Road(RoadMsg::Show));
+    crate::app::tests::settle(&mut app, shown);
+    says(&app, &["Roadmap", "Nothing to Read"], &["Open Folder…"]);
+
+    let shown = app.update(Message::Overview(OverviewMsg::Show));
+    crate::app::tests::settle(&mut app, shown);
+    says(&app, &["Overview", "No Code Here"], &["Open Folder…"]);
 }
 
 /// The Roadmap page, state after state over the one widget tree the window

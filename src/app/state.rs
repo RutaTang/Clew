@@ -1980,6 +1980,8 @@ pub struct App {
     pub show_lean_math: bool,
     /// The formulas drawn for them so far.
     pub(crate) lean_math: crate::app::leanmath::LeanMath,
+    /// The formulas of the markdown files read, typeset (`app::docmath`).
+    pub(crate) doc_math: crate::app::docmath::DocMath,
     /// Show the code minimap on the right edge of the editor.
     pub show_minimap: bool,
     /// How a data file of each kind was last shown: the next one opens so.
