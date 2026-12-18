@@ -132,6 +132,45 @@ pub fn math_piece(tex: &str) -> Option<MathPiece> {
     (sane(piece.width) && sane(piece.height) && sane(piece.depth)).then_some(piece)
 }
 
+/// [`math_piece`] for a formula of a document: `inline`, one in a line of
+/// text, is set as TeX sets `$…$` — a fraction small, a sum's limits
+/// beside it — so the line it is in stays a line; one on its own is set
+/// as `$$…$$` is.
+pub fn formula_piece(tex: &str, inline: bool) -> Option<MathPiece> {
+    if inline {
+        math_piece(&format!("\\textstyle {tex}"))
+    } else {
+        math_piece(tex)
+    }
+}
+
+/// [`math_pieces_guarded`] for a document's formulas, each with whether it
+/// is set in a line of text ([`formula_piece`]).
+pub fn formula_pieces_guarded(batch: Vec<(u64, String, bool)>) -> Vec<(u64, Option<MathPiece>)> {
+    let together = batch.clone();
+    let drawn = run_guarded(RENDER_STACK_BYTES, RENDER_DEADLINE, move || {
+        together
+            .iter()
+            .map(|(key, tex, inline)| (*key, formula_piece(tex, *inline)))
+            .collect::<Vec<_>>()
+    });
+    match drawn {
+        Guarded::Done(drawn) => drawn,
+        Guarded::Crashed(_) | Guarded::TimedOut => batch
+            .into_iter()
+            .map(|(key, tex, inline)| {
+                let piece = match run_guarded(RENDER_STACK_BYTES, PIECE_DEADLINE, move || {
+                    formula_piece(&tex, inline)
+                }) {
+                    Guarded::Done(piece) => piece,
+                    Guarded::Crashed(_) | Guarded::TimedOut => None,
+                };
+                (key, piece)
+            })
+            .collect(),
+    }
+}
+
 /// How long one piece may take when it is drawn on its own, after the
 /// batch it was in did not come back.
 const PIECE_DEADLINE: Duration = Duration::from_secs(2);

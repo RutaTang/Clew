@@ -1359,6 +1359,11 @@ pub enum ContentMsg {
         generation: u64,
         map: SvgBatch,
     },
+    /// A markdown file's formulas typeset (`app::docmath`): each one's key,
+    /// and its picture — none for one that is not TeX the renderer reads.
+    FormulasDrawn {
+        drawn: Vec<(u64, Option<crate::ai::render::MathPiece>)>,
+    },
     /// A markdown link in an explanation was clicked.
     OpenLink(String),
     /// Copy these words: a code block's, in a document.
@@ -3238,7 +3243,11 @@ impl ContentMsg {
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
             ContentMsg::SvgsGenerated { stamp, .. } => Some(Origin::Stamped(stamp)),
-            ContentMsg::OpenLink(..) | ContentMsg::Copy(_) | ContentMsg::WebPicture { .. } => None,
+            // A formula's picture is the same in every project.
+            ContentMsg::FormulasDrawn { .. }
+            | ContentMsg::OpenLink(..)
+            | ContentMsg::Copy(_)
+            | ContentMsg::WebPicture { .. } => None,
         }
     }
 }

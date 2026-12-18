@@ -159,6 +159,7 @@ impl App {
             show_inlay_hints: view_pref(VIEW_INLAY_HINTS, true),
             show_lean_math: view_pref(VIEW_LEAN_MATH, true),
             lean_math: Default::default(),
+            doc_math: Default::default(),
             show_minimap: view_pref(VIEW_MINIMAP, false),
             data_forms: HashMap::new(),
             show_inline_blame: view_pref(VIEW_BLAME, false),

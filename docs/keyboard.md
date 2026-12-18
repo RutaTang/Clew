@@ -32,6 +32,7 @@ Many files open as what they hold, in place of their text:
 | A table | CSV, TSV, Excel (`.xlsx`), Parquet, SQLite databases, logs, `.env` files, lock files, and AI models (`.onnx`, `.safetensors`, `.gguf`, `.pt`, `.npy`) |
 | A tree | JSON, YAML, TOML, and the files in a `.zip`, `.tar.gz` or other archive |
 | A diagram | The tables a `.sql` script creates, the jobs of a CI workflow, the services of a Docker Compose file, the steps of an ONNX model, and Mermaid (`.mmd`) |
+| A page | Markdown, as GitHub shows it, with its formulas typeset: `$…$` in a line of text, `$$…$$` and a block fenced as `math` on a line of their own |
 
 The switch beside the file's name shows the file another way, or as its text, and the next file of that kind opens the way you left this one. JSON Lines opens as a table where its records are alike, and as a tree otherwise.
 

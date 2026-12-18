@@ -32,6 +32,7 @@ Clew 做的每件事都可以只用键盘完成（Linux 和 Windows 上 **⌘** 
 | 表格 | CSV、TSV、Excel（`.xlsx`）、Parquet、SQLite 数据库、日志、`.env` 文件、锁文件，以及 AI 模型（`.onnx`、`.safetensors`、`.gguf`、`.pt`、`.npy`） |
 | 树 | JSON、YAML、TOML，以及 `.zip`、`.tar.gz` 等压缩包中的文件 |
 | 图表 | `.sql` 脚本创建的表、CI 工作流的任务、Docker Compose 文件的服务、ONNX 模型的各个步骤，以及 Mermaid（`.mmd`） |
+| 页面 | Markdown，按 GitHub 的样子显示，其中的公式会排版：行内的 `$…$`，以及独占一行的 `$$…$$` 和标为 `math` 的代码块 |
 
 文件名旁的开关可以换一种方式显示文件，或显示它的文本，同类文件下次也会按你上次的选择打开。JSON Lines 的各条记录字段相近时以表格打开，否则以树打开。
 

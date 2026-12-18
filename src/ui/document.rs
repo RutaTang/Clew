@@ -4,7 +4,9 @@
 //! code view's colours with a copy button in its corner, pictures in the
 //! project drawn where they stand, a picture on the web named by its words
 //! in a chip (a file is read here, nothing is fetched for it), and what
-//! the file centres centred, in a column a page wide.
+//! the file centres centred, in a column a page wide. Its formulas are
+//! typeset (`app::docmath`): one in a line of text on that line's
+//! baseline (`ui::mathtext`), one on its own centred on a line of its own.
 
 use std::path::Path;
 
@@ -13,7 +15,9 @@ use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings};
 use iced::widget::text::Span;
 use iced::widget::{checkbox, rich_text};
 
+use super::mathtext::{self, MathText};
 use super::*;
+use crate::app::docmath::{DocMath, Known};
 use crate::editor::mddoc::{self, Doc, Drawing};
 
 /// The document's text size, and its lines' height.
@@ -39,6 +43,14 @@ const MARKER_W: f32 = 22.0;
 const MARKER_GAP: f32 = 10.0;
 /// Between a list's items.
 pub(crate) const LIST_SPACING: f32 = 4.0;
+/// One em of a formula, in ems of the words round it: TeX's letters are
+/// smaller in their em than the interface's, and set at the words' own
+/// size a formula read as a size too small.
+const MATH_EM: f32 = 1.15;
+/// Between the words of a paragraph and a formula on its own line in it.
+const ROUND_FORMULA: f32 = 10.0;
+/// About how many letters of a list's item are on its first line.
+const FIRST_LINE: usize = 80;
 
 /// A list's marker: its number, else a dot, a ring and a square down
 /// nested lists (`depth`).
@@ -97,6 +109,7 @@ pub(crate) fn document<'a>(app: &'a App, doc: &'a Doc) -> Element<'a, Message> {
     let reader = Reader {
         doc,
         web: &app.web_pictures,
+        math: &app.doc_math,
         settings: settings(),
         centered: false,
         muted: false,
@@ -144,6 +157,8 @@ struct Reader<'a> {
     doc: &'a Doc,
     /// The pictures on the web downloaded so far (`app::webpics`).
     web: &'a std::collections::HashMap<String, crate::app::webpics::WebPicture>,
+    /// The formulas typeset so far (`app::docmath`).
+    math: &'a DocMath,
     settings: Settings,
     centered: bool,
     muted: bool,
@@ -218,18 +233,170 @@ impl<'a> Reader<'a> {
                 span
             })
             .collect();
+        let color = if self.muted { theme::fg_muted() } else { color };
+        if !spans.iter().any(|span| formula_in(span).is_some()) {
+            return self.set(spans, Vec::new(), size, line, color);
+        }
+        // A formula on its own (`$$…$$`) in the middle of a paragraph
+        // parts its words: the formula has a line of its own between them.
+        let mut parts: Vec<Element<'a, Message>> = Vec::new();
+        let mut run: Vec<Span<'static, String>> = Vec::new();
+        for span in spans {
+            match formula_in(&span) {
+                Some(formula) if !formula.inline => {
+                    parts.extend(self.line(std::mem::take(&mut run), size, line, color));
+                    parts.push(self.formula(&formula, color));
+                }
+                _ => run.push(span),
+            }
+        }
+        parts.extend(self.line(run, size, line, color));
+        if parts.len() == 1 {
+            return parts.remove(0);
+        }
+        Column::with_children(parts)
+            .spacing(ROUND_FORMULA)
+            .width(Fill)
+            .into()
+    }
+
+    /// A run of a paragraph's words with the formulas in its lines: each
+    /// formula typeset has its room kept among the words and is drawn
+    /// there; one still on its way keeps the room of what is written,
+    /// unpainted — nothing is drawn to be replaced a moment later — and
+    /// one that is not TeX is shown as it is written. `None` for a run
+    /// with nothing in it.
+    fn line(
+        &self,
+        spans: Vec<Span<'static, String>>,
+        size: f32,
+        line: f32,
+        color: iced::Color,
+    ) -> Option<Element<'a, Message>> {
+        let (set, formulas) = with_rooms(self.math, spans, size, line);
+        if set.iter().all(|span| span.text.trim().is_empty()) {
+            return None;
+        }
+        Some(self.set(set, formulas, size, line, color))
+    }
+
+    /// `spans` as a paragraph of text of `size`, its lines `line` apart,
+    /// `formulas` drawn in the room kept for them; centred where the file
+    /// centres.
+    fn set(
+        &self,
+        spans: Vec<Span<'static, String>>,
+        formulas: Vec<mathtext::Formula>,
+        size: f32,
+        line: f32,
+        color: iced::Color,
+    ) -> Element<'a, Message> {
         let dir = self.doc.dir.as_str();
+        let align = if self.centered {
+            iced::widget::text::Alignment::Center
+        } else {
+            iced::widget::text::Alignment::Default
+        };
+        let twin = if formulas.is_empty() {
+            Vec::new()
+        } else {
+            spans.clone()
+        };
         let words = rich_text(spans)
             .size(size)
             .line_height(line)
-            .color(if self.muted { theme::fg_muted() } else { color })
+            .color(color)
+            .align_x(align)
             .on_link_click(move |url| open_link(dir, url));
-        if self.centered {
-            container(words.align_x(Horizontal::Center))
-                .center_x(Fill)
-                .into()
-        } else {
+        let words: Element<'a, Message> = if formulas.is_empty() {
             words.into()
+        } else {
+            MathText::new(
+                words,
+                twin,
+                size,
+                size * line,
+                align,
+                formulas,
+                size * MATH_EM,
+                color,
+            )
+            .into()
+        };
+        if self.centered {
+            container(words).center_x(Fill).into()
+        } else {
+            words
+        }
+    }
+
+    /// How far under its top the first line of a list's item is set by a
+    /// formula on it taller than a line of text ([`mathtext::over`]): its
+    /// marker is set as far down, to stay beside its words. Which formulas
+    /// are on the first line is known only once the words are laid out;
+    /// here, those within a line's letters of the item's start.
+    fn first_line_drop(&self, items: &[Item]) -> f32 {
+        let Some(Item::Paragraph(words)) = items.first() else {
+            return 0.0;
+        };
+        let em = TEXT * MATH_EM;
+        let mut letters = 0;
+        let mut drop: f32 = 0.0;
+        for span in words.spans(self.settings.style).iter() {
+            if letters > FIRST_LINE {
+                break;
+            }
+            match formula_in(span) {
+                None => letters += span.text.chars().count(),
+                Some(formula) if formula.inline => {
+                    if let Known::Typeset(typeset) = self.math.known(formula.key) {
+                        drop = drop.max(mathtext::over(
+                            typeset.height * em,
+                            typeset.depth * em,
+                            TEXT,
+                            TEXT * LINE,
+                        ));
+                        // About as many letters as it is wide.
+                        letters += (typeset.width * 2.0) as usize;
+                    }
+                }
+                // A formula on its own ends the line.
+                Some(_) => break,
+            }
+        }
+        drop
+    }
+
+    /// A formula on a line of its own, centred: as large as it is set, and
+    /// no wider than the page — a long one is drawn smaller to fit.
+    fn formula(&self, formula: &mddoc::Formula, color: iced::Color) -> Element<'a, Message> {
+        let written = |color: iced::Color| -> Element<'a, Message> {
+            container(
+                text(formula.written())
+                    .font(crate::fonts::CODE)
+                    .size(CODE)
+                    .line_height(CODE_LINE)
+                    .color(color),
+            )
+            .center_x(Fill)
+            .into()
+        };
+        match self.math.known(formula.key) {
+            Known::Typeset(typeset) => {
+                let em = TEXT * MATH_EM;
+                let width = (typeset.width + 2.0 * crate::ai::render::PIECE_PAD_EM) * em;
+                let picture = iced::widget::svg(typeset.handle.clone())
+                    .width(Fill)
+                    .height(Length::Shrink)
+                    .style(move |_: &iced::Theme, _| iced::widget::svg::Style {
+                        color: Some(color),
+                    });
+                container(container(picture).max_width(width))
+                    .center_x(Fill)
+                    .into()
+            }
+            Known::Coming => written(iced::Color::TRANSPARENT),
+            Known::Unread => written(theme::fg_muted()),
         }
     }
 
@@ -375,8 +542,13 @@ impl<'a> Reader<'a> {
                     .into(),
                 ),
             };
+            // Beside the words it marks, where a formula set them lower.
+            let marker = container(marker).padding(Padding {
+                top: self.first_line_drop(items),
+                ..Padding::ZERO
+            });
             list_item(
-                marker,
+                marker.into(),
                 inner.items(items, LIST_SPACING, 1),
                 marker_w,
                 marker_gap(TEXT),
@@ -386,6 +558,69 @@ impl<'a> Reader<'a> {
         .width(Fill)
         .into()
     }
+}
+
+/// The spans of a run of words of `size`, its lines `line` of it apart,
+/// as they are set: each formula's span is the room kept for it
+/// ([`mathtext::room`]) once it is typeset, and what is written of it till
+/// then — unpainted while it is on its way, muted where it is not TeX.
+/// With them, the formulas to draw, each with the span that keeps its
+/// room.
+pub(super) fn with_rooms(
+    math: &DocMath,
+    spans: Vec<Span<'static, String>>,
+    size: f32,
+    line: f32,
+) -> (Vec<Span<'static, String>>, Vec<mathtext::Formula>) {
+    let em = size * MATH_EM;
+    let mut set: Vec<Span<'static, String>> = Vec::with_capacity(spans.len());
+    let mut formulas = Vec::new();
+    for mut span in spans {
+        let Some(formula) = formula_in(&span) else {
+            // What parted these words from the formula before them.
+            if set.is_empty() {
+                span.text = span.text.trim_start_matches([' ', '\n']).to_string().into();
+            }
+            if !span.text.is_empty() {
+                set.push(span);
+            }
+            continue;
+        };
+        let written = |color: iced::Color| {
+            Span::new(formula.written())
+                .font(crate::fonts::CODE)
+                .size(size * CODE / TEXT)
+                .color(color)
+        };
+        set.push(match math.known(formula.key) {
+            Known::Typeset(typeset) => {
+                formulas.push(mathtext::Formula {
+                    span: set.len(),
+                    handle: typeset.handle.clone(),
+                    width: typeset.width,
+                    height: typeset.height,
+                    depth: typeset.depth,
+                });
+                mathtext::room(
+                    typeset.width * em,
+                    typeset.height * em,
+                    typeset.depth * em,
+                    size,
+                    size * line,
+                    crate::fonts::UI,
+                )
+            }
+            Known::Coming => written(iced::Color::TRANSPARENT),
+            Known::Unread => written(theme::fg_muted()),
+        });
+    }
+    (set, formulas)
+}
+
+/// The formula `span` stands for, where it is the link one is handed to
+/// iced's reader as (`mddoc::formula_of`).
+fn formula_in(span: &Span<'static, String>) -> Option<mddoc::Formula> {
+    mddoc::formula_of(span.link.as_deref()?)
 }
 
 /// A picture of pixels `natural_w` by `natural_h`: as wide as the file

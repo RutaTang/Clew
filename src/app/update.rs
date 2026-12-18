@@ -122,6 +122,11 @@ impl App {
             Some(math) => Task::batch([task, math]),
             None => task,
         };
+        // And a markdown file's formulas.
+        let task = match self.sync_markdown_math() {
+            Some(math) => Task::batch([task, math]),
+            None => task,
+        };
         // The margin's History lists the commits of the file being read.
         // Batched only when it asks: a batch is a task even of none, and an
         // update that asks for nothing returns none.
