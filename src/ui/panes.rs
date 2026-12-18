@@ -70,7 +70,8 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
             }
         }
         // A folder with no file Clew reads: there is no tree to pick from,
-        // so it is not "No File Open" that is the news here.
+        // so it is not "No File Open" that is the news here. Said as every
+        // empty place is, with no button to another folder under it.
         (None, None)
             if app
                 .proj
@@ -82,10 +83,7 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
                 Glyph::Folder,
                 tr!("Nothing Here to Read"),
                 "",
-                Some((
-                    tr!("Open Folder…"),
-                    Message::Project(ProjectMsg::OpenFolderPressed),
-                )),
+                None,
             ))
             .on_press(Message::Editor(EditorMsg::PaneFocused(pane)))
             .into()

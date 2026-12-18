@@ -21257,6 +21257,9 @@ fn explain_with_nothing_to_explain_says_so_once() {
     let mut sim = sim_elem(super::docs_stats::overview_home(&app));
     assert!(shows(&mut sim, "No Code Here"));
     assert!(!shows(&mut sim, "Explain All"), "a dead end offered");
+    // Nor a button to another folder under it: an empty place says what
+    // it is, and the folder open is the one the reader chose.
+    assert!(!shows(&mut sim, "Open Folder…"), "a button under it");
     drop(sim);
     // The pane, with the setup sheet put aside: it stands over the window.
     let sheet = app.setup.take();
@@ -21264,13 +21267,8 @@ fn explain_with_nothing_to_explain_says_so_once() {
     let mut sim = sim_of(&app);
     assert!(!shows(&mut sim, "No File Open"));
     assert!(shows(&mut sim, "Nothing Here to Read"));
+    assert!(!shows(&mut sim, "Open Folder…"), "a button under it");
     drop(sim);
-    let sent = click(sim_of(&app), "Open Folder…");
-    assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Project(ProjectMsg::OpenFolderPressed))),
-        "the way to a folder with something in it: {sent:?}"
-    );
     app.setup = sheet;
     // A first open's sheet is about its own folder, whatever is open (or
     // nothing): it said "Nothing left to explain." of a folder with no
@@ -39355,6 +39353,48 @@ fn the_roadmap_page_draws_every_state_over_itself() {
     // Inside it: a file's symbols, one picked and ticked.
     let _ = app.update(Message::Road(RoadMsg::Enter(checkout)));
     frame(&app, &mut cache);
+/// A folder with no code has nothing to draw: the Architecture page says
+/// so in its middle, as the Roadmap and the Overview say what they lack,
+/// where it drew the folder's bare boundary with "0 files" in a panel
+/// beside it. None of them offers another folder.
+#[test]
+fn a_folder_with_no_code_is_said_in_every_pages_middle() {
+    use crate::{ArchMsg, OverviewMsg, RoadMsg};
+    let root = crate::app::tests::fixture_project("no-code-pages");
+    std::fs::remove_file(root.join("src/lib.rs")).unwrap();
+    let mut app = blank_app();
+    crate::app::tests::scan_synchronously(&mut app, root);
+    assert!(app.no_code());
+    let size = Size::new(app.window_width, app.window_height);
+    let says = |app: &App, words: &[&str], not: &[&str]| {
+        let mut sim = sim_sized(app, size);
+        for w in words {
+            assert!(shows(&mut sim, w), "{w:?} is said");
+        }
+        for w in not {
+            assert!(!shows(&mut sim, w), "{w:?} is not said");
+        }
+    };
+
+    let shown = app.update(Message::Arch(ArchMsg::Show));
+    crate::app::tests::settle(&mut app, shown);
+    let level = app.proj.arch.level.as_ref().expect("the folder's level");
+    assert!(level.nodes.is_empty(), "a box of no code: {level:?}");
+    says(
+        &app,
+        &["Architecture", "Nothing to Draw"],
+        &["0 files", "100%", "Open Folder…"],
+    );
+
+    let shown = app.update(Message::Road(RoadMsg::Show));
+    crate::app::tests::settle(&mut app, shown);
+    says(&app, &["Roadmap", "Nothing to Read"], &["Open Folder…"]);
+
+    let shown = app.update(Message::Overview(OverviewMsg::Show));
+    crate::app::tests::settle(&mut app, shown);
+    says(&app, &["Overview", "No Code Here"], &["Open Folder…"]);
+}
+
     says(&app, &["checkout.py", "1 symbol", "NEXT"], &["Go Inside"]);
     let _ = app.update(Message::Road(RoadMsg::Point(Some(0))));
     frame(&app, &mut cache);

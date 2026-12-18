@@ -2473,11 +2473,14 @@ pub(crate) fn arch_home(app: &App) -> Element<'_, Message> {
         .align_y(iced::Center)
         .into()
     }
-    let Some(level) = page.level.as_ref() else {
+    // A level with no box in it is nothing to draw, as no level is: a
+    // folder with no code drew its bare boundary, an empty frame with
+    // "0 files" in the panel beside it.
+    let Some(level) = page.level.as_ref().filter(|level| !level.nodes.is_empty()) else {
         let header = row![title(app, None), super::chrome::close_button(close.clone())]
             .spacing(8)
             .align_y(iced::Center);
-        let said = if app.proj.overview.architecture.is_some() {
+        let said = if page.level.is_some() || app.proj.overview.architecture.is_some() {
             super::sidebar::empty_state(Glyph::Architecture, tr!("Nothing to Draw"), "", None)
         } else {
             super::sidebar::loading_state(Glyph::Architecture, tr!("Reading the Architecture…"))
