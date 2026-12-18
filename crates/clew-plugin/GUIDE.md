@@ -185,7 +185,7 @@ map.line(page, users, "Read");                   // from, to, what it does
 view.diagram(map)
 ```
 
-A diagram has 300 cards, 1500 lines and 16 groups at most. Past a few dozen cards it is no longer read: show the part the page is about.
+A diagram has 300 cards, 1500 lines and 16 groups at most. A card of a group past the sixteenth is left out with its lines, and the page says that something was. The cards share the page's width, so with more than three or four columns little of a card's title shows. Past a few dozen cards it is no longer read: show the part the page is about.
 
 A row can run a command of the plugin instead of opening a place: give it an `Action`.
 
