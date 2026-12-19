@@ -143,6 +143,7 @@ impl App {
             summaries,
             mains,
             calls: self.architecture_calls(&root),
+            texts: self.texts_of_project(),
         })
     }
 
@@ -172,6 +173,7 @@ impl App {
             read: &read,
             summaries: facts.summaries.clone(),
             mains: facts.mains.clone(),
+            texts: facts.texts.clone(),
         });
         crate::architecture::name_calls(&mut arch, &files, &facts.calls);
         arch
@@ -290,6 +292,23 @@ impl App {
             structure.push_str(&format!("{rel} — {sum}\n"));
         }
 
+        let (readme, design_docs) = self.overview_documents();
+        let components = self.overview_components();
+        if self.is_of_documents() {
+            let order = self.texts_in_order();
+            return overview::Inputs {
+                project_name,
+                of_texts: true,
+                structure,
+                entry_points: order.documents,
+                key_types: self.most_referred_to(),
+                readme,
+                design_docs,
+                components,
+                call_paths: order.read,
+            };
+        }
+
         // Entry points: every function the index classifies as one — mains
         // first, then routes, commands and handlers (see
         // `clew_core::outline::entry_kind`) — capped, so a service with
@@ -338,17 +357,37 @@ impl App {
             .map(|s| format!("`{}` ({})", s.name, s.rel))
             .collect();
 
-        let (readme, design_docs) = self.overview_documents();
         overview::Inputs {
             project_name,
+            of_texts: false,
             structure,
             entry_points,
             key_types,
             readme,
             design_docs,
-            components: self.overview_components(),
+            components,
             call_paths: self.overview_call_paths(),
         }
+    }
+
+    /// The passages of a text that the others refer to the most, the most
+    /// first. Empty until the call graph is read.
+    fn most_referred_to(&self) -> Vec<String> {
+        const MOST: usize = 24;
+        let calls = &self.proj.project_calls;
+        if !calls.built {
+            return Vec::new();
+        }
+        // (What it cites is no part of it.)
+        let is_passage = |kind: &str| {
+            clew_core::passages::known(kind).is_some() && kind != clew_core::passages::kind::WORK
+        };
+        let found = calls.graph.most_called(4 * MOST);
+        let found = found.into_iter().map(|id| calls.graph.node(id));
+        let found = found.filter(|node| is_passage(&node.kind)).take(MOST);
+        found
+            .map(|node| format!("`{}` ({})", node.name, self.rel_of(&node.file)))
+            .collect()
     }
 
     /// The README's opening, and any design documents', for the overview's
@@ -750,7 +789,7 @@ impl App {
         if let Some(only) = overview::only(asked.parts) {
             prompt.push_str(only);
         }
-        let system = overview::system(asked.language.as_deref());
+        let system = self.about_the_project(&overview::system(asked.language.as_deref()));
         self.proj.overview.generating = true;
         self.proj.overview.failed = None;
         // This request supersedes any still in flight (see `OverviewMsg::Done`).

@@ -235,6 +235,9 @@ pub(crate) struct RankedFile {
 pub(crate) struct CallsSummary {
     pub(crate) hubs: Vec<(usize, usize)>,
     pub(crate) uncalled: Vec<(usize, usize)>,
+    /// What a document has to be referred to — a figure, a labelled
+    /// formula, a work of its bibliography — and nothing refers to.
+    pub(crate) unused: Vec<usize>,
     /// The entry points among the graph's nodes — mains, routes, commands,
     /// handlers (see `clew_core::outline::entry_kind`) — each with its kind's
     /// label, by kind then name. Not "uncalled": execution enters through

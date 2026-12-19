@@ -359,12 +359,17 @@ pub enum Overlay {
     ProjectMaps,
 }
 
-/// One function's block-detail inputs: whether it is a theorem, its
-/// signature, full body, and `(callee_name, summary)` context for the
-/// functions it calls.
-pub(crate) type FnDetailInput = (bool, String, String, Vec<(String, String)>);
+/// One function's block-detail inputs: what it is asked about as (a theorem,
+/// a passage of a document), its signature, full body, and `(callee_name,
+/// summary)` context for the functions it calls.
+pub(crate) type FnDetailInput = (
+    clew_core::explain::AskedAs,
+    String,
+    String,
+    Vec<(String, String)>,
+);
 
-/// A math/mermaid diagram rendered to an SVG, ready to place in the modal at a
+/// A mermaid diagram rendered to an SVG, ready to place in the modal at a
 /// fixed logical size.
 #[derive(Debug, Clone)]
 pub struct ExplainSvg {
@@ -377,33 +382,20 @@ pub struct ExplainSvg {
 }
 
 /// One explanation segment prepared for display: markdown is pre-parsed once (not
-/// per frame), math/mermaid carry the cache key of their rendered [`ExplainSvg`]
-/// AND their source, which is what shows whenever the SVG is not available
+/// per frame), a diagram carries the cache key of its rendered [`ExplainSvg`]
+/// AND its source, which is what shows whenever the SVG is not available
 /// (still rendering, or the renderer could not draw it) — never a placeholder
 /// that can outlive the render it stands for.
 #[derive(Debug)]
 pub enum PreparedSeg {
+    /// Markdown, each formula in it the word that stands for it
+    /// (`crate::formula`).
     Markdown(Vec<iced::widget::markdown::Item>),
-    /// A display equation: its render key and its TeX.
-    DisplayMath(u64, String),
-    InlineLine(Vec<PreparedInline>),
     /// A mermaid diagram: its render key and its source.
     Mermaid(u64, String),
     /// A fenced code block, highlighted with clew's own tree-sitter pipeline
     /// (per-line styled spans, same palette as the editor).
     Code(Vec<crate::highlight::HlLine>),
-}
-
-/// An inline piece of a text line that mixes prose and inline math.
-#[derive(Debug)]
-pub enum PreparedInline {
-    /// Prose around the math, its markdown parsed ONCE here: parsing it in
-    /// the view re-ran the parse for every piece of every inline-math line
-    /// on every rebuild (a mouse move is one).
-    Text(richmd::InlinePiece),
-    /// Inline math: its render key and its TeX (shown until, or instead of,
-    /// the rendered SVG).
-    Math(u64, String),
 }
 
 /// A Jupyter notebook prepared for the native cell view.
@@ -470,14 +462,18 @@ pub struct AskTurn {
     /// the prior exchange in context. Accumulates token-by-token while streaming.
     pub answer_md: String,
     /// The answer rendered as ordered display segments. While it streams,
-    /// what of it is settled — its whole paragraphs, code blocks and
-    /// formulas, `answer_md[..settled]` — is here, drawn as it will stay; only
-    /// the paragraph still being written is drawn as plain text. It was all
-    /// plain text until the end — `##`, backticks and `-` as typed — and then
-    /// redrawn at once, the answer jumping as it changed.
+    /// what of it is settled — its whole paragraphs, lists, code blocks and
+    /// formulas, `answer_md[..settled]` — is here, drawn as it will stay, and
+    /// the block still being written is in `writing`. It was all plain text
+    /// until the end — `##`, backticks and `-` as typed — and then redrawn at
+    /// once, the answer jumping as it changed.
     pub answer: Vec<PreparedSeg>,
     /// How much of `answer_md` is in `answer`, in bytes (see there).
     pub settled: usize,
+    /// The block still being written, as far as it goes, prepared anew with
+    /// every word that comes ([`crate::richmd::under_way`]). Empty for one too
+    /// long for that, shown as its text.
+    pub writing: Vec<PreparedSeg>,
     /// Where the text an agent step is writing began in `answer_md`, while
     /// it is not known yet whether it is the answer or a remark before tool
     /// calls (`AskMsg::Draft`): a remark is taken back out from here.
@@ -932,6 +928,8 @@ pub enum GotoKind {
 pub struct HoverState {
     pub line: usize,
     pub col: usize,
+    /// The top left corner of its word, in the window: the peek hangs from
+    /// the word, wherever on it the pointer is.
     pub x: f32,
     pub y: f32,
     pub text: Option<String>,
@@ -948,6 +946,9 @@ pub struct HoverState {
     /// The LSP diagnostic (error/warning) under the cursor, if any — so hovering
     /// a red-underlined symbol shows *what* the problem is, not just the squiggle.
     pub diagnostic: Option<String>,
+    /// What of its file the peek is of, in a document: a whole reference, a
+    /// formula of several lines. `None` is the word under the pointer.
+    pub over: Option<crate::app::documents::pointed::Over>,
 }
 
 impl HoverState {
@@ -1183,6 +1184,9 @@ pub struct ContextMenu {
     /// Whether the file's language server is ready: what only it can answer
     /// (the go-tos, the call hierarchy) waits for it, drawn so.
     pub served: bool,
+    /// In a document, what there is an answer to at its place, with or
+    /// without a server.
+    pub document: Option<crate::app::documents::pointed::InDocument>,
     /// Opened by the pointer, at `x`, `y` — not the palette's stand-in at
     /// the caret, which has no place on the screen: a popup asked from it
     /// opens where one asked from the keyboard does.
@@ -1206,9 +1210,10 @@ pub struct ContextMenu {
 pub struct GutterRun {
     /// The program that starts on the line, by its name, where one does:
     /// a Rust `main`'s (`shapes`), a Python `__main__` block's file's, a
-    /// Lean `main`'s file's.
+    /// Lean `main`'s file's, a LaTeX document's.
     pub main: Option<String>,
-    /// Whether it can be debugged too: Lean's has no debugger to run in.
+    /// Whether it can be debugged too: Lean's has no debugger to run in,
+    /// nor has a document.
     pub debug: bool,
 }
 

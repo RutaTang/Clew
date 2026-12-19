@@ -42,7 +42,8 @@ pub(crate) fn short_kind(kind: &str) -> &'static str {
         // Notebook outline entries: code cells and markdown headings.
         "cell" => "cell",
         "section" => "§",
-        _ => "sym",
+        // A document's sections and statements.
+        kind => clew_core::passages::badge(kind).unwrap_or("sym"),
     }
 }
 
@@ -397,7 +398,10 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             &[&widest],
             ts::SMALL,
         ));
-    } else if app.active_viewer().is_some_and(Viewer::awaits_data) {
+    } else if app
+        .active_viewer()
+        .is_some_and(|v| v.awaits_data() || v.awaits_page())
+    {
         // Nothing is said of it before it is known what it is.
     } else if let Some((v, data)) = app.active_viewer().and_then(|v| Some((v, v.shows_data()?))) {
         // Rows and columns, or what JSON holds: no line of text, so none
@@ -573,7 +577,8 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             );
         }
         // 1-based line/column of the last click, when there is one.
-        if let Some((l, c)) = v.caret {
+        // (A page has none.)
+        if let Some((l, c)) = v.caret.filter(|_| v.shows_page().is_none()) {
             let said = tr!("Line {line}, Column {column}", line = l + 1, column = c + 1);
             // As wide as the file's last line, at a column three figures
             // wide, reads: moving the caret moves nothing beside it.

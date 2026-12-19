@@ -226,7 +226,8 @@ pub(crate) fn estimate_units(files: &[fs_scan::FileEntry]) -> Units {
         units += symbols
             .iter()
             .filter(|s| {
-                outline::is_callable(&s.kind)
+                // (A document's figure is explained with its section.)
+                (outline::is_callable(&s.kind) && !clew_core::passages::is_item(&s.kind))
                     || crate::typegraph::TYPE_KINDS.contains(&s.kind.as_str())
             })
             .count();

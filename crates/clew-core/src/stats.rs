@@ -119,10 +119,16 @@ fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> Sta
                     if is_build_output(&file.rel, &bytes) {
                         continue;
                     }
+                    let lang = match is_latex_class(&file.abs, &bytes) {
+                        true => LanguageType::Tex,
+                        false => lang,
+                    };
                     let stats = lang.parse_from_slice(&bytes, &config);
                     mine.push(Counted {
                         lang,
-                        named: own.map(|(name, _)| name),
+                        named: own
+                            .map(|(name, _)| name)
+                            .filter(|name| *name != lang.name()),
                         rel: file.rel.clone(),
                         code: stats.code,
                         comments: stats.comments,
@@ -145,7 +151,7 @@ fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> Sta
     let mut top: Vec<FileStat> = Vec::with_capacity(counted.len());
     for c in counted {
         let name = c.named.unwrap_or(c.lang.name()).to_string();
-        let data = is_data(c.lang);
+        let data = is_data(c.lang) || c.named == Some(BIBTEX);
         let into = if data { &mut by_data } else { &mut by_lang };
         let lang = into.entry((c.lang, c.named)).or_insert_with(|| LangStat {
             name: name.clone(),
@@ -242,7 +248,7 @@ pub(crate) fn is_build_output(rel: &str, bytes: &[u8]) -> bool {
         return true;
     }
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(8 * 1024)]);
-    crate::fs_scan::is_machine_written_head(&head)
+    crate::fs_scan::is_machine_written(std::path::Path::new(name), &head)
         || (web && crate::fs_scan::is_minified_source(&String::from_utf8_lossy(bytes)))
 }
 
@@ -295,8 +301,26 @@ fn is_data(lang: LanguageType) -> bool {
 fn own_language(path: &Path) -> Option<(&'static str, LanguageType)> {
     match path.extension()?.to_str()? {
         "dfy" => Some(("Dafny", LanguageType::Kotlin)),
+        // TeX's under its other extensions; `.cls` is told by what the file
+        // says ([`is_latex_class`]).
+        "ltx" | "latex" | "clo" | "dtx" | "ins" | "bbx" | "cbx" | "lbx" | "tikz" => {
+            Some(("TeX", LanguageType::Tex))
+        }
+        "bib" => Some((BIBTEX, LanguageType::Tex)),
         _ => None,
     }
+}
+
+/// A bibliography's lines: a document's data, counted apart from its text
+/// as a data format is ([`is_data`]).
+const BIBTEX: &str = "BibTeX";
+
+/// Whether the `.cls` file at `path` is a LaTeX class: tokei counts every
+/// one as Visual Basic's.
+fn is_latex_class(path: &Path, bytes: &[u8]) -> bool {
+    path.extension().is_some_and(|e| e == "cls")
+        && std::str::from_utf8(bytes)
+            .is_ok_and(|text| crate::highlight::read_as("latex", text).is_some())
 }
 
 /// The tokei language of `path` from its NAME alone: `Some(Some(lang))` for a
@@ -375,6 +399,37 @@ mod tests {
         );
         assert_eq!(of("Kotlin").files, 1);
         assert_eq!(report.top_files[0].lang, "Dafny");
+    }
+
+    /// A LaTeX class is TeX, not Visual Basic, under one row with the rest
+    /// of it; a bibliography is the document's data; Typst has its own name.
+    #[test]
+    fn a_documents_files_are_counted_as_what_they_are() {
+        let dir = TempDir::new("stats-documents");
+        for (rel, text) in [
+            (
+                "main.tex",
+                "% A paper.\n\\documentclass{thesis}\n\n\\begin{document}\nHello.\n\\end{document}\n",
+            ),
+            ("thesis.cls", "\\ProvidesClass{thesis}\n\\LoadClass{book}\n"),
+            (
+                "Form1.cls",
+                "VERSION 1.0 CLASS\nAttribute VB_Name = \"Form1\"\n",
+            ),
+            ("refs.bib", "@book{knuth84,\n  title = {TeX},\n}\n"),
+            ("notes.typ", "// Notes.\n= One\nHello.\n"),
+        ] {
+            std::fs::write(dir.join(rel), text).unwrap();
+        }
+        let report = compute(dir.path());
+        let tex: Vec<_> = report.langs.iter().filter(|l| l.name == "TeX").collect();
+        assert_eq!(tex.len(), 1, "{:?}", report.langs);
+        assert_eq!((tex[0].files, tex[0].code, tex[0].comments), (2, 6, 1));
+        assert!(report.langs.iter().any(|l| l.name == "Typst"));
+        assert!(report.langs.iter().any(|l| l.name == "VB6/VBA"));
+        let data: Vec<&str> = report.data.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(data, ["BibTeX"]);
+        assert_eq!(report.totals.files, 4);
     }
 
     #[test]

@@ -157,6 +157,12 @@ impl App {
         v.media = Some(media);
         self.take_form(&mut v);
         self.status.clear();
+        // What a run made, to be shown beside its source: the other half is
+        // opened as it is here — opened before, it stood empty.
+        if pane == 1 && !self.proj.split {
+            self.proj.split = true;
+            self.forget_gutter_tip(None);
+        }
         // The pane's document is being replaced: any hover in flight is
         // about the file that was there.
         self.invalidate_hover();
@@ -181,6 +187,7 @@ impl App {
         if !self.proj.panes.iter().flatten().any(|v| v.abs == abs) {
             return Task::none();
         }
+        self.back_again(abs);
         let data = tables_of(&mut body);
         let follow = self.logs_followed(abs);
         let (media, decode) = self.media_of(abs, size, body);
@@ -209,10 +216,9 @@ impl App {
                     shown.opens = media.opens;
                 }
                 (shown, _) => {
-                    *shown = Some(Media {
-                        room,
-                        ..media.clone()
-                    })
+                    let mut new = media.clone();
+                    new.room = room;
+                    *shown = Some(new);
                 }
             }
         }
@@ -279,10 +285,23 @@ impl App {
         pages: Option<Vec<PageSize>>,
     ) -> Task<Message> {
         for media in self.media_of_read(id) {
-            media.body = match &pages {
-                Some(pages) => Body::Pdf(Pdf::new(bytes.clone(), pages.clone())),
-                None => Body::Opaque(Opaque::Undrawn),
+            let drawn = match &mut media.body {
+                Body::Pdf(before) => Some(before),
+                _ => None,
             };
+            match (&pages, drawn) {
+                (Some(pages), before) => {
+                    let new = Pdf::new(bytes.clone(), pages.clone());
+                    media.body = Body::Pdf(match before {
+                        Some(before) => new.after(before),
+                        None => new,
+                    });
+                }
+                // Read while the program that makes it was writing it: as
+                // it was, until it is whole.
+                (None, Some(before)) => before.asked.clear(),
+                (None, None) => media.body = Body::Opaque(Opaque::Undrawn),
+            }
         }
         self.draw_pdf_pages()
     }
@@ -350,22 +369,21 @@ impl App {
         }
     }
 
-    /// The room `pane` gives what it shows in the code's place, measured.
+    /// The room `pane` gives what it shows in the code's place, measured. A
+    /// PDF stays at what was read of it: its pages are as wide as the room,
+    /// and as many points down them is another page in a narrower one.
     pub(crate) fn on_media_room(&mut self, pane: usize, room: Size) -> Task<Message> {
-        let Some(media) = self
-            .proj
-            .panes
-            .get_mut(pane)
-            .and_then(Option::as_mut)
-            .and_then(|v| v.media.as_mut())
-        else {
+        let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) else {
             return Task::none();
         };
-        if media.room == Some(room) {
+        let scroll = v.scroll_y;
+        let Some(media) = v.media.as_mut().filter(|media| media.room != Some(room)) else {
             return Task::none();
+        };
+        match media.resized(room, scroll) {
+            Some(y) => self.scroll_pdf(pane, y),
+            None => self.draw_pdf_pages(),
         }
-        media.room = Some(room);
-        self.draw_pdf_pages()
     }
 
     /// A press on the picture in `pane`: at its own size, or fitted to the

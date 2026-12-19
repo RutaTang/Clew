@@ -37,6 +37,7 @@ use clew_voice::speech::{self, VoiceModel};
 
 use crate::app::prelude::*;
 use crate::app::voice::{Claim, ClaimedFor, ModelDownload, ReadAloud, StopOnDrop};
+use crate::richmd::to_say;
 use crate::*;
 
 /// How often the output is looked at while Clew speaks: as often as the
@@ -1192,7 +1193,7 @@ impl App {
             if speech.reading.is_some() || speech.trying || speech.is_speaking() {
                 speech.hush();
             }
-            speech.reading = Some((stream, Reader::new(Some(&usual))));
+            speech.reading = Some((stream, Reader::new(Some(&usual), aloud::in_words)));
             // The voice its first sentence will likely be said in loads
             // now, while that sentence is still being written: loaded on
             // it, a first answer (or the first after a quiet spell) was
@@ -1219,7 +1220,7 @@ impl App {
         let Some((_, reader)) = speech.reading.as_mut() else {
             return Task::none();
         };
-        let fresh = reader.next(&turn.answer_md, done);
+        let fresh = reader.next(&to_say(&turn.answer_md, done), done);
         speech.queue.extend(fresh);
         if done {
             speech.reading = None;
@@ -1252,8 +1253,8 @@ impl App {
         let Some((_, reader)) = speech.reading.as_mut().filter(|(s, _)| *s == stream) else {
             return Task::none();
         };
-        let rest = reader.next(&turn.answer_md, true);
-        reader.cut_back(kept);
+        let rest = reader.next(&to_say(&turn.answer_md, true), true);
+        reader.cut_back(&to_say(kept, true));
         speech.queue.extend(rest);
         self.speak_next()
     }

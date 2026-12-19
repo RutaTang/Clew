@@ -526,6 +526,26 @@ fn finder_heading<'a>(title: &'static str) -> Element<'a, Message> {
     .into()
 }
 
+/// `name` and the `place` it is in as they share `room` of a row: the name
+/// whole and its place cut at its start — but a name so long that its
+/// place's last part, its file, would have no room is cut too, at its end.
+/// A figure's caption ran past the row and pushed its file out of it.
+fn name_and_place(name: &str, place: &str, room: f32) -> (String, String) {
+    let font = crate::fonts::UI;
+    let place_w = |place: &str| super::steady::width_of(place, ts::SMALL, font);
+    let last = place.rsplit_once('/').map(|(_, last)| format!("…/{last}"));
+    let least = last.map_or(f32::INFINITY, |last| place_w(&last));
+    let kept = least.min(place_w(place)).min(room / 2.0);
+    let name = super::steady::cut(name, room - kept, ts::READING, font);
+    let left = room - super::steady::width_of(&name, ts::READING, font);
+    let place = super::steady::elide_start(place, ts::SMALL, font, left);
+    (name, place)
+}
+
+/// What a finder row with an icon leaves the words after it, less the gap
+/// before what stands at its end.
+const FINDER_WORDS_W: f32 = FINDER_ROW_INNER_W - FILE_ICON_W - 2.0 * FILE_ROW_GAP;
+
 /// A row of the command bar: its icon, what it does, a detail, its keys.
 fn bar_row<'a>(
     icon: Element<'a, Message>,
@@ -535,6 +555,15 @@ fn bar_row<'a>(
     selected: bool,
     pick: Message,
 ) -> Element<'a, Message> {
+    // What it does in what the rest leaves of the row, its end cut: a name
+    // in it (`Ask Clew About "…"`) may be a whole sentence of a text.
+    let font = crate::fonts::UI;
+    let detail_w = detail
+        .as_deref()
+        .map(|detail| super::steady::width_of(detail, BAR_DETAIL_SIZE, font));
+    let keys_w = keys.as_deref().map(super::toolbar::row_keycap_w);
+    let taken = |part: Option<f32>| part.map_or(0.0, |part| part + FILE_ROW_GAP);
+    let room = FINDER_WORDS_W + FILE_ROW_GAP - taken(detail_w) - taken(keys_w);
     // Each line on the design's baseline in the row.
     let row_h = FINDER_ROW_H - FINDER_ROW_GAP;
     let detail = detail.map(|detail| {
@@ -546,6 +575,7 @@ fn bar_row<'a>(
         )
     });
     let label = title.clone();
+    let title = super::steady::cut(&title, room, ts::READING, font);
     let title = ts::set_in(
         text(title).wrapping(Wrapping::None),
         row_h,
@@ -619,13 +649,11 @@ fn suggestion_rows<'a>(app: &'a App, rows: &mut Vec<Element<'a, Message>>) {
             ),
             Suggestion::Symbol {
                 name, file, line, ..
-            } => (
-                Glyph::Braces,
-                theme::dim(),
-                name.clone(),
-                Some(tr!("{file}, line {line}", file = file, line = line)),
-                None,
-            ),
+            } => {
+                let place = tr!("{file}, line {line}", file = file, line = line);
+                let (name, place) = name_and_place(name, &place, FINDER_WORDS_W);
+                (Glyph::Braces, theme::dim(), name, Some(place), None)
+            }
             Suggestion::Command { title, recent } => {
                 let command = app.palette.iter().find(|c| &c.title == title);
                 // What uses the AI model is marked so here too, as when
@@ -707,16 +735,10 @@ fn bar_rows<'a>(app: &'a App, rows: &mut Vec<Element<'a, Message>>) {
             Some((d, n)) => (d, n),
             None => ("", entry.rel.as_str()),
         };
-        // Its folder in what the row leaves beside its icon, name and the
-        // keys' place, cut at the start.
-        let dir_room = FINDER_ROW_INNER_W
-            - FILE_ICON_W
-            - 3.0 * FILE_ROW_GAP
-            - super::steady::width_of(name, ts::READING, crate::fonts::UI);
-        let dir = super::steady::elide_start(dir, BAR_DETAIL_SIZE, crate::fonts::UI, dir_room);
+        let (shown, dir) = name_and_place(name, dir, FINDER_WORDS_W);
         rows.push(bar_row(
             super::file_icon::file_icon(name, 15.0, theme::dim()),
-            crate::highlight::in_order(name).into_owned(),
+            crate::highlight::in_order(&shown).into_owned(),
             Some(crate::highlight::in_order(&dir).into_owned()),
             None,
             selected,
@@ -775,16 +797,14 @@ pub(crate) fn finder_file_rows<'a>(app: &'a App, rows: &mut Vec<Element<'a, Mess
         };
         // Its folder in what the row has left beside its name, cut at the
         // start: the end of a path says where it is.
-        let dir_room = FINDER_ROW_INNER_W
-            - FILE_ICON_W
-            - 3.0 * FILE_ROW_GAP
-            - super::steady::width_of(name, ts::READING, crate::fonts::UI);
-        let dir = super::steady::elide_start(dir, ts::SMALL, crate::fonts::UI, dir_room);
+        let (shown, dir) = name_and_place(name, dir, FINDER_WORDS_W - FILE_ROW_GAP);
         rows.push(finder_row(
             row![
                 super::file_icon::file_icon(name, FILE_ICON_W, theme::dim()),
                 // In the order they are spelled (`highlight::in_order`).
-                text(crate::highlight::in_order(name)).size(ts::READING),
+                text(crate::highlight::in_order(&shown).into_owned())
+                    .size(ts::READING)
+                    .wrapping(Wrapping::None),
                 space().width(Fill),
                 text(crate::highlight::in_order(&dir).into_owned())
                     .size(ts::SMALL)
@@ -850,21 +870,14 @@ pub(crate) fn finder_symbol_rows<'a>(app: &'a App, rows: &mut Vec<Element<'a, Me
 /// place ran on after the name where a file's folder and the command
 /// bar's own symbols' places end at the row's end.
 fn symbol_row<'a>(entry: &'a crate::index::SymbolEntry, selected: bool) -> Element<'a, Message> {
-    // Where it is, in what the row has left beside its icon, name and
-    // kind, cut at the start.
-    let name = entry.shown_name();
+    // Its name and where it is, in what the row has left beside its icon
+    // and its kind.
     let kind = short_kind(&entry.kind);
-    let place_room = FINDER_ROW_INNER_W
-        - FILE_ICON_W
-        - 2.0 * FILE_ROW_GAP
-        - super::steady::width_of(&name, ts::READING, crate::fonts::UI)
-        - SYMBOL_TAG_GAP
-        - super::steady::width_of(kind, ts::CAPTION, crate::fonts::UI);
-    let place = super::steady::elide_start(
+    let kind_w = super::steady::width_of(kind, ts::CAPTION, crate::fonts::UI);
+    let (name, place) = name_and_place(
+        &entry.shown_name(),
         &format!("{}:{}", entry.rel, entry.line),
-        ts::SMALL,
-        crate::fonts::UI,
-        place_room,
+        FINDER_WORDS_W - SYMBOL_TAG_GAP - kind_w,
     );
     finder_row(
         bar_line(

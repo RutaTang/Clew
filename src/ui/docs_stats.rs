@@ -272,7 +272,7 @@ pub(crate) fn kind_badge(kind: &str) -> &str {
         "static" => "static",
         "variant" => "variant",
         clew_core::rustapi::REEXPORT => "use",
-        _ => kind,
+        _ => clew_core::passages::badge(kind).unwrap_or(kind),
     }
 }
 
@@ -640,7 +640,7 @@ pub(crate) fn docs_page<'a>(app: &'a App, page: &'a crate::DocPage) -> Element<'
         // A member field or constant says what it is in its signature: a
         // "No documentation." under each of a model's fields was most of
         // its page.
-        let quiet = idx > 0 && !crate::notes::is_read_through(&e.kind);
+        let quiet = idx > 0 && !crate::notes::is_read_through(&e.kind, &e.name);
         let doc: Option<Element<'a, Message>> = if !e.doc_rich.is_empty() {
             // Its mathematics typeset (`$…$`), as an explanation's is.
             Some(

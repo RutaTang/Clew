@@ -196,6 +196,8 @@ impl App {
             Key::Character("w") => self.move_cursor_times(Motion::WordForward, times),
             Key::Character("b") => self.move_cursor_times(Motion::WordBack, times),
             Key::Character("e") => self.move_cursor_times(Motion::WordEnd, times),
+            // (A page has no line to go along: Home and End are its own.)
+            Key::Character("0" | "^" | "$") if self.pages_on_screen().is_some() => Task::none(),
             Key::Character("0") => self.move_cursor(Motion::LineStart),
             Key::Character("^") => self.move_cursor(Motion::FirstNonBlank),
             Key::Character("$") => self.move_cursor(Motion::LineEnd),
@@ -209,7 +211,10 @@ impl App {
             // `%` the bracket's pair; `50%` half way down the file.
             Key::Character("%") => match count {
                 Some(percent) => {
-                    let lines = self.active_viewer().map_or(1, Viewer::line_count);
+                    let lines = self.pdf_on_screen().map(|pdf| pdf.pages.len());
+                    let lines = lines
+                        .or_else(|| self.active_viewer().map(Viewer::line_count))
+                        .unwrap_or(1);
                     let line = (percent.min(100) * lines).div_ceil(100).max(1);
                     self.go_to_line_by_key(line)
                 }
@@ -228,6 +233,13 @@ impl App {
             Key::Character("y") if visual => self.yank_visual(),
             Key::Character("y") => self.on_copy_selection(),
             Key::Character("Y") => self.yank_lines(times),
+            // A page is read on by a view, as in every reader of pages; the
+            // code is read by its caret.
+            Key::Named(Named::Space) => {
+                let views = times as f32 * if modifiers.shift() { -1.0 } else { 1.0 };
+                self.scroll_page_on_screen(ui::Scroll::Views(views))
+                    .unwrap_or_else(Task::none)
+            }
             // Labels on the words in view, to jump to one.
             Key::Character("s") => self.start_code_jump(),
             // Vim's `K`: what the word at the caret is.
@@ -278,7 +290,8 @@ impl App {
         }
         let y = v.scroll_y;
         self.reader_moved_caret(pane);
-        let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
+        let x = self.across_to_caret(pane);
+        let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x, y });
         let follow = self.follow_caret(scroll);
         Task::batch([follow, self.sync_reading_context()])
     }
@@ -289,6 +302,9 @@ impl App {
         motion: viewer::Motion,
         times: usize,
     ) -> Task<Message> {
+        if let Some(scrolled) = self.move_on_page(motion, times) {
+            return scrolled;
+        }
         let Some(v) = self.active_viewer_mut() else {
             return Task::none();
         };
@@ -317,6 +333,9 @@ impl App {
     /// Scroll the active pane by `halves` half screens, the caret going as
     /// far (`Ctrl-d`, `Ctrl-u`).
     pub(crate) fn scroll_half_pages(&mut self, halves: i32) -> Task<Message> {
+        if let Some(task) = self.scroll_page_on_screen(ui::Scroll::Views(0.5 * halves as f32)) {
+            return task;
+        }
         let line_height = self.line_height();
         if self.active_viewer().is_none() {
             return Task::none();
@@ -331,6 +350,9 @@ impl App {
     /// caret stays on its line. At the top, under the headers pinned over
     /// the view for it; at the foot, above the Ask pill.
     pub(crate) fn scroll_caret_to(&mut self, place: CaretPlace) -> Task<Message> {
+        if self.pages_on_screen().is_some() {
+            return Task::none();
+        }
         let pane = self.proj.active;
         let line_height = self.line_height();
         let seen_h = self.code_seen_h(pane);
@@ -466,6 +488,9 @@ impl App {
     /// (`v`), or of whole lines (`V`) — or end the one being made; the
     /// other key turns one into the other.
     pub(crate) fn toggle_visual(&mut self, lines: bool) -> Task<Message> {
+        if self.pages_on_screen().is_some() {
+            return Task::none();
+        }
         let pane = self.proj.active;
         let Some(v) = self.active_viewer_mut() else {
             return Task::none();

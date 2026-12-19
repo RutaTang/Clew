@@ -13,6 +13,10 @@ use tree_sitter::Node;
 use crate::highlight::{self, Lang};
 use crate::outline;
 
+mod documents;
+
+pub use documents::document_spots;
+
 /// One place worth a look, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spot {
@@ -20,6 +24,9 @@ pub struct Spot {
     pub rel: String,
     /// The function's name; empty for notes in a file outside any function.
     pub name: String,
+    /// What it is, as the outline names it: `function`, a document's
+    /// `heading`; empty with no name.
+    pub kind: String,
     /// 1-based first line.
     pub line: usize,
     /// 1-based last line.
@@ -98,6 +105,15 @@ pub enum Risk {
     /// Solidity's `tx.origin` compared: who started the transaction taken
     /// for who calls, which any contract between them can pass for.
     TxOrigin,
+    /// A text refers to a label nothing in the document has: set as `??`.
+    UndefinedReference,
+    /// A work cited that no list of the document has: set as `[?]`.
+    UndefinedCitation,
+    /// A label the document has given already: what refers to it means one
+    /// of the two.
+    DuplicateLabel,
+    /// A work listed by a key the list has already: BibTeX drops it.
+    DuplicateWork,
 }
 
 impl Risk {
@@ -112,6 +128,9 @@ impl Risk {
             Risk::LocksTable => 2,
             Risk::NoPrimaryKey | Risk::DropsData | Risk::NotNullNoDefault => 3,
             Risk::RlsOff => 4,
+            Risk::DuplicateWork => 2,
+            Risk::DuplicateLabel => 3,
+            Risk::UndefinedReference | Risk::UndefinedCitation => 4,
         }
     }
 }
@@ -319,6 +338,8 @@ fn risks(lang: Lang) -> &'static [(&'static str, Risk)] {
             ("!= tx.origin", Risk::TxOrigin),
         ],
         Lang::Lua => crate::lua::RISKS,
+        // A Typst function's: what stops the compiler, and text run as code.
+        Lang::Typst => &[("panic(", Risk::Panic), ("eval(", Risk::Eval)],
         // `x!`, `try!` and `as!` trap where the value is not there; the
         // unsafe pointers and casts, and what turns a check off.
         Lang::Swift => &[
@@ -376,6 +397,7 @@ pub fn schema_spots(files: &[(String, String)]) -> Vec<Spot> {
                 spots.push(Spot {
                     rel: f.rel.clone(),
                     name: f.table.clone(),
+                    kind: "table".to_string(),
                     line: f.line,
                     end_line: f.line,
                     score: 0,
@@ -478,7 +500,8 @@ pub fn is_vendored_path(rel: &str) -> bool {
 /// file's language ([`highlight::detect`]). Test files and test functions
 /// have none, nor has code nobody here wrote: a vendored dependency, a
 /// minified bundle, a generator's output — a bundled Swagger UI's one line
-/// of 208 branches led a web framework's list.
+/// of 208 branches led a web framework's list. A document's are found in
+/// all of a project's together ([`document_spots`]).
 pub fn scan_file(rel: &str, source: &str, lang_key: &str) -> Vec<Spot> {
     if is_test_path(rel)
         || is_vendored_path(rel)
@@ -491,6 +514,9 @@ pub fn scan_file(rel: &str, source: &str, lang_key: &str) -> Vec<Spot> {
         return Vec::new();
     };
     let source = &*source;
+    if lang.is_document() {
+        return Vec::new();
+    }
     if lang == Lang::Lean {
         return lean_spots(rel, source);
     }
@@ -520,6 +546,7 @@ pub fn scan_file(rel: &str, source: &str, lang_key: &str) -> Vec<Spot> {
                 spots.push(Spot {
                     rel: rel.to_string(),
                     name: symbol.name.clone(),
+                    kind: symbol.kind.clone(),
                     line: item.decl_line.max(1),
                     end_line: symbol.end_line,
                     score: Risk::Sorry.weight(),
@@ -555,6 +582,7 @@ pub fn scan_file(rel: &str, source: &str, lang_key: &str) -> Vec<Spot> {
             spots.push(Spot {
                 rel: rel.to_string(),
                 name: symbol.name.clone(),
+                kind: symbol.kind.clone(),
                 line: item.decl_line.min(first).max(1),
                 end_line: last,
                 score,
@@ -602,6 +630,7 @@ pub fn scan_file(rel: &str, source: &str, lang_key: &str) -> Vec<Spot> {
         spots.push(Spot {
             rel: rel.to_string(),
             name: String::new(),
+            kind: String::new(),
             line,
             end_line: loose.last().map_or(line, |&(l, _)| l),
             score,
@@ -660,6 +689,7 @@ fn lean_spots(rel: &str, source: &str) -> Vec<Spot> {
             spots.push(Spot {
                 rel: rel.to_string(),
                 name: symbol.name.clone(),
+                kind: symbol.kind.clone(),
                 line: symbol.line,
                 end_line: symbol.end_line,
                 score,
@@ -701,6 +731,7 @@ fn lean_spots(rel: &str, source: &str) -> Vec<Spot> {
         spots.push(Spot {
             rel: rel.to_string(),
             name: String::new(),
+            kind: String::new(),
             line: lines.iter().copied().min().unwrap_or(1),
             end_line: lines.iter().copied().max().unwrap_or(1),
             score,
@@ -1514,6 +1545,7 @@ fn a_test() {
         let spot = |rel: &str, score| Spot {
             rel: rel.into(),
             name: "f".into(),
+            kind: "function".into(),
             line: 1,
             end_line: 2,
             score,

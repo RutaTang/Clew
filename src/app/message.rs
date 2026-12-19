@@ -524,6 +524,13 @@ pub enum EditorMsg {
         pane: usize,
         room: iced::Size,
     },
+    /// A document's source and the PDF made of it, each where the other is.
+    Sync(SyncMsg),
+    /// What a place of the one is in the other, looked up.
+    LookedUp {
+        stamp: Stamp,
+        answer: Box<LookedUp>,
+    },
     /// A press on the picture in this pane: its own size, or fitted again.
     PictureZoom(usize),
     /// Show this file in the system's file manager: a way on from a file
@@ -695,8 +702,25 @@ pub enum EditorMsg {
         pane: usize,
         expand: bool,
     },
-    /// Toggle a markdown file between its rendered view and its raw source.
+    /// Turn a file from its page to its source, or back: a markdown file, a
+    /// LaTeX or a Typst one; a notebook from its cells to its script.
     ToggleMarkdownSource(usize),
+    /// The page of `abs`, made of `of` (`app::pages`).
+    PageMade {
+        abs: PathBuf,
+        of: crate::viewer::PageOf,
+        page: crate::app::pages::MadePage,
+    },
+    /// A press on a block of `pane`'s page.
+    PagePressed {
+        pane: usize,
+        item: usize,
+    },
+    /// A link pressed in `pane`'s page.
+    PageLink {
+        pane: usize,
+        url: String,
+    },
 }
 
 /// The Cmd-hover peek and the right-click context menu.
@@ -720,6 +744,8 @@ pub enum HoverMsg {
     },
     ContextMenuClosed,
     ContextGoto(GotoKind),
+    /// The pointer came onto a word of the code, at `line` and `col`, whose
+    /// top left corner is at `x`, `y` in the code's scrolled space.
     Requested {
         pane: usize,
         line: usize,
@@ -751,8 +777,9 @@ pub enum HoverMsg {
         stamp: Stamp,
         leave: u64,
     },
-    /// The pointer rests on gutter line `line` (0-based) of `pane`, at `x`,
-    /// `y` in the code's scrolled space — or has left the gutter (`None`).
+    /// The pointer rests on gutter line `line` (0-based) of `pane`, whose row
+    /// begins at `x`, `y` in the code's scrolled space — or has left the
+    /// gutter (`None`).
     Gutter {
         pane: usize,
         line: Option<usize>,
@@ -799,6 +826,17 @@ pub enum HoverMsg {
         /// Whether `text` is markdown (a language server's answer), to be
         /// set as the insight popups' are; else plain (a debugger's value).
         markdown: bool,
+    },
+    /// What stands at a place of a document, and what it says in markdown
+    /// (`App::peek_in_document`).
+    InDocument {
+        stamp: Stamp,
+        /// As [`HoverMsg::Answered`]'s.
+        hover_gen: u64,
+        line: usize,
+        col: usize,
+        found: Option<crate::app::documents::pointed::Found>,
+        text: Option<String>,
     },
 }
 
@@ -1352,18 +1390,16 @@ pub enum ExplainMsg {
 /// Rich content: rendered math and diagrams, and links clicked in it.
 #[derive(Debug, Clone)]
 pub enum ContentMsg {
-    /// A background pass finished rendering math/mermaid blocks to SVG: what
+    /// A background pass finished rendering mermaid blocks to SVG: what
     /// rendered, and what failed (each with a placeholder to show instead).
     SvgsGenerated {
         stamp: Stamp,
         generation: u64,
         map: SvgBatch,
     },
-    /// A markdown file's formulas typeset (`app::docmath`): each one's key,
-    /// and its picture — none for one that is not TeX the renderer reads.
-    FormulasDrawn {
-        drawn: Vec<(u64, Option<crate::ai::render::MathPiece>)>,
-    },
+    /// Formulas typeset (`app::formulas`): each one's key, and what it is
+    /// set as — none for one that is not TeX the renderer reads.
+    FormulasDrawn { pieces: crate::ai::render::Pieces },
     /// A markdown link in an explanation was clicked.
     OpenLink(String),
     /// Copy these words: a code block's, in a document.
@@ -2972,6 +3008,7 @@ impl EditorMsg {
     pub fn origin(&self) -> Option<Origin<'_>> {
         match self {
             EditorMsg::FileLoaded { stamp, .. }
+            | EditorMsg::LookedUp { stamp, .. }
             | EditorMsg::HeldOpenFailed { stamp, .. }
             | EditorMsg::Highlighted { stamp, .. }
             | EditorMsg::GitInfoLoaded { stamp, .. }
@@ -2988,6 +3025,7 @@ impl EditorMsg {
             | EditorMsg::DataRead { .. }
             | EditorMsg::TextRead { .. }
             | EditorMsg::MediaRoom { .. }
+            | EditorMsg::Sync(..)
             | EditorMsg::PictureZoom(..)
             | EditorMsg::RevealFile(..)
             | EditorMsg::OpenInApp(..)
@@ -3027,7 +3065,10 @@ impl EditorMsg {
             | EditorMsg::GotoLineNumber(..)
             | EditorMsg::NbToggleOutputs { .. }
             | EditorMsg::NbExpandAll { .. }
-            | EditorMsg::ToggleMarkdownSource(..) => None,
+            | EditorMsg::ToggleMarkdownSource(..)
+            | EditorMsg::PageMade { .. }
+            | EditorMsg::PagePressed { .. }
+            | EditorMsg::PageLink { .. } => None,
         }
     }
 }
@@ -3039,6 +3080,7 @@ impl HoverMsg {
         match self {
             HoverMsg::Dwell { stamp, .. }
             | HoverMsg::Answered { stamp, .. }
+            | HoverMsg::InDocument { stamp, .. }
             | HoverMsg::GutterDue { stamp, .. }
             | HoverMsg::Left { stamp, .. }
             | HoverMsg::InsightAnswered { stamp, .. } => Some(Origin::Stamped(stamp)),
@@ -4162,9 +4204,7 @@ pub enum ProofMsg {
     ToggleMath,
     /// Pieces of formulas drawn (`app::leanmath`): each one's key, and its
     /// picture — none for one that would not draw.
-    MathDrawn {
-        drawn: Vec<(u64, Option<crate::ai::render::MathPiece>)>,
-    },
+    MathDrawn { drawn: crate::ai::render::Pieces },
 }
 
 impl ProofMsg {

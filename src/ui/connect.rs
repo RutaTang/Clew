@@ -17,8 +17,12 @@ pub(crate) fn explain_child_label(node: &crate::explain::Node) -> String {
     match node {
         Node::Folder(p) => format!("📁 {}", name(p)),
         Node::File(p) => name(p),
-        // As the code names it: Lean's are theorems as well.
-        Node::Function { file, name, .. } if crate::highlight::detect(file) == Some("lean") => {
+        // As the code names it: Lean's are theorems as well, a document's
+        // its sections.
+        Node::Function { file, name, .. }
+            if crate::highlight::detect(file) == Some("lean")
+                || crate::highlight::is_document(file) =>
+        {
             name.clone()
         }
         Node::Function { name, .. } => format!("fn {name}"),

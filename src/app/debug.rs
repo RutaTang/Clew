@@ -176,8 +176,15 @@ fn shows_scope(name: &str, expensive: bool, variables_reference: i64) -> bool {
         && (!expensive || matches!(name, "Module" | "Script"))
 }
 
+/// Whether what is written in `lang` runs under a debugger: Lean has none,
+/// and a document is compiled, not run.
+pub(crate) fn has_debugger(lang: Option<&str>) -> bool {
+    !matches!(lang, Some("lean" | "latex" | "bibtex" | "typst"))
+}
+
 /// Whether the margin marks a program's start in `lang` beyond Rust's,
-/// Python's and Lean's ([`clew_core::langtests::main_line`]).
+/// Python's and Lean's ([`clew_core::langtests::main_line`]) — a LaTeX
+/// document's among them.
 fn marks_main(lang: &str) -> bool {
     matches!(
         lang,
@@ -195,6 +202,7 @@ fn marks_main(lang: &str) -> bool {
             | "dafny"
             | "lua"
             | "swift"
+            | "latex"
     )
 }
 
@@ -1479,10 +1487,13 @@ impl App {
             return self.start_session(false, Some(plan));
         }
         // One out of the debugger's reach (a remote project's): Debug
-        // runs it, and says why.
+        // runs it, and says why. A document is compiled, as by Run.
         if let Some(plan) = self.lang_file_run() {
+            let document = plan.document().is_some();
             let task = self.start_session(true, Some(plan));
-            self.status = self.run_without_debugger_said();
+            if !document {
+                self.status = self.run_without_debugger_said();
+            }
             return task;
         }
         if let Some(plan) = self.remote_script_plan() {
@@ -1626,9 +1637,16 @@ impl App {
     /// a launch file names: [`Self::lang_file_run`]'s, and the margin ▶'s.
     fn file_main_run(&self) -> Option<crate::app::runplan::RunPlan> {
         let viewer = self.run_subject()?;
-        viewer
+        let lang = viewer
             .lang_key
             .filter(|l| clew_core::langtests::handles_main(l))?;
+        // The file being read, a part of no document: compiled by itself,
+        // LaTeX says it has no beginning.
+        if clew_core::typeset::compiles(lang)
+            && let Some(reading) = self.active_viewer().filter(|v| v.abs == viewer.abs)
+        {
+            self.document_of(reading)?;
+        }
         let rel = self.project_rel(&viewer.abs)?;
         let name = viewer
             .abs
@@ -2399,6 +2417,17 @@ impl App {
                         self.status = tr!("There is nothing to run in this folder.").into();
                         return Task::none();
                     }
+                    // Documents, and none of them open: which to make is
+                    // the reader's to say.
+                    if self.active_viewer().is_none() && self.documents_of_project().len() > 1 {
+                        let rows = self.run_choices_now();
+                        self.close_menus();
+                        self.proj.run_chooser = Some(crate::app::runchoice::RunChooser {
+                            debug: !no_debug,
+                            rows,
+                        });
+                        return Task::none();
+                    }
                     let lang = self.run_subject().and_then(|v| v.lang_key);
                     // A Lean file runs its `main` as Lean does: it told the
                     // reader to write a launch file no debugger could use.
@@ -2457,8 +2486,16 @@ impl App {
                         self.status = library.into();
                         return Task::none();
                     }
-                    self.status = match crate::app::tasks::launch_example_for(&root, lang) {
-                        Some(example) => tr!(
+                    // (A project of documents has no program for a launch
+                    // file to name.)
+                    let example = match self.is_of_documents() {
+                        true => None,
+                        false => crate::app::tasks::launch_example_for(&root, lang),
+                    };
+                    let reading = self.run_subject();
+                    let reading = reading.as_ref().and_then(|v| v.abs.file_name());
+                    self.status = match (example, reading) {
+                        (Some(example), _) => tr!(
                             "Create {path} with {example}",
                             path = Path::new(".clew").join("launch.json").display(),
                             example = example
@@ -2466,15 +2503,10 @@ impl App {
                         // A file that is no program, in a project that
                         // names none: a launch file for `main.py` was no
                         // way on.
-                        None => tr!(
-                            "{file} has nothing to run.",
-                            file = self
-                                .run_subject()
-                                .and_then(|v| {
-                                    v.abs.file_name().map(|n| n.to_string_lossy().into_owned())
-                                })
-                                .unwrap_or_default()
-                        ),
+                        (None, Some(file)) => {
+                            tr!("{file} has nothing to run.", file = file.to_string_lossy())
+                        }
+                        (None, None) => tr!("There is nothing to run in this folder.").into(),
                     };
                     return Task::none();
                 }
@@ -2630,6 +2662,7 @@ impl App {
                 .and_then(named),
         };
         self.debug.ran_for = reading.clone();
+        self.debug.ran_over = crate::ui::pane_cover(self).map(|page| page.names());
         self.status = match lang {
             // Built first: the build is what is going on — of the test's
             // target, for a test, whose own name stood where a program's
@@ -4832,7 +4865,8 @@ impl App {
                 if let Some(verdict) = self.debug.plan.as_ref().and_then(|p| p.verdict(code)) {
                     self.status = verdict;
                 }
-                Task::none()
+                // A document's, with the PDF it made.
+                self.show_made_pdf()
             }
             dap::DapEvent::Terminated => {
                 session.status = DebugStatus::Terminated;
@@ -5851,17 +5885,21 @@ impl App {
     }
 
     pub(crate) fn on_breakpoint_toggle(&mut self, path: PathBuf, line: usize) -> Task<Message> {
-        // Lean runs no debugger: a breakpoint there would stop nothing.
-        if crate::highlight::detect(&path) == Some("lean")
+        // Where no debugger runs, a breakpoint would stop nothing.
+        let lang = crate::highlight::detect(&path);
+        if !has_debugger(lang)
             && !self
                 .debug
                 .breakpoints
                 .get(&path)
                 .is_some_and(|m| m.contains_key(&line))
         {
-            self.status = tr!(
-                "Lean has no debugger, so a breakpoint here would stop nothing. To follow a proof, use Step Through Proof."
-            )
+            self.status = match lang {
+                Some("lean") => tr!(
+                    "Lean has no debugger, so a breakpoint here would stop nothing. To follow a proof, use Step Through Proof."
+                ),
+                _ => tr!("A document has no debugger, so a breakpoint here would stop nothing."),
+            }
             .into();
             return Task::none();
         }

@@ -50,12 +50,20 @@ impl Target {
 /// The kinds a fake run can start from: what can be called, and the types
 /// whose methods can.
 pub fn runnable(kind: &str) -> bool {
-    // A theorem is proved, not run.
-    (clew_core::outline::is_callable(kind) && kind != "theorem")
-        || matches!(
-            kind,
-            "class" | "struct" | "enum" | "interface" | "trait" | "impl" | "object" | "record"
-        )
+    // A theorem is proved, not run, and a document's passage read.
+    matches!(
+        kind,
+        "function"
+            | "method"
+            | "class"
+            | "struct"
+            | "enum"
+            | "interface"
+            | "trait"
+            | "impl"
+            | "object"
+            | "record"
+    )
 }
 
 /// One field of the inputs sheet.

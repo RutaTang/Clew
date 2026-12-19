@@ -474,6 +474,24 @@ impl AttrsList {
             .unwrap_or(self.defaults.as_attrs())
     }
 
+    /// clew patch: whether one face is asked for throughout `range`
+    /// (as [`Attrs::compatible`] tells two apart).
+    pub(crate) fn is_in_one_face(&self, range: &Range<usize>) -> bool {
+        fn face(attrs: &AttrsOwned) -> (&FamilyOwned, Stretch, Style, Weight) {
+            (
+                &attrs.family_owned,
+                attrs.stretch,
+                attrs.style,
+                attrs.weight,
+            )
+        }
+        let first = face(self.spans.get(&range.start).unwrap_or(&self.defaults));
+        self.spans
+            .overlapping(range)
+            .all(|(_, attrs)| face(attrs) == first)
+            && (face(&self.defaults) == first || self.spans.gaps(range).next().is_none())
+    }
+
     /// Split attributes list at an offset
     #[allow(clippy::missing_panics_doc)]
     pub fn split_off(&mut self, index: usize) -> Self {

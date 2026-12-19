@@ -348,7 +348,10 @@ impl App {
         // The parts the architecture page had written that the level turns
         // on, where its stops are that page's boxes.
         let mut turns_on: Option<Vec<String>> = None;
-        let (mut stops, uses, first) = match &shown {
+        // The sections of a text's file, the way through it while none is
+        // planned.
+        let mut sections = None;
+        let (mut stops, mut uses, first) = match &shown {
             Shown::Level => {
                 let (stops, uses) = roadmap::of_level(&level, &frame, &kept, &read_through);
                 // A level of few files: the files themselves, each a stop,
@@ -432,6 +435,9 @@ impl App {
                     })
                     .collect();
                 let (stops, uses) = roadmap::of_symbols(rel, &listed, &self.road_calls_in(&abs));
+                if clew_core::highlight::is_document(&abs) {
+                    sections = Some(roadmap::as_written_in(&stops, &listed));
+                }
                 (stops, uses, Vec::new())
             }
         };
@@ -484,10 +490,27 @@ impl App {
                 };
                 r.stages.iter().map(said).collect::<Vec<_>>()
             });
+        // The order the author of a text wrote it in. (A paper beside code
+        // is one of the code's parts.)
+        let written = match &sections {
+            None if frame.arch.of_texts => roadmap::as_written(&stops, &mut uses, &facts.texts),
+            _ => None,
+        };
         let mut map = Map::new(title, stops, uses, &first);
-        if let Some(stages) = &route {
-            map = map.planned(stages);
-        }
+        let order = written
+            .as_ref()
+            .map(|written| &written.stages)
+            .or(sections.as_ref());
+        map.written = order.map_or(Vec::new(), |order| map.places(order));
+        // (A text's map runs as the text does, whoever planned its route.)
+        map = match (&route, &sections, &written) {
+            (None, Some(stages), _) => map.by_sections(stages),
+            (Some(stages), Some(_), _) => map.by_order(stages, &[]),
+            (Some(stages), None, Some(written)) => map.by_order(stages, &written.begins),
+            (None, None, Some(written)) => map.by_order(&written.stages, &written.begins),
+            (Some(stages), None, None) => map.planned(stages),
+            (None, None, None) => map,
+        };
         // One page's word for what a level turns on is the other's: where
         // the architecture page had it written, a part is key here as it
         // is there, whatever the route made of it.
@@ -672,7 +695,7 @@ impl App {
             what.as_deref(),
         );
         let hash = incremental::content_hash(prompt.as_bytes());
-        let system = roadplan::system(&self.road_language());
+        let system = self.about_the_project(&roadplan::system(&self.road_language()));
         let tokens = roadplan::tokens(map.stops.len());
         let key = self.proj.road.key();
         self.proj.road.seq += 1;

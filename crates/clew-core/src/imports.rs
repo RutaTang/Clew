@@ -56,7 +56,7 @@ pub fn imports_of(source: &str, lang: &str) -> Vec<RawImport> {
     let source = &*source;
     // Fetch (or compile) the query first, so a language without an import
     // model is not parsed at all.
-    if !is_web_page_or_style(lang) && import_query(lang).is_err() {
+    if !is_web_page_or_style(lang) && !lang.is_document() && import_query(lang).is_err() {
         return Vec::new();
     }
     let Some(tree) = crate::highlight::parse(source, lang) else {
@@ -72,6 +72,9 @@ pub fn imports_in(tree: &Tree, source: &str, lang: Lang) -> Vec<RawImport> {
     match lang {
         Lang::Html => return html_imports(root, source),
         Lang::Css | Lang::Scss | Lang::Less => return style_imports(root, source),
+        Lang::Latex | Lang::Bibtex | Lang::Typst => {
+            return crate::passages::read(source, tree, lang).imports;
+        }
         _ => {}
     }
     let Ok(query) = import_query(lang) else {
@@ -111,7 +114,10 @@ pub fn imports_in(tree: &Tree, source: &str, lang: Lang) -> Vec<RawImport> {
         | Lang::Vue
         | Lang::Svelte
         | Lang::Astro
-        | Lang::Sql => Vec::new(),
+        | Lang::Sql
+        | Lang::Latex
+        | Lang::Bibtex
+        | Lang::Typst => Vec::new(),
     }
 }
 
@@ -153,7 +159,10 @@ pub fn import_query(lang: Lang) -> Result<&'static Query, QueryError> {
         | Lang::Vue
         | Lang::Svelte
         | Lang::Astro
-        | Lang::Sql => None,
+        | Lang::Sql
+        | Lang::Latex
+        | Lang::Bibtex
+        | Lang::Typst => None,
     })
 }
 
@@ -1371,6 +1380,8 @@ pub fn statement_of(raw: &RawImport, lang: Lang) -> String {
             None => format!("import {}", dafny_import_parts(&raw.module).0),
         },
         Lang::Swift => format!("import {}", raw.module),
+        Lang::Latex => crate::latex::statement(&raw.module),
+        Lang::Typst => crate::typst::statement(&raw.module),
         Lang::Erlang => match raw.module.strip_prefix(ERLANG_LIB) {
             Some(path) => format!("-include_lib(\"{path}\")"),
             None => raw
@@ -3022,6 +3033,9 @@ mod extraction_tests {
                             | Lang::Svelte
                             | Lang::Astro
                             | Lang::Sql
+                            | Lang::Latex
+                            | Lang::Bibtex
+                            | Lang::Typst
                     ),
                     "{lang:?} lost its import model"
                 ),

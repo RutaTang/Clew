@@ -1,21 +1,39 @@
 //! Explanation rendering (markdown/SVG), consent modals, section header.
 
+use super::document::{dropped, items_drop};
 use super::heard;
+use super::mathtext::{self, Setting};
 use super::*;
+use crate::app::formulas::Formulas;
+use iced::widget::markdown;
 // Explicit macro imports shadow the glob from `super`, disambiguating
 // iced's column!/row! from the prelude macros of the same name.
 use iced::widget::{column, row};
 
-/// Render prepared segments in order: markdown prose through the markdown widget,
-/// math and mermaid as inline SVGs. Until a background render lands — and for
-/// good when the renderer could not draw it — an equation or diagram shows as
-/// its source, so nothing ever sits behind a "rendering…" that will not end.
+/// Render prepared segments in order: markdown prose through the markdown
+/// widget, the formulas in it typeset where they stand (`super::mathtext`),
+/// and diagrams as SVGs. Until a background render lands — and for good when
+/// the renderer could not draw it — a diagram shows as its source, so nothing
+/// ever sits behind a "rendering…" that will not end.
 /// Shared by the explanation panel and the architecture overview.
 pub(crate) fn render_prepared<'a>(
     app: &'a App,
     segments: &'a [crate::PreparedSeg],
 ) -> Vec<Element<'a, Message>> {
-    render_segments(app, segments, Type::Plain)
+    render_segments(app, segments, PANEL)
+}
+
+/// How wide `segments` are, drawn by [`render_prepared`], where they are one
+/// formula alone (`mathtext::width_alone`).
+pub(crate) fn width_of_a_formula(app: &App, segments: &[crate::PreparedSeg]) -> Option<f32> {
+    let [crate::PreparedSeg::Markdown(items)] = segments else {
+        return None;
+    };
+    let [markdown::Item::Paragraph(text)] = items.as_slice() else {
+        return None;
+    };
+    let settings = (PANEL.settings)(PANEL.size);
+    mathtext::width_alone(&app.formulas, &text.spans(settings.style), PANEL.setting())
 }
 
 /// [`render_prepared`] where its figures have `room`: a diagram as wide as
@@ -27,7 +45,7 @@ pub(crate) fn render_prepared_in<'a>(
     segments: &'a [crate::PreparedSeg],
     room: f32,
 ) -> Vec<Element<'a, Message>> {
-    render_segments_in(app, segments, Type::Plain, Some(room))
+    render_segments_in(app, segments, PANEL, Some(room))
 }
 
 /// [`render_page`] where its figures have `room` ([`render_prepared_in`]):
@@ -37,7 +55,7 @@ pub(crate) fn render_page_in<'a>(
     segments: &'a [crate::PreparedSeg],
     room: f32,
 ) -> Vec<Element<'a, Message>> {
-    render_segments_in(app, segments, Type::Prose(ANSWER), Some(room))
+    render_segments_in(app, segments, ANSWER, Some(room))
 }
 
 /// [`render_prepared`] as a document is read — a notebook's markdown cell:
@@ -48,7 +66,7 @@ pub(crate) fn render_document<'a>(
     app: &'a App,
     segments: &'a [crate::PreparedSeg],
 ) -> Vec<Element<'a, Message>> {
-    render_segments(app, segments, Type::Document)
+    render_segments(app, segments, DOCUMENT)
 }
 
 /// [`render_prepared`] in a margin note's type: the design's 13 px, its
@@ -57,15 +75,12 @@ pub(crate) fn render_note<'a>(
     app: &'a App,
     segments: &'a [crate::PreparedSeg],
 ) -> Vec<Element<'a, Message>> {
-    render_segments(
-        app,
-        segments,
-        Type::Prose(Prose {
-            size: NOTE_SIZE,
-            line_height: NOTE_LINE_HEIGHT,
-            depth: 0,
-        }),
-    )
+    let note = Prose {
+        size: NOTE_SIZE,
+        line_height: NOTE_LINE_HEIGHT,
+        ..ANSWER
+    };
+    render_segments(app, segments, note)
 }
 
 /// What a note says of the node the explanation follows: what was prepared
@@ -100,8 +115,19 @@ pub(crate) fn note_said(app: &App) -> Vec<Element<'_, Message>> {
 const ANSWER: Prose = Prose {
     size: theme::PROSE_SIZE,
     line_height: 1.6,
+    code: PROSE_CODE_SIZE,
+    settings: theme::markdown_settings_at,
     depth: 0,
 };
+
+/// A panel's, a dialog's, a hover's: an answer's, its lines closer.
+const PANEL: Prose = Prose {
+    line_height: 1.3,
+    ..ANSWER
+};
+
+/// A markdown file's, where what is read is a document (`ui::document`).
+const DOCUMENT: Prose = Prose::document(theme::DOCUMENT_SIZE, 1.5);
 
 /// How tall a line of an answer's type ([`ANSWER`]) is, in pixels.
 #[cfg(test)]
@@ -114,7 +140,7 @@ pub(crate) fn render_answer<'a>(
     app: &'a App,
     segments: &'a [crate::PreparedSeg],
 ) -> Vec<Element<'a, Message>> {
-    render_segments(app, segments, Type::Prose(ANSWER))
+    render_segments(app, segments, ANSWER)
 }
 
 /// [`render_prepared`] as a page of Clew's own prose is read — the
@@ -126,7 +152,7 @@ pub(crate) fn render_page<'a>(
     app: &'a App,
     segments: &'a [crate::PreparedSeg],
 ) -> Vec<Element<'a, Message>> {
-    render_segments(app, segments, Type::Prose(ANSWER))
+    render_segments(app, segments, ANSWER)
 }
 
 /// A cited path's words held on one line: a path broke after a `/`
@@ -162,36 +188,80 @@ pub(crate) fn held_together<L>(
     span
 }
 
-/// The markdown viewer of prose set in no type of its own: iced's own
-/// look, a citation's path held on one line ([`held_together`]).
-#[derive(Clone, Copy)]
-struct Plain;
+/// A table as iced sets one, each cell in the middle of its row: its words
+/// are level with those beside a formula that makes the row taller. One wider
+/// than its room is scrolled sideways under the thin bar a block of code has:
+/// iced's own, under every wide table of an answer, was as thick as its lines.
+pub(crate) fn table<'a>(
+    viewer: &impl markdown::Viewer<'a, Message>,
+    settings: markdown::Settings,
+    columns: &'a [markdown::Column],
+    rows: &'a [markdown::Row],
+) -> Element<'a, Message> {
+    use iced::widget::table;
+    use pulldown_cmark::Alignment;
+    let columns = columns.iter().enumerate().map(|(i, column)| {
+        let cell = move |row: &'a markdown::Row| match row.cells.get(i) {
+            Some(cell) => markdown::view_with(cell, settings, viewer),
+            None => text("").into(),
+        };
+        let header = markdown::view_with(&column.header, settings, viewer);
+        let align_x = match column.alignment {
+            Alignment::None | Alignment::Left => iced::Left,
+            Alignment::Center => iced::alignment::Horizontal::Center,
+            Alignment::Right => iced::Right,
+        };
+        table::column(header, cell)
+            .align_x(align_x)
+            .align_y(iced::Center)
+    });
+    let table = table(columns, rows)
+        .padding_x(settings.spacing)
+        .padding_y(settings.spacing.0 / 2.0)
+        .separator_x(0);
+    scrollable(table)
+        .direction(sideways_scroll())
+        .spacing(settings.spacing.0 / 2.0)
+        .style(theme::overlay_scrollbar)
+        .into()
+}
 
-impl<'a> iced::widget::markdown::Viewer<'a, Message> for Plain {
-    fn on_link_click(url: iced::widget::markdown::Uri) -> Message {
-        Message::Content(ContentMsg::OpenLink(url))
+/// A heading as iced sets one, the formulas in it set in its line.
+fn heading<'a>(
+    formulas: &Formulas,
+    settings: markdown::Settings,
+    level: &'a markdown::HeadingLevel,
+    text: &'a markdown::Text,
+    index: usize,
+) -> Element<'a, Message> {
+    let open = |url| Message::Content(ContentMsg::OpenLink(url));
+    let spans = text.spans(settings.style);
+    if !mathtext::has_formulas(&spans) {
+        return markdown::heading(settings, level, text, index, open);
     }
-
-    fn paragraph(
-        &self,
-        settings: iced::widget::markdown::Settings,
-        text: &iced::widget::markdown::Text,
-    ) -> Element<'a, Message> {
-        let code = settings.style.inline_code_font;
-        let spans: Vec<_> = text
-            .spans(settings.style)
-            .iter()
-            .cloned()
-            .map(|span| held_together(span, code))
-            .collect();
-        iced::widget::rich_text(spans)
-            .size(settings.text_size)
-            // A cited path held together is one word: longer than the
-            // column, it breaks by letter rather than run past its edge.
-            .wrapping(Wrapping::WordOrGlyph)
-            .on_link_click(Self::on_link_click)
-            .into()
-    }
+    let size = match level {
+        markdown::HeadingLevel::H1 => settings.h1_size,
+        markdown::HeadingLevel::H2 => settings.h2_size,
+        markdown::HeadingLevel::H3 => settings.h3_size,
+        markdown::HeadingLevel::H4 => settings.h4_size,
+        markdown::HeadingLevel::H5 => settings.h5_size,
+        markdown::HeadingLevel::H6 => settings.h6_size,
+    };
+    let setting = Setting {
+        size: size.0,
+        line: iced::widget::text::LineHeight::default(),
+        code: size.0,
+        color: None,
+        wrapping: Wrapping::default(),
+        centered: false,
+    };
+    container(mathtext::paragraph(formulas, spans.to_vec(), setting, open))
+        .padding(iced::padding::top(if index > 0 {
+            settings.text_size.0 / 2.0
+        } else {
+            0.0
+        }))
+        .into()
 }
 
 /// A margin note's text size: what is read, Clew's prose.
@@ -202,8 +272,9 @@ pub(crate) const NOTE_LINE_HEIGHT: f32 = 1.55;
 /// words around it — the panels' body text.
 const PROSE_CODE_SIZE: f32 = ts::BODY;
 
-/// Room either side of code in prose, inside its chip: the design's 5 px,
-/// as an en space (half the size it is set at).
+/// Room either side of code in prose, inside its chip: the design's 5 px
+/// beside code of [`PROSE_CODE_SIZE`], as an en space (half the size it is
+/// set at), and in proportion beside code of another size.
 const PROSE_CODE_ROOM: f32 = 10.0;
 
 /// The room itself: an en space, joined to the code by a word joiner. The
@@ -246,130 +317,192 @@ fn holds_next(c: char) -> bool {
 /// The design's padding of a chip of code in prose, above and below it.
 const PROSE_CODE_PAD_Y: f32 = 1.0;
 
-/// How far inside its line a chip of code in prose (`size`, lines `line`
-/// tall) is drawn, at its top and at its bottom. The design's renderer
-/// draws an inline code's background around the code face's ascent and
-/// descent from the line's baseline (each rounded, as it takes them, and
-/// the leading over the line's text floored), its padding out; a span's
-/// background here spans its line.
-fn chip_inset(size: f32, line: f32) -> (f32, f32) {
-    let (ascent, descent) = ts::INTER.rounded(size);
-    let baseline = ((line - (ascent + descent)) / 2.0).floor() + ascent;
-    let (code_ascent, code_descent) = ts::MONO.rounded(PROSE_CODE_SIZE);
-    (
-        baseline - code_ascent - PROSE_CODE_PAD_Y,
-        line - (baseline + code_descent + PROSE_CODE_PAD_Y),
-    )
-}
-
-/// How the markdown widget sets prose of a type of its own (a note, an
-/// answer): its paragraphs at their size and line height, the code in them
-/// at [`PROSE_CODE_SIZE`] on a chip with room of its own either side (a
-/// span's padding is drawn, not laid out, so the room is an en space); its
-/// lists as a README's are, in proportion; everything else as in any
-/// explanation.
+/// How the markdown widget sets prose (a note, an answer, a document): its
+/// paragraphs at their size and line height, the code in them a size smaller
+/// on a chip with room of its own either side (a span's padding is drawn, not
+/// laid out, so the room is an en space); its lists as a README's are, in
+/// proportion; everything else as in any explanation.
 #[derive(Clone, Copy)]
-struct Prose {
+pub(crate) struct Prose {
     size: f32,
     line_height: f32,
+    /// The size of the code in it.
+    code: f32,
+    /// What sets the rest of it, at its size: its headings' sizes, the look
+    /// of its code and of its links.
+    settings: fn(f32) -> markdown::Settings,
     /// How deep in lists it is: a nested list's marker is a ring, then a
     /// square.
     depth: usize,
 }
 
-impl<'a> iced::widget::markdown::Viewer<'a, Message> for Prose {
-    fn on_link_click(url: iced::widget::markdown::Uri) -> Message {
+/// The markdown viewer of prose, its formulas set where they stand.
+#[derive(Clone, Copy)]
+struct Said<'a> {
+    prose: Prose,
+    formulas: &'a Formulas,
+}
+
+impl<'a> markdown::Viewer<'a, Message> for Said<'a> {
+    fn on_link_click(url: markdown::Uri) -> Message {
         Message::Content(ContentMsg::OpenLink(url))
+    }
+
+    /// A picture is its words on a block's ground, as iced shows one.
+    fn image(
+        &self,
+        settings: markdown::Settings,
+        _url: &'a markdown::Uri,
+        _title: &'a str,
+        alt: &markdown::Text,
+    ) -> Element<'a, Message> {
+        container(self.paragraph(settings, alt))
+            .padding(settings.spacing.0)
+            .class(<iced::Theme as markdown::Catalog>::code_block())
+            .into()
+    }
+
+    fn heading(
+        &self,
+        settings: markdown::Settings,
+        level: &'a markdown::HeadingLevel,
+        text: &'a markdown::Text,
+        index: usize,
+    ) -> Element<'a, Message> {
+        heading(self.formulas, settings, level, text, index)
     }
 
     fn paragraph(
         &self,
-        settings: iced::widget::markdown::Settings,
-        text: &iced::widget::markdown::Text,
+        settings: markdown::Settings,
+        text: &markdown::Text,
     ) -> Element<'a, Message> {
-        let spans = self.spans(
+        let spans = self.prose.spans(
             text.spans(settings.style).iter().cloned(),
             settings.style.inline_code_font,
         );
-        iced::widget::rich_text(spans)
-            .size(settings.text_size)
-            .line_height(self.line())
-            .wrapping(Wrapping::WordOrGlyph)
-            .on_link_click(Self::on_link_click)
-            .into()
+        mathtext::paragraph(
+            self.formulas,
+            spans,
+            self.prose.setting(),
+            Self::on_link_click,
+        )
     }
 
     fn unordered_list(
         &self,
-        settings: iced::widget::markdown::Settings,
-        bullets: &'a [iced::widget::markdown::Bullet],
+        settings: markdown::Settings,
+        bullets: &'a [markdown::Bullet],
     ) -> Element<'a, Message> {
         self.list(settings, bullets, None)
     }
 
     fn ordered_list(
         &self,
-        settings: iced::widget::markdown::Settings,
+        settings: markdown::Settings,
         start: u64,
-        bullets: &'a [iced::widget::markdown::Bullet],
+        bullets: &'a [markdown::Bullet],
     ) -> Element<'a, Message> {
         self.list(settings, bullets, Some(start))
     }
+
+    fn table(
+        &self,
+        settings: markdown::Settings,
+        columns: &'a [markdown::Column],
+        rows: &'a [markdown::Row],
+    ) -> Element<'a, Message> {
+        table(self, settings, columns, rows)
+    }
 }
 
-impl Prose {
+impl<'a> Said<'a> {
     /// A list as a README sets one, in proportion to this type: its markers
     /// in a column of their own, each on its item's first line. iced's own
     /// set a dot in its own leading, off the line it marked, and its items
     /// a paragraph's gap apart.
-    fn list<'a>(
+    fn list(
         self,
-        settings: iced::widget::markdown::Settings,
-        bullets: &'a [iced::widget::markdown::Bullet],
+        settings: markdown::Settings,
+        bullets: &'a [markdown::Bullet],
         start: Option<u64>,
     ) -> Element<'a, Message> {
         use super::document::{LIST_SPACING, list_item, list_mark, marker_gap, marker_width};
-        use iced::widget::markdown::Bullet;
-        let inner = Prose {
-            depth: self.depth + 1,
+        use markdown::Bullet;
+        let prose = self.prose;
+        let inner = Said {
+            prose: Prose {
+                depth: prose.depth + 1,
+                ..prose
+            },
             ..self
         };
-        let line = self.line();
-        let line_px = self.line_px();
-        let marker_w = marker_width(self.size, start.map(|s| s + bullets.len() as u64));
-        let items_settings = iced::widget::markdown::Settings {
+        let line = prose.line();
+        let line_px = prose.line_px();
+        let marker_w = marker_width(prose.size, start.map(|s| s + bullets.len() as u64));
+        let items_settings = markdown::Settings {
             spacing: LIST_SPACING.into(),
             ..settings
         };
         Column::with_children(bullets.iter().enumerate().map(|(i, bullet)| {
-            let (items, marker): (&'a [iced::widget::markdown::Item], Element<'a, Message>) =
-                match bullet {
-                    Bullet::Point { items } => (
-                        items,
-                        text(list_mark(start, i, self.depth))
-                            .size(self.size)
-                            .line_height(line)
-                            .color(theme::fg())
-                            .into(),
-                    ),
-                    Bullet::Task { items, done } => (
-                        items,
-                        container(
-                            iced::widget::checkbox(*done)
-                                .size(super::document::task_box_size(self.size))
-                                .style(theme::check),
-                        )
-                        .height(line_px)
-                        .center_y(line_px)
+            let (items, marker): (&'a [markdown::Item], Element<'a, Message>) = match bullet {
+                Bullet::Point { items } => (
+                    items,
+                    text(list_mark(start, i, prose.depth))
+                        .size(prose.size)
+                        .line_height(line)
                         .into(),
-                    ),
-                };
-            let items = iced::widget::markdown::view_with(items, items_settings, &inner);
-            list_item(marker, items, marker_w, marker_gap(self.size))
+                ),
+                Bullet::Task { items, done } => (
+                    items,
+                    container(
+                        iced::widget::checkbox(*done)
+                            .size(super::document::task_box_size(prose.size))
+                            .style(theme::check),
+                    )
+                    .height(line_px)
+                    .center_y(line_px)
+                    .into(),
+                ),
+            };
+            let drop = items_drop(self.formulas, items, settings.style, prose.setting());
+            let items = markdown::view_with(items, items_settings, &inner);
+            list_item(
+                dropped(marker, drop),
+                items,
+                marker_w,
+                marker_gap(prose.size),
+            )
         }))
         .spacing(LIST_SPACING)
         .width(Fill)
         .into()
+    }
+}
+
+impl Prose {
+    /// A document's words of `size`, their lines `line_height` of it apart:
+    /// the code in them 85% of it, as GitHub sets it.
+    pub(crate) const fn document(size: f32, line_height: f32) -> Prose {
+        Prose {
+            size,
+            line_height,
+            code: size * 0.85,
+            settings: theme::document_markdown_settings_at,
+            depth: 0,
+        }
+    }
+
+    /// How a paragraph of it is set.
+    pub(crate) fn setting(self) -> Setting {
+        Setting {
+            size: self.size,
+            line: self.line(),
+            code: self.code,
+            color: None,
+            wrapping: Wrapping::WordOrGlyph,
+            centered: false,
+        }
     }
 
     /// Its lines' height in pixels: in the design's renderer's unit of
@@ -384,39 +517,70 @@ impl Prose {
         (self.size * self.line_height * 64.0).floor() / 64.0
     }
 
+    /// How far inside its line a chip of code is drawn, at its top and at its
+    /// bottom. The design's renderer draws an inline code's background around
+    /// the code face's ascent and descent from the line's baseline (each
+    /// rounded, as it takes them, and the leading over the line's text
+    /// floored), its padding out; a span's background here spans its line.
+    fn chip_inset(self) -> (f32, f32) {
+        let line = self.line_px();
+        let (ascent, descent) = ts::INTER.rounded(self.size);
+        let baseline = ((line - (ascent + descent)) / 2.0).floor() + ascent;
+        let (code_ascent, code_descent) = ts::MONO.rounded(self.code);
+        (
+            baseline - code_ascent - PROSE_CODE_PAD_Y,
+            line - (baseline + code_descent + PROSE_CODE_PAD_Y),
+        )
+    }
+
     /// A paragraph's spans as it is set: every span its line height in
     /// pixels (a line takes its height from the spans that state one, so
     /// code, sized apart, would otherwise set the lines it is on closer than
     /// the rest); each code (in `code`, its font) on its chip, with room
-    /// either side and a line free to break before it.
-    pub(crate) fn spans<L: Clone>(
+    /// either side and a line free to break before it. Within a link that
+    /// room is the link's, which is underlined and pressed whole.
+    pub(crate) fn spans<L: Clone + PartialEq>(
         self,
         spans: impl IntoIterator<Item = iced::widget::text::Span<'static, L>>,
         code: iced::Font,
     ) -> Vec<iced::widget::text::Span<'static, L>> {
         use iced::widget::text::Span;
         let line = self.line();
-        let line_px = self.line_px();
-        let (inset_top, inset_bottom) = chip_inset(self.size, line_px);
-        let room = |text: String| Span::new(text).size(PROSE_CODE_ROOM).line_height(line);
-        let mut out = Vec::new();
+        let (inset_top, inset_bottom) = self.chip_inset();
+        let room_size = PROSE_CODE_ROOM * self.code / PROSE_CODE_SIZE;
+        let room = |text: String| Span::new(text).size(room_size).line_height(line);
+        let mut out: Vec<Span<'static, L>> = Vec::new();
         let mut last: Option<char> = None;
+        let mut after_code = false;
         for span in spans.into_iter().map(|span| held_together(span, code)) {
-            if span.font == Some(code) {
+            let of_its_link =
+                |other: &Span<'static, L>| other.link.is_some() && other.link == span.link;
+            if after_code
+                && let [.., before, room] = out.as_mut_slice()
+                && of_its_link(before)
+            {
+                (room.link, room.color) = (span.link.clone(), span.color);
+            }
+            after_code = span.font == Some(code);
+            if after_code {
                 let free = last.is_some_and(|c| !holds_next(c));
-                out.push(room(if free {
+                let mut before = room(if free {
                     format!("{BREAK_BEFORE_CODE}{PROSE_CODE_ROOM_TEXT}")
                 } else {
                     PROSE_CODE_ROOM_TEXT.to_string()
-                }));
+                });
+                if out.last().is_some_and(of_its_link) {
+                    (before.link, before.color) = (span.link.clone(), span.color);
+                }
+                out.push(before);
                 out.push(
-                    span.size(PROSE_CODE_SIZE)
+                    span.size(self.code)
                         .line_height(line)
                         .padding(iced::Padding {
                             top: -inset_top,
                             bottom: -inset_bottom,
-                            left: PROSE_CODE_ROOM / 2.0,
-                            right: PROSE_CODE_ROOM / 2.0,
+                            left: room_size / 2.0,
+                            right: room_size / 2.0,
                         }),
                 );
                 out.push(room(PROSE_CODE_ROOM_TEXT.to_string()));
@@ -428,25 +592,33 @@ impl Prose {
         }
         out
     }
-}
 
-/// The type prepared segments are set in.
-#[derive(Clone, Copy)]
-enum Type {
-    /// iced's own look, at the prose size ([`Plain`]).
-    Plain,
-    /// A type of its own: a note's, an answer's ([`Prose`]).
-    Prose(Prose),
-    /// A markdown file's, read as a document.
-    Document,
+    /// [`Self::spans`] with no chips, the code in its face alone: for lines
+    /// that are centred, where iced draws a span's wash where the line would
+    /// start were it not.
+    pub(crate) fn bare_spans<L: Clone>(
+        self,
+        spans: impl IntoIterator<Item = iced::widget::text::Span<'static, L>>,
+        code: iced::Font,
+    ) -> Vec<iced::widget::text::Span<'static, L>> {
+        let set = |span| {
+            let mut span = held_together(span, code).line_height(self.line());
+            span.highlight = None;
+            match span.font == Some(code) {
+                true => span.size(self.code),
+                false => span,
+            }
+        };
+        spans.into_iter().map(set).collect()
+    }
 }
 
 fn render_segments<'a>(
     app: &'a App,
     segments: &'a [crate::PreparedSeg],
-    kind: Type,
+    prose: Prose,
 ) -> Vec<Element<'a, Message>> {
-    render_segments_in(app, segments, kind, None)
+    render_segments_in(app, segments, prose, None)
 }
 
 /// [`render_segments`], its figures as wide as they were drawn up to
@@ -454,10 +626,11 @@ fn render_segments<'a>(
 fn render_segments_in<'a>(
     app: &'a App,
     segments: &'a [crate::PreparedSeg],
-    kind: Type,
+    prose: Prose,
     room: Option<f32>,
 ) -> Vec<Element<'a, Message>> {
-    use crate::{PreparedInline, PreparedSeg};
+    use crate::PreparedSeg;
+    let formulas = &app.formulas;
     let figure = |sv: &crate::ExplainSvg| match room {
         Some(room) => svg_widget_in(sv, room),
         None => svg_widget(sv),
@@ -465,33 +638,11 @@ fn render_segments_in<'a>(
     let mut out: Vec<Element<'_, Message>> = Vec::new();
     for seg in segments {
         match seg {
-            PreparedSeg::Markdown(items) => out.push(match kind {
-                Type::Prose(prose) => iced::widget::markdown::view_with(
-                    items,
-                    theme::markdown_settings_at(prose.size),
-                    &prose,
-                ),
-                Type::Plain => {
-                    iced::widget::markdown::view_with(items, theme::markdown_settings(), &Plain)
-                }
-                Type::Document => iced::widget::markdown::view_with(
-                    items,
-                    theme::document_markdown_settings_at(theme::DOCUMENT_SIZE),
-                    &Plain,
-                ),
-            }),
-            PreparedSeg::DisplayMath(key, tex) => out.push(match app.proj.explain.svgs.get(key) {
-                Some(sv) => container(figure(sv))
-                    .width(Fill)
-                    .align_x(iced::Center)
-                    .padding([6, 0])
-                    .into(),
-                None => source_block(
-                    tex,
-                    tr!("Could not render this equation. Its source:"),
-                    app.proj.explain.svg_failed.contains_key(key),
-                ),
-            }),
+            PreparedSeg::Markdown(items) => out.push(markdown::view_with(
+                items,
+                (prose.settings)(prose.size),
+                &Said { prose, formulas },
+            )),
             PreparedSeg::Mermaid(key, src) => out.push(match app.proj.explain.svgs.get(key) {
                 Some(sv) => container(figure(sv)).padding([8, 0]).into(),
                 None => source_block(
@@ -501,56 +652,6 @@ fn render_segments_in<'a>(
                 ),
             }),
             PreparedSeg::Code(lines) => out.push(code_block(lines)),
-            PreparedSeg::InlineLine(parts) => {
-                let mut line: Vec<Element<'_, Message>> = Vec::new();
-                for p in parts {
-                    match p {
-                        // The prose around an equation is markdown too
-                        // (bold, code, `clew:` citation links), not raw text.
-                        PreparedInline::Text(piece) => {
-                            let words = iced::widget::rich_text({
-                                let style = theme::markdown_settings().style;
-                                piece
-                                    .spans(style)
-                                    .into_iter()
-                                    .map(|span| held_together(span, style.inline_code_font))
-                                    .collect::<Vec<_>>()
-                            })
-                            .color(theme::fg())
-                            .wrapping(Wrapping::WordOrGlyph)
-                            .on_link_click(|v| Message::Content(ContentMsg::OpenLink(v)));
-                            // In a document, at the size of the words round it.
-                            line.push(match kind {
-                                Type::Document => words.size(theme::DOCUMENT_SIZE).into(),
-                                _ => words.into(),
-                            })
-                        }
-                        PreparedInline::Math(key, tex) => {
-                            line.push(match app.proj.explain.svgs.get(key) {
-                                Some(sv) => svg_widget(sv),
-                                // The TeX itself, in the code face: readable
-                                // while the render is on its way, and what
-                                // stays when the renderer rejects it.
-                                None => text(tex.as_str())
-                                    .font(crate::fonts::CODE)
-                                    .size(ts::SMALL)
-                                    .color(if app.proj.explain.svg_failed.contains_key(key) {
-                                        theme::warning()
-                                    } else {
-                                        theme::dim()
-                                    })
-                                    .into(),
-                            })
-                        }
-                    }
-                }
-                out.push(
-                    Row::with_children(line)
-                        .align_y(iced::Center)
-                        .spacing(1)
-                        .into(),
-                );
-            }
         }
     }
     out
@@ -615,7 +716,7 @@ pub(crate) fn code_block_at<'a>(
     .into()
 }
 
-/// A fixed-size `svg` widget for a rendered math/mermaid block.
+/// A fixed-size `svg` widget for a rendered mermaid block.
 pub(crate) fn svg_widget<'a>(sv: &crate::ExplainSvg) -> Element<'a, Message> {
     iced::widget::svg(sv.handle.clone())
         .width(Length::Fixed(sv.width))
@@ -633,7 +734,7 @@ pub(crate) fn svg_widget_in<'a>(sv: &crate::ExplainSvg, room: f32) -> Element<'a
         .into()
 }
 
-/// A math/mermaid block shown as its source: while its render is on the way,
+/// A mermaid block shown as its source: while its render is on the way,
 /// and in place of one the renderer could not draw (`failed`), which also
 /// says so (`failure`) above the source.
 pub(crate) fn source_block<'a>(
@@ -710,7 +811,11 @@ pub(crate) fn call_flow_rows<'a>(
         .filter(|s| s.status == crate::DebugStatus::Stopped)
         .and_then(|s| s.frames.get(1))
         .map(|f| crate::short_frame_name(&f.name));
-    out.extend(reached_from_rows(app, file, name, id));
+    // Nothing runs through a document: its passages are reached by reading.
+    let document = crate::highlight::is_document(file);
+    if !document {
+        out.extend(reached_from_rows(app, file, name, id));
+    }
     // Split callers into tests and the rest, so the tests that exercise this
     // function read as its executable spec. Callees stay their own group.
     let sorted = |ids: &[usize]| {
@@ -728,7 +833,7 @@ pub(crate) fn call_flow_rows<'a>(
     // script's own steps, Python's `if __name__ == "__main__": main()`.
     // The note counts them ("Called once"), and no row here showed them: a
     // function so called had a count on its card and an empty tab.
-    let top_calls: Vec<usize> = if g.node(id).kind == "function" {
+    let top_calls: Vec<usize> = if g.node(id).kind == "function" && !document {
         let sites = app.proj.calls_by_file.get(file).map_or(0, |calls| {
             calls
                 .calls
@@ -752,10 +857,16 @@ pub(crate) fn call_flow_rows<'a>(
 
     // (header, arrow, nodes, jump-to-call-site, name colour). Tests and callees
     // open the symbol's definition; a plain caller jumps to the actual call line.
+    // A passage refers to another, and calls nothing.
+    let (called_by, calls) = if document {
+        (tr!("Used By"), tr!("Uses"))
+    } else {
+        (tr!("Called By"), tr!("Calls"))
+    };
     for (label, arrow, items, to_call, name_color) in [
         (tr!("Tests"), "←", tests, false, green),
-        (tr!("Called By"), "←", callers, true, theme::accent()),
-        (tr!("Calls"), "→", callees, false, theme::accent()),
+        (called_by, "←", callers, true, theme::accent()),
+        (calls, "→", callees, false, theme::accent()),
     ] {
         let top_calls: &[usize] = if to_call { &top_calls } else { &[] };
         if items.is_empty() && top_calls.is_empty() {
@@ -1046,7 +1157,7 @@ fn reached_from_rows<'a>(
                 // Named, as the steps before it are: "› this" said which
                 // function only to one who remembered it.
                 steps.push(
-                    text(format!("{}()", n.name))
+                    text(crate::app::explain::called_said(&n.file, &n.name))
                         .size(ts::SMALL)
                         .font(crate::fonts::UI_MEDIUM)
                         .color(theme::fg())
@@ -1061,7 +1172,7 @@ fn reached_from_rows<'a>(
                     .map(|k| crate::i18n::lookup(k.label()))
                     .unwrap_or(tr!("test"));
                 let w = |s: &str, size: f32| super::steady::width_of(s, size, crate::fonts::UI);
-                let whole = format!("{}()", n.name);
+                let whole = crate::app::explain::called_said(&n.file, &n.name);
                 // Its tag, its arrow, and the padding round them.
                 let around = 4.0 + w(kind, ts::CAPTION) + 10.0 + 8.0 + 4.0 + w("›", ts::SMALL);
                 // A name longer than the line is cut with an ellipsis, whole
@@ -1096,7 +1207,7 @@ fn reached_from_rows<'a>(
                 }
             } else {
                 // A function, said as one, as the last step is.
-                text(format!("{}()", n.name))
+                text(crate::app::explain::called_said(&n.file, &n.name))
                     .size(ts::SMALL)
                     .color(theme::accent())
                     .into()
@@ -1176,7 +1287,8 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
     use super::panes::{Explains, NOTE_ACTION_PAD_X, note_action, note_explain};
     use crate::explain::Node;
     let Some(node) = app.proj.explain.view.as_ref() else {
-        return compact_empty_state(Glyph::Explanations, tr!("Move the Cursor Into a Function"));
+        let file = app.active_viewer().map(|v| v.abs.as_path());
+        return compact_empty_state(Glyph::Explanations, super::panes::into_a_function(file));
     };
     // The note's head: what it is about, in the face it is written in (a
     // function's name as code), and what kind of thing that is.
@@ -1196,7 +1308,7 @@ pub(crate) fn explain_content(app: &App) -> Element<'_, Message> {
                 ),
                 None => "fn".to_string(),
             },
-            true,
+            super::panes::named_in_code(file, &kind_of(app, node)),
         ),
         // A type is explained in the Type Graph's panel; shown here, by
         // its name and where it is.

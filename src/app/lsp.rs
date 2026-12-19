@@ -2392,9 +2392,12 @@ pub(crate) fn version_args(name: &str) -> Option<&'static [&'static str]> {
     match name {
         "gopls" => Some(&["version"]),
         "taplo" => Some(&["lsp", "--help"]),
-        "rust-analyzer" | "clangd" | "zls" | "haskell-language-server-wrapper" => {
-            Some(&["--version"])
-        }
+        "rust-analyzer"
+        | "clangd"
+        | "zls"
+        | "texlab"
+        | "tinymist"
+        | "haskell-language-server-wrapper" => Some(&["--version"]),
         _ => None,
     }
 }

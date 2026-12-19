@@ -19,9 +19,10 @@ pub(crate) const MARGIN: f32 = 8.0;
 /// How a popup relates to its anchor point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Anchoring {
-    /// A tooltip: `gap` below the point, flipped above it when there is no
-    /// room below; slid sideways (never flipped) to stay in the window.
-    Below { gap: f32 },
+    /// A card of something `height` tall whose top left corner is the point:
+    /// `gap` under it, flipped to `gap` over it when there is no room below,
+    /// so never on it; slid sideways (never flipped) to stay in the window.
+    Below { height: f32, gap: f32 },
     /// A menu: its corner at the point, opening down-right and flipping up
     /// and/or left when it would cross the bottom / right edge.
     Corner,
@@ -47,8 +48,8 @@ pub(crate) fn place_popup(
     let max_x = (window.width - margin - size.width).max(margin);
     let max_y = (window.height - margin - size.height).max(margin);
     let (x, y) = match anchoring {
-        Anchoring::Below { gap } => {
-            let below = anchor.y + gap;
+        Anchoring::Below { height, gap } => {
+            let below = anchor.y + height + gap;
             let above = anchor.y - gap - size.height;
             let y = if below + size.height <= window.height - margin || above < margin {
                 below
@@ -89,6 +90,8 @@ pub(crate) struct Anchored<'a> {
     margin: f32,
     /// The lowest a popup reaches where it can help it ([`Anchored::floor`]).
     floor: Option<f32>,
+    /// The farthest right it reaches ([`Anchored::wall`]).
+    wall: Option<f32>,
 }
 
 impl<'a> Anchored<'a> {
@@ -103,6 +106,7 @@ impl<'a> Anchored<'a> {
             anchoring,
             margin: MARGIN,
             floor: None,
+            wall: None,
         }
     }
 
@@ -112,6 +116,13 @@ impl<'a> Anchored<'a> {
     /// this run it covered.
     pub(crate) fn floor(mut self, y: f32) -> Self {
         self.floor = Some(y);
+        self
+    }
+
+    /// Placed as though the window ended at `x`: what is of the code stays
+    /// on its sheet, off the tools beside it.
+    pub(crate) fn wall(mut self, x: f32) -> Self {
+        self.wall = Some(x);
         self
     }
 }
@@ -135,7 +146,11 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Anchored<'_> {
         renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let window = limits.max();
+        let all = limits.max();
+        let window = match self.wall {
+            Some(wall) => Size::new(all.width.min(wall), all.height),
+            None => all,
+        };
         let room = Size::new(
             (window.width - 2.0 * self.margin).max(0.0),
             (window.height - 2.0 * self.margin).max(0.0),
@@ -167,7 +182,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Anchored<'_> {
                 self.margin,
             );
         }
-        layout::Node::with_children(window, vec![child.move_to(at)])
+        layout::Node::with_children(all, vec![child.move_to(at)])
     }
 
     fn draw(
@@ -293,10 +308,14 @@ mod tests {
         width: 1000.0,
         height: 800.0,
     };
-    const PEEK: Anchoring = Anchoring::Below { gap: 10.0 };
+    /// Of a word on a line 20 tall.
+    const PEEK: Anchoring = Anchoring::Below {
+        height: 20.0,
+        gap: 4.0,
+    };
 
     #[test]
-    fn a_peek_sits_below_the_pointer_when_it_fits() {
+    fn a_peek_sits_below_its_word_when_it_fits() {
         let at = place_popup(
             Point::new(200.0, 300.0),
             Size::new(300.0, 120.0),
@@ -304,11 +323,11 @@ mod tests {
             PEEK,
             8.0,
         );
-        assert_eq!(at, Point::new(200.0, 310.0));
+        assert_eq!(at, Point::new(200.0, 324.0));
     }
 
     #[test]
-    fn a_peek_near_the_bottom_flips_above_the_pointer() {
+    fn a_peek_near_the_bottom_flips_above_its_word() {
         let at = place_popup(
             Point::new(200.0, 740.0),
             Size::new(300.0, 120.0),
@@ -316,9 +335,9 @@ mod tests {
             PEEK,
             8.0,
         );
-        // Its bottom edge ends `gap` above the pointer instead of running off
+        // Its bottom edge ends `gap` above the word instead of running off
         // the window.
-        assert_eq!(at, Point::new(200.0, 740.0 - 10.0 - 120.0));
+        assert_eq!(at, Point::new(200.0, 740.0 - 4.0 - 120.0));
     }
 
     #[test]
@@ -331,7 +350,7 @@ mod tests {
             8.0,
         );
         assert_eq!(at.x, 1000.0 - 8.0 - 300.0);
-        assert_eq!(at.y, 110.0);
+        assert_eq!(at.y, 124.0);
     }
 
     #[test]

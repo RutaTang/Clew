@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::app::debug::has_debugger;
 use crate::app::prelude::*;
 use crate::app::runplan::RunPlan;
 use crate::*;
@@ -385,12 +386,22 @@ fn file_label(rel: &str) -> String {
 
 impl App {
     /// The file a run's questions are put to: the one it was asked of from
-    /// the menu, else the one being read.
+    /// the menu, else the one being read — or the document that is a part
+    /// of, which is made whole.
     pub(crate) fn run_subject(&self) -> Option<RunSubject> {
         if let Some(subject) = self.debug.asking.as_ref().and_then(|a| a.subject.clone()) {
             return Some(subject);
         }
-        self.active_viewer().map(|v| RunSubject {
+        let v = self.active_viewer()?;
+        if let Some(main) = self.document_of(v).filter(|main| *main != v.abs) {
+            return Some(RunSubject {
+                lang_key: clew_core::highlight::detect(&main),
+                abs: main,
+                // (Nothing is asked of a document's text.)
+                source: Arc::default(),
+            });
+        }
+        Some(RunSubject {
             abs: v.abs.clone(),
             lang_key: v.lang_key,
             source: v.source.clone(),
@@ -537,18 +548,33 @@ impl App {
     }
 
     /// What Run runs for the file being read with no launch file to name
-    /// anything: the program it is compiled in, the script it is — or the
-    /// project's one program, for a module that does not run on its own.
-    /// `None` for a file with nothing to run.
+    /// anything: the program it is compiled in, the document it is a part
+    /// of, the script it is — or the project's one program, for a module
+    /// that does not run on its own. `None` for a file with nothing to run.
+    /// With no file open, the document of a project that is one.
     pub(crate) fn reading_target(&self) -> Option<RunTarget> {
-        let viewer = self.active_viewer()?;
+        let Some(viewer) = self.active_viewer() else {
+            let [document] = &self.documents_of_project()[..] else {
+                return None;
+            };
+            return Some(RunTarget::File {
+                rel: self.project_rel(document)?,
+            });
+        };
         let own = || {
             Some(RunTarget::File {
                 rel: self.project_rel(&viewer.abs)?,
             })
         };
+        if let Some(document) = self.document_of(viewer) {
+            return Some(RunTarget::File {
+                rel: self.project_rel(&document)?,
+            });
+        }
         let remote = self.connection.is_remote();
         match viewer.lang_key {
+            // A part of no document.
+            Some(lang) if clew_core::typeset::compiles(lang) => None,
             Some("rust") if !remote => match crate::app::runplan::cargo_plan_for(&viewer.abs) {
                 Ok(RunPlan::Cargo { target, .. }) => self.cargo_row(&target).or_else(own),
                 _ => None,
@@ -720,12 +746,22 @@ impl App {
         }
         let reading_group = u8::from(rows.len() > before);
         if let Some(target) = self.reading_target() {
-            // Lean has no debugger. A program out of its debugger's reach
-            // is still Debug's to run, saying so.
-            let debugs = self
-                .active_viewer()
-                .is_none_or(|v| v.lang_key != Some("lean"));
+            // A program out of its debugger's reach is still Debug's to
+            // run, saying so.
+            let debugs = match &target {
+                RunTarget::File { rel } => {
+                    has_debugger(clew_core::highlight::detect(Path::new(rel)))
+                }
+                _ => true,
+            };
             push(&mut rows, target, reading_group, debugs);
+        } else if self.active_viewer().is_none() {
+            // Nothing open: the documents there are.
+            for document in self.documents_of_project() {
+                if let Some(rel) = self.project_rel(&document) {
+                    push(&mut rows, RunTarget::File { rel }, reading_group, false);
+                }
+            }
         }
         // The package's programs: of the file being read's package, else
         // the one at the project's root.
@@ -758,11 +794,12 @@ impl App {
                     _ => false,
                 };
                 if there {
-                    let debugs = !matches!(
-                        &target,
-                        RunTarget::File { rel }
-                            if clew_core::highlight::detect(Path::new(rel)) == Some("lean")
-                    );
+                    let debugs = match &target {
+                        RunTarget::File { rel } => {
+                            has_debugger(clew_core::highlight::detect(Path::new(rel)))
+                        }
+                        _ => true,
+                    };
                     push(&mut rows, target, reading_group + 2, debugs);
                 }
             }
@@ -852,9 +889,19 @@ impl App {
                 Some(RunTarget::Launch { index, .. }) => Some(*index),
                 _ => None,
             };
+            // With no file open, the one it is of is the target's.
+            let subject = match (&target, &self.proj.project) {
+                (Some(RunTarget::File { rel }), Some(project)) => {
+                    let abs = project.root.join(rel);
+                    let none_open = self.active_viewer().is_none();
+                    none_open.then(|| self.subject_of(&abs))
+                }
+                _ => None,
+            };
             self.debug.asking = Some(Asked {
                 target,
                 given,
+                subject,
                 launch,
                 ..Default::default()
             });

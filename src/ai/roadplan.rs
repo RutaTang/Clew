@@ -163,6 +163,16 @@ pub fn prompt(project: &str, trail: &[String], map: &Map, what: Option<&str>) ->
         p.push_str(&said);
     }
     p.push('\n');
+    // A text is written to be read in an order.
+    if map.written.len() > 1 {
+        let order: Vec<String> = map.written.iter().map(|i| (i + 1).to_string()).collect();
+        p.push_str(&format!(
+            "They are passages of a text. The order its author wrote them in, by their \
+             numbers: {}. Keep them in that order; the stages divide it, and the stops not \
+             in it are read last.\n\n",
+            order.join(", ")
+        ));
+    }
     // What each stop says it is for, fenced: the project's words, or
     // what was written of them.
     let abouts: Vec<String> = map
@@ -386,6 +396,7 @@ mod tests {
             calls: calls.iter().map(|c| c.to_string()).collect(),
             called: calls.len(),
             dev_only: false,
+            aside: false,
         }
     }
 
@@ -410,6 +421,21 @@ mod tests {
             ],
             &[],
         )
+    }
+
+    /// The route across a text keeps the order it was written in: the model
+    /// is told it, and only of a text.
+    #[test]
+    fn the_prompt_says_the_order_a_text_was_written_in() {
+        let mut map = shop();
+        let asked = |map: &Map| prompt("book", &["book".into()], map, None);
+        assert!(!asked(&map).contains("author"), "code has none");
+        map.written = vec![2, 0, 3];
+        assert!(
+            asked(&map).contains("by their numbers: 3, 1, 4."),
+            "{}",
+            asked(&map)
+        );
     }
 
     /// The prompt numbers each stop, says what it is and what it is for,

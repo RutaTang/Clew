@@ -276,6 +276,9 @@ pub enum Glyph {
     AppWindow,
     /// A window with its title bar and a plus in it: another of Clew's.
     NewWindow,
+    /// Two arrows, one each way: the code and the PDF made of it, each where
+    /// the other is.
+    Sync,
 }
 
 impl Glyph {
@@ -950,6 +953,10 @@ fn body(g: Glyph) -> &'static str {
              <path d='M18.5 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7.5a2 2 0 0 1 2-2h4'/>"
         }
         SplitView => "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M12 3v18'/>",
+        Sync => {
+            "<path d='M3.5 8 H20'/><path d='m15.75 3.75 4.25 4.25-4.25 4.25'/>\
+             <path d='M20.5 16 H4'/><path d='m8.25 11.75-4.25 4.25 4.25 4.25'/>"
+        }
         // As tall as the panels' frames, so the three stand alike in a menu.
         AppWindow => {
             "<rect width='18' height='18' x='3' y='3' rx='2'/><path d='M3 9h18'/>\

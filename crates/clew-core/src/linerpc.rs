@@ -632,9 +632,13 @@ pub fn spawn_path() -> Option<OsString> {
 pub fn search_path() -> Option<OsString> {
     let home = crate::home_dir();
     let var = |name: &str| std::env::var_os(name);
+    let texlive = home.as_ref().map(|home| home.join("texlive"));
+    let texlive = [Some(PathBuf::from("/usr/local/texlive")), texlive];
+    let texlive: Vec<PathBuf> = texlive.into_iter().flatten().collect();
     let tools = user_tool_dirs(home.as_deref(), &var)
         .into_iter()
         .chain(nvm_newest(home.as_deref(), &var))
+        .chain(tex_programs(Path::new("/Library/TeX/texbin"), &texlive))
         .filter(|dir| dir.is_dir());
     merge_paths(
         merge_paths(login_path(), std::env::var_os("PATH")),
@@ -741,6 +745,33 @@ fn nvm_newest(home: Option<&Path>, var: &dyn Fn(&str) -> Option<OsString>) -> Op
         .map(|(_, name)| versions.join(name).join("bin"))
 }
 
+/// TeX's programs, where its installers put them: MacTeX's link to the
+/// ones in use (`mactex`), else the newest TeX Live in one of the folders
+/// `texlive` (`/usr/local/texlive/2024/bin/x86_64-linux`) — which its guide
+/// tells its reader to add to `PATH`, in a profile an app started from a
+/// desktop menu may never read.
+fn tex_programs(mactex: &Path, texlive: &[PathBuf]) -> Option<PathBuf> {
+    if mactex.is_dir() {
+        return Some(mactex.to_path_buf());
+    }
+    let within = |dir: &Path| -> Vec<(String, PathBuf)> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+            .collect()
+    };
+    texlive.iter().find_map(|root| {
+        let years = within(root).into_iter();
+        let (_, newest) = years
+            .filter_map(|(name, path)| Some((name.parse::<u32>().ok()?, path)))
+            .max()?;
+        let mut systems = within(&newest.join("bin"));
+        // This machine's first, of several it was installed for.
+        systems.sort_by_key(|(name, _)| (!name.contains(std::env::consts::ARCH), name.clone()));
+        systems.into_iter().next().map(|(_, path)| path)
+    })
+}
+
 /// The `PATH` a child is given, and a bare program name is looked up on:
 /// [`spawn_path`], or — where that has no absolute entry at all — the
 /// system's own directories. Never empty: an empty `PATH` is the working
@@ -748,6 +779,38 @@ fn nvm_newest(home: Option<&Path>, var: &dyn Fn(&str) -> Option<OsString>) -> Op
 /// child runs in, where a repository could plant the program.
 pub fn child_path() -> OsString {
     path_or_system(spawn_path())
+}
+
+/// The `PATH` a program of the project is run with: [`search_path`], where
+/// it was looked for itself — or the system's own directories, as
+/// [`child_path`].
+pub fn run_path() -> OsString {
+    path_or_system(search_path())
+}
+
+/// `path` as the language server `program` is given it: without the folders
+/// where it would find a program that runs the project's code for it.
+///
+/// texlab asks latexmk where a project builds its files, and latexmk runs
+/// the project's `latexmkrc`, which is Perl, to answer: a paper's sources
+/// ran what they brought along as one of them was opened. With no latexmk to
+/// ask, texlab takes the output to be beside the source, and is otherwise
+/// as it was.
+pub fn path_for(program: &Path, path: OsString) -> OsString {
+    let asks = program
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("texlab"));
+    if !asks {
+        return path;
+    }
+    let kept = std::env::split_paths(&path)
+        .filter(|dir| crate::lsp::store::find_in_unresolved(dir.as_os_str(), "latexmk").is_none());
+    // (Every folder held one: never an empty `PATH`, the working directory
+    // to a lookup.)
+    std::env::join_paths(kept)
+        .ok()
+        .filter(|kept| !kept.is_empty())
+        .unwrap_or_else(|| neutral_dir().into_os_string())
 }
 
 /// `path`, or the system's directories where there is none (`child_path`).
@@ -995,6 +1058,29 @@ mod tests {
         }
     }
 
+    /// texlab is given no `latexmk` to ask, which would run a project's
+    /// `latexmkrc`; every other server has the path as it is.
+    #[cfg(unix)]
+    #[test]
+    fn texlab_finds_no_latexmk() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        let dir = crate::testutil::TempDir::new("path-for");
+        let (tex, other) = (dir.join("tex"), dir.join("other"));
+        for (folder, program) in [(&tex, "latexmk"), (&tex, "kpsewhich"), (&other, "node")] {
+            std::fs::create_dir_all(folder).unwrap();
+            let file = folder.join(program);
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::join_paths([&tex, &other]).unwrap();
+        let given = |program: &str| super::path_for(Path::new(program), path.clone());
+        assert_eq!(given("/store/texlab"), other.as_os_str());
+        assert_eq!(given("/store/tinymist"), path);
+        let alone = super::path_for(Path::new("texlab"), tex.clone().into_os_string());
+        assert!(!alone.is_empty() && alone != tex.as_os_str());
+    }
+
     /// A user's own toolchains are looked for where their installers put
     /// them, or where their variable moves them: last on the path, after
     /// the user's own.
@@ -1040,6 +1126,29 @@ mod tests {
             super::user_tool_dirs(None, &moved),
             [PathBuf::from("/opt/cargo/bin")]
         );
+        // TeX Live's newest year, its programs for this machine; MacTeX's
+        // own link before them.
+        let tex = crate::testutil::TempDir::new("texlive");
+        let here = format!("{}-linux", std::env::consts::ARCH);
+        for dir in [
+            "2019/bin/sparc-sunos",
+            "2024/bin/a-other",
+            "2024/tlpkg",
+            "texmf-local",
+        ] {
+            std::fs::create_dir_all(tex.join(dir)).unwrap();
+        }
+        std::fs::create_dir_all(tex.join("2024/bin").join(&here)).unwrap();
+        let roots = [tex.join("none"), tex.to_path_buf()];
+        assert_eq!(
+            super::tex_programs(&tex.join("texbin"), &roots),
+            Some(tex.join("2024/bin").join(&here))
+        );
+        assert_eq!(
+            super::tex_programs(&tex.join("2019"), &roots),
+            Some(tex.join("2019"))
+        );
+        assert_eq!(super::tex_programs(&tex.join("texbin"), &roots[..1]), None);
         // nvm's newest Node, by version, not by name.
         let nvm = crate::testutil::TempDir::new("nvm-home");
         for v in ["v9.11.2", "v20.11.0", "v18.19.1", "system"] {

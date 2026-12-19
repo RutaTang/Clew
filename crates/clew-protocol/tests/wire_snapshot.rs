@@ -1606,20 +1606,34 @@ fn reply_samples() -> Vec<Event> {
         },
         Event::Docs {
             root: "/p".into(),
-            files: vec![DocFile {
-                rel: "a.rs".into(),
-                doc: "The entry file.".into(),
-                items: vec![DocItem {
-                    name: "main".into(),
-                    kind: "function".into(),
-                    signature: "fn main()".into(),
-                    doc: "entry".into(),
-                    line: 1,
-                    public: true,
-                    children: vec![],
-                    refs: vec![],
-                }],
-            }],
+            files: vec![
+                DocFile {
+                    rel: "a.rs".into(),
+                    doc: "The entry file.".into(),
+                    items: vec![DocItem {
+                        name: "main".into(),
+                        kind: "function".into(),
+                        signature: "fn main()".into(),
+                        doc: "entry".into(),
+                        line: 1,
+                        public: true,
+                        children: vec![],
+                        refs: vec![],
+                    }],
+                    terms: vec![],
+                },
+                DocFile {
+                    rel: "paper.tex".into(),
+                    doc: String::new(),
+                    items: vec![],
+                    terms: vec![DocTerm {
+                        name: "norm".into(),
+                        said: "A norm is a length.".into(),
+                        line: 3,
+                        acronym: false,
+                    }],
+                },
+            ],
         },
     ]);
     samples.extend(

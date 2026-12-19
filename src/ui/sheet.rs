@@ -11,6 +11,7 @@ use super::*;
 // iced's column!/row! from the prelude macros of the same name.
 use iced::widget::{column, row};
 
+use crate::app::documents::sync::Synced;
 use crate::keymap::Action;
 
 /// Room kept between the sheet and the tool strip. Under it there is none:
@@ -101,7 +102,7 @@ pub(crate) fn text_height_spaced(
 
 /// Right edge of the sheet's content, in window coordinates: its border is
 /// inside the gap before the tool strip.
-fn sheet_content_right(window_width: f32) -> f32 {
+pub(crate) fn sheet_content_right(window_width: f32) -> f32 {
     window_width - STRIP_W - SHEET_GAP - 1.0
 }
 
@@ -151,7 +152,7 @@ pub(crate) fn margin_has_no_place(app: &App) -> bool {
 /// tabs: the notes' own, so the tabs start over where the notes start and
 /// the toggle ends over where they end (they stood 9 points in from the
 /// notes' left and 5 short of their right).
-const MARGIN_TOGGLE_W: f32 = 2.0 * FILE_TOOL_PAD_X + FILE_TOOL_GLYPH;
+const MARGIN_TOGGLE_W: f32 = FILE_TOOL_W;
 const MARGIN_TABS_PAD_RIGHT: f32 = super::panes::NOTE_INSET_RIGHT;
 const MARGIN_TABS_PAD_LEFT: f32 = super::panes::NOTE_INSET_LEFT;
 
@@ -192,18 +193,6 @@ fn title_parts(v: &Viewer) -> (String, String) {
     }
 }
 
-/// Width of a tool of the header ([`file_tool`]): labelled, or `short`, its
-/// glyph alone.
-fn file_tool_w(label: &str, short: bool) -> f32 {
-    if short {
-        return FILE_TOOL_PAD_X * 2.0 + FILE_TOOL_GLYPH;
-    }
-    FILE_TOOL_PAD_X * 2.0
-        + FILE_TOOL_GLYPH
-        + FILE_TOOL_SPACING
-        + text_width(label, ts::BODY, FILE_TOOL_FONT)
-}
-
 /// The least room the file's folder is shown in, cut short from its start:
 /// its width, up to this. With less, it gives way whole — before the
 /// header's tools give up their words, which at 1100 px went to glyphs
@@ -215,54 +204,29 @@ const FOLDER_MIN_W: f32 = 96.0;
 /// as glyphs with the shown one named: as nine words in a line, they read
 /// as one group, and they changed form with the length of a file's name.
 fn file_tools_w() -> f32 {
-    4.0 * file_tool_w("", true) + TOOLS_RULE_W + view_button_w() + 5.0 * TOOLS_SPACING
+    4.0 * FILE_TOOL_W + TOOLS_RULE_W + view_button_w() + 5.0 * TOOLS_SPACING
 }
 
-/// The open file's `folder` as the header has room to show it beside
-/// its `name` and the tools: whole, cut short from its start ("…/tests"),
-/// or not at all when even "…" has no room.
-fn folder_shown(app: &App, name: &str, folder: &str) -> String {
+/// The room the header's tools leave the open file's name and folder, `own`
+/// of them this file's ([`own_tools`]).
+fn title_room(app: &App, own: f32) -> f32 {
+    header_right(app)
+        - HEADER_PAD_RIGHT
+        - (sheet_content_left(app) + HEADER_PAD_X)
+        - TITLE_GAP / 2.0
+        - file_tools_w()
+        - own
+}
+
+/// The open file's `folder` as it is shown after its `name` in the `room`
+/// there is for both: whole, cut short from its start ("…/tests"), or not
+/// at all when even "…" has no room.
+fn folder_shown(name: &str, folder: &str, room: f32) -> String {
     if folder.is_empty() {
         return String::new();
     }
-    // What stands after the folder: a markdown file's choice of how it is
-    // read, or a notebook's, and after that the glyph that unfolds its
-    // outputs.
-    let wider = |a: &str, b: &str| file_tool_w(a, false).max(file_tool_w(b, false)) + TITLE_SPACING;
-    let forms = app.active_viewer().map_or(0.0, |v| {
-        let own = super::data::own_tool(v).map_or(0.0, |_| file_tool_w("", true) + TITLE_SPACING);
-        match super::data::form_count(v) {
-            0 => own,
-            n => {
-                let n = n as f32;
-                n * (file_tool_w("", true) + TROUGH_GAP) - TROUGH_GAP
-                    + 2.0 * MARGIN_TABS_TROUGH_PAD
-                    + TITLE_SPACING
-                    + own
-            }
-        }
-    });
-    let toggle = match app.active_viewer() {
-        Some(v) if v.md.is_some() => wider(tr!("Rendered"), tr!("Source")),
-        Some(v) if v.notebook.is_some() => {
-            wider(tr!("Cells"), tr!("Script"))
-                + super::notebook::outputs_unfolded(v)
-                    .map_or(0.0, |_| file_tool_w("", true) + TITLE_SPACING)
-        }
-        // The ways on from a file that is no text: its own application,
-        // and the file manager.
-        Some(v) if v.media.is_some() => 2.0 * (file_tool_w("", true) + TITLE_SPACING),
-        _ => 0.0,
-    };
-    let room = header_right(app)
-        - HEADER_PAD_RIGHT
-        - (sheet_content_left(app) + HEADER_PAD_X)
-        - TITLE_GAP
-        - file_tools_w()
-        - text_width(name, ts::EMPHASIS, TITLE_FONT)
-        - TITLE_SPACING
-        - toggle
-        - forms;
+    let name = text_width(name, ts::EMPHASIS, TITLE_FONT);
+    let room = room - name - TITLE_SPACING - TITLE_GAP / 2.0;
     let whole = text_width(folder, ts::BODY, crate::fonts::UI);
     if room < whole.min(FOLDER_MIN_W) {
         return String::new();
@@ -270,7 +234,7 @@ fn folder_shown(app: &App, name: &str, folder: &str) -> String {
     super::steady::elide_start(folder, ts::BODY, crate::fonts::UI, room)
 }
 
-/// The room between the name, its folder and the Markdown toggle.
+/// The room between the name and its folder.
 const TITLE_SPACING: f32 = 8.0;
 
 /// "Show in Finder", as this system names its file manager.
@@ -286,14 +250,11 @@ pub(crate) fn reveal_label() -> &'static str {
 
 /// The face of the file's name over the sheet: a title's.
 const TITLE_FONT: iced::Font = crate::fonts::titled(crate::fonts::UI_SEMIBOLD);
-/// The face of what the header's tools say: in a control.
-const FILE_TOOL_FONT: iced::Font = crate::fonts::in_control(crate::fonts::UI_MEDIUM);
 
-/// Inner padding across a header tool, its glyph's size, and the gap
-/// between glyph and label.
+/// Inner padding across a header tool, its glyph's size, and its width.
 const FILE_TOOL_PAD_X: f32 = 9.0;
 const FILE_TOOL_GLYPH: f32 = 14.0;
-const FILE_TOOL_SPACING: f32 = 6.0;
+const FILE_TOOL_W: f32 = 2.0 * FILE_TOOL_PAD_X + FILE_TOOL_GLYPH;
 /// Gaps between the header's tools, and between its title and them.
 const TOOLS_SPACING: f32 = 2.0;
 const TITLE_GAP: f32 = 10.0;
@@ -345,10 +306,24 @@ pub(crate) fn file_tools_rect(app: &App) -> Option<iced::Rectangle> {
 #[cfg(test)]
 pub(crate) fn file_tool_rect(app: &App, nth: usize) -> Option<iced::Rectangle> {
     let tools = file_tools_rect(app)?;
-    let w = file_tool_w("", true);
     Some(iced::Rectangle {
-        x: tools.x + nth as f32 * (w + TOOLS_SPACING),
-        width: w,
+        x: tools.x + nth as f32 * (FILE_TOOL_W + TOOLS_SPACING),
+        width: FILE_TOOL_W,
+        ..tools
+    })
+}
+
+/// Where the tool of the file's own is drawn that stands `before` the ones
+/// every file has, 0 the next to them: [`own_tools`], from the last.
+#[cfg(test)]
+pub(crate) fn own_tool_rect(app: &App, before: usize) -> Option<iced::Rectangle> {
+    let tools = file_tools_rect(app)?;
+    let own = own_tools(app, app.active_viewer()?);
+    let nth = own.len().checked_sub(before + 1)?;
+    let wide: f32 = own[nth..].iter().map(|(_, w)| w + TOOLS_SPACING).sum();
+    Some(iced::Rectangle {
+        x: tools.x - wide,
+        width: own[nth].1,
         ..tools
     })
 }
@@ -459,6 +434,10 @@ fn file_tool_frame(glyph: Glyph) -> [f32; 3] {
         Glyph::Diff => 1.08,
         Glyph::TimeTravel => 1.04,
         Glyph::Eye => 1.14,
+        Glyph::Sync => 1.1,
+        Glyph::Code => 1.14,
+        Glyph::ExpandAll | Glyph::CollapseAll => 1.2,
+        Glyph::External | Glyph::Table => 1.08,
         _ => 1.0,
     };
     let side = 24.0 / scale;
@@ -467,16 +446,15 @@ fn file_tool_frame(glyph: Glyph) -> [f32; 3] {
 }
 
 /// A tool of the sheet's header: its glyph, named — with its shortcut —
-/// where the pointer rests (`short`), or its name beside it. Its name and
-/// no more: under it each said what it does in a line of its own ("Fold
-/// Every Body to Its Signature"), read once and in the way ever after.
+/// where the pointer rests. Its name and no more: under it each said what
+/// it does in a line of its own ("Fold Every Body to Its Signature"), read
+/// once and in the way ever after.
 fn file_tool<'a>(
     glyph: Glyph,
     label: &'a str,
     shows: Tool,
     shortcut: Option<String>,
     msg: Message,
-    short: bool,
 ) -> Element<'a, Message> {
     let on = shows == Tool::On;
     let able = shows != Tool::Faded;
@@ -496,20 +474,8 @@ fn file_tool<'a>(
     } else {
         glyph::icon_framed_faded(glyph, mark, FILE_TOOL_GLYPH, frame, opacity)
     };
-    let mut face = row![drawn].spacing(FILE_TOOL_SPACING).align_y(iced::Center);
-    if !short {
-        face = face.push(ts::set_in(
-            text(label)
-                .font(FILE_TOOL_FONT)
-                .color(tint)
-                .wrapping(Wrapping::None),
-            HEADER_CONTROL_H,
-            ts::INTER,
-            ts::BODY,
-        ));
-    }
     let mut face = button(
-        container(face)
+        container(drawn)
             .height(Length::Fixed(HEADER_CONTROL_H))
             .align_y(iced::Center),
     )
@@ -520,11 +486,114 @@ fn file_tool<'a>(
     }
     // Its name where the pointer rests, with its shortcut — which a tool
     // that can do nothing now does not answer to.
-    match (short, shortcut.filter(|_| able)) {
-        (true, keys) => tip_at(face, label, keys, tooltip::Position::Bottom),
-        (false, Some(keys)) => tip_at(face, label, Some(keys), tooltip::Position::Bottom),
-        (false, None) => face.into(),
+    let keys = shortcut.filter(|_| able);
+    tip_at(face, label, keys, tooltip::Position::Bottom)
+}
+
+/// The tools this file has and another may not, each with its width: the
+/// ways on from one that is no text, what the view it is in has of its own,
+/// how it is shown, and whether its PDF keeps with it. They stand before
+/// the tools every file has, which so stay where they are from file to file;
+/// what comes and goes with a press comes first, so nothing moves under the
+/// pointer; and last is the one a document's source and its PDF both have,
+/// at one place over either.
+fn own_tools<'a>(app: &'a App, v: &'a Viewer) -> Vec<(Element<'a, Message>, f32)> {
+    let pane = app.proj.active;
+    let tool = |glyph, label, shows, msg| (file_tool(glyph, label, shows, None, msg), FILE_TOOL_W);
+    let mut tools = Vec::new();
+    // A file that is no text has two ways on from it, a press away each:
+    // the application the system keeps for its kind — a picture's editor,
+    // a PDF's reader, a spreadsheet's own program — and where it is kept.
+    // Faded for a project on another computer, whose files are not on
+    // this one; and the first for a file whose opening would run it.
+    if let Some(media) = &v.media {
+        let faded = |off: bool| if off { Tool::Faded } else { Tool::Off };
+        let remote = app.connection.is_remote();
+        tools.push(tool(
+            Glyph::AppWindow,
+            tr!("Open in Default App"),
+            faded(remote || !media.opens),
+            Message::Editor(EditorMsg::OpenInApp(v.abs.clone())),
+        ));
+        tools.push(tool(
+            Glyph::External,
+            reveal_label(),
+            faded(remote),
+            Message::Editor(EditorMsg::RevealFile(v.abs.clone())),
+        ));
     }
+    // A tree's values opened all at once, or closed, beside the choice of
+    // how it is read; with none to open it stays, faded.
+    if let Some(own) = super::data::own_tool(v) {
+        tools.push(tool(
+            own.glyph,
+            own.label,
+            match (own.idle, own.lit) {
+                (true, _) => Tool::Faded,
+                (false, true) => Tool::On,
+                (false, false) => Tool::Off,
+            },
+            Message::Editor(EditorMsg::Data(pane, own.act)),
+        ));
+    }
+    // A notebook read as its cells: every cell's output unfolded or folded
+    // at once, beside the choice of how it is read — reading results and
+    // reading code are different modes, and neither should cost a click a
+    // cell. (A band under the header held it in words, after a count of
+    // the cells.) With no output to unfold it stays, faded.
+    if let Some((any, all)) = super::notebook::outputs_unfolded(v) {
+        tools.push(tool(
+            Glyph::ExpandAll,
+            match all {
+                true => tr!("Collapse All Outputs"),
+                false => tr!("Expand All Outputs"),
+            },
+            match (any, all) {
+                (false, _) => Tool::Faded,
+                (true, true) => Tool::On,
+                (true, false) => Tool::Off,
+            },
+            Message::Editor(EditorMsg::NbExpandAll { pane, expand: !all }),
+        ));
+    }
+    // How it is shown: as what it holds, or as its text — a markdown file or
+    // a document as its page, a notebook as its cells (or as one script, its
+    // code read as any file's is: hover, go to definition, its server's
+    // warnings). The glyph says where a press goes; it said so in a word too,
+    // beside the file's name.
+    if let Some(forms) = super::data::form_switch(app, v) {
+        let count = super::data::form_count(v) as f32;
+        let wide = count * (FILE_TOOL_W + TROUGH_GAP) - TROUGH_GAP + 2.0 * MARGIN_TABS_TROUGH_PAD;
+        tools.push((forms, wide));
+    }
+    if v.md.is_some() || v.notebook.is_some() || v.has_page_made() {
+        let (glyph, label) = match (v.notebook.is_some(), v.show_source) {
+            (false, true) => (Glyph::OpenBook, tr!("Rendered")),
+            (false, false) => (Glyph::Code, tr!("Source")),
+            (true, true) => (Glyph::OpenBook, tr!("Cells")),
+            (true, false) => (Glyph::Code, tr!("Script")),
+        };
+        // (A file of commands alone has no page: faded.)
+        let idle = v.show_source && v.has_page_made() && app.has_no_page(v);
+        let shows = if idle { Tool::Faded } else { Tool::Off };
+        let turn = Message::Editor(EditorMsg::ToggleMarkdownSource(pane));
+        tools.push(tool(glyph, label, shows, turn));
+    }
+    // A document's source and the PDF made of it, kept at one place: over
+    // both, and over one of them alone, where it brings the other.
+    if let Some(synced) = app.synced() {
+        tools.push(tool(
+            Glyph::Sync,
+            tr!("Sync Code and PDF"),
+            match synced {
+                Synced::On => Tool::On,
+                Synced::Off => Tool::Off,
+                Synced::NoPdf => Tool::Faded,
+            },
+            Message::Editor(EditorMsg::Sync(SyncMsg::Toggle)),
+        ));
+    }
+    tools
 }
 
 /// The margin's tabs — a Lean file's Goals, Explanations, Calls, History —
@@ -599,10 +668,9 @@ pub(crate) fn glyph_trough<'a>(
             theme::fg_muted()
         };
         let off = super::toolbar::DISABLED_OPACITY;
-        let mark = match s.press {
-            Some(_) => glyph::icon(s.glyph, tint, FILE_TOOL_GLYPH),
-            None => glyph::icon_faded(s.glyph, tint, FILE_TOOL_GLYPH, off),
-        };
+        let opacity = if s.press.is_some() { 1.0 } else { off };
+        let frame = file_tool_frame(s.glyph);
+        let mark = glyph::icon_framed_faded(s.glyph, tint, FILE_TOOL_GLYPH, frame, opacity);
         let face = button(
             container(mark)
                 .height(Length::Fixed(
@@ -678,14 +746,14 @@ pub(crate) fn margin_toggle(app: &App) -> Element<'_, Message> {
 
 /// A margin tab's width, a header tool's, and the gap between tabs.
 #[cfg(test)]
-pub(crate) const MARGIN_TAB_W: f32 = 2.0 * FILE_TOOL_PAD_X + FILE_TOOL_GLYPH;
+pub(crate) const MARGIN_TAB_W: f32 = FILE_TOOL_W;
 #[cfg(test)]
 pub(crate) const MARGIN_TAB_GAP: f32 = TROUGH_GAP;
 
-/// The sheet's header: the open file's name and folder, the tools that act
-/// on it — Explain, Skim, Diff, Time Travel, and the View menu of reading
-/// aids — following them, and under them the reading trail that led here;
-/// over the margin, its tabs.
+/// The sheet's header: the open file's name and folder; at its right end the
+/// tools that act on it — its own ([`own_tools`]), then Explain, Skim, Diff,
+/// Time Travel, and the View menu of reading aids; under them the reading
+/// trail that led here; over the margin, its tabs.
 fn sheet_header(app: &App) -> Element<'_, Message> {
     let Some(v) = app.active_viewer() else {
         return slot();
@@ -695,7 +763,11 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
     // The folder, in the room the name and the tools leave it — cut short
     // with "…" where it does not fit: the row clipped it mid-word ("test"
     // for "tests", in French, whose tools take more room).
-    let folder = folder_shown(app, &name, &folder);
+    let own = own_tools(app, v);
+    let own_w = own.iter().map(|(_, wide)| wide + TOOLS_SPACING).sum();
+    let room = title_room(app, own_w);
+    let name = super::steady::cut(&name, room, ts::EMPHASIS, TITLE_FONT);
+    let folder = folder_shown(&name, &folder, room);
     // The design sets the name and its folder a line high (`line-height:
     // 1`).
     let mut title = row![ts::set_in_line(
@@ -708,7 +780,7 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
         ts::INTER,
         ts::EMPHASIS,
     )]
-    .spacing(8)
+    .spacing(TITLE_SPACING)
     .align_y(iced::Center);
     if !folder.is_empty() {
         title = title.push(ts::set_in_line(
@@ -719,119 +791,10 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
             ts::BODY,
         ));
     }
-    // A markdown file reads rendered or as its source; a notebook as its
-    // cells or as one script, its code read as any file's is (hover, go to
-    // definition, its server's warnings).
-    if let Some(forms) = super::data::form_switch(app, v) {
-        title = title.push(forms);
-    }
-    // A tree's values opened all at once, or closed, beside the choice of
-    // how it is read; with none to open it stays, faded.
-    if let Some(own) = super::data::own_tool(v) {
-        title = title.push(file_tool(
-            own.glyph,
-            own.label,
-            match (own.idle, own.lit) {
-                (true, _) => Tool::Faded,
-                (false, true) => Tool::On,
-                (false, false) => Tool::Off,
-            },
-            None,
-            Message::Editor(EditorMsg::Data(app.proj.active, own.act)),
-            true,
-        ));
-    }
-    if v.md.is_some() || v.notebook.is_some() {
-        let (glyph, label) = match (v.notebook.is_some(), v.show_source) {
-            (false, true) => (Glyph::OpenBook, tr!("Rendered")),
-            (false, false) => (Glyph::Note, tr!("Source")),
-            (true, true) => (Glyph::OpenBook, tr!("Cells")),
-            (true, false) => (Glyph::Braces, tr!("Script")),
-        };
-        title = title.push(file_tool(
-            glyph,
-            label,
-            Tool::Off,
-            None,
-            Message::Editor(EditorMsg::ToggleMarkdownSource(app.proj.active)),
-            false,
-        ));
-    }
-    // A notebook read as its cells: every cell's output unfolded or folded
-    // at once, beside the choice of how it is read — reading results and
-    // reading code are different modes, and neither should cost a click a
-    // cell. (A band under the header held it in words, after a count of
-    // the cells.) With no output to unfold it stays, faded.
-    if let Some((any, all)) = super::notebook::outputs_unfolded(v) {
-        let label = if all {
-            tr!("Collapse All Outputs")
-        } else {
-            tr!("Expand All Outputs")
-        };
-        title = title.push(if any {
-            file_tool(
-                Glyph::ExpandAll,
-                label,
-                if all { Tool::On } else { Tool::Off },
-                None,
-                Message::Editor(EditorMsg::NbExpandAll {
-                    pane: app.proj.active,
-                    expand: !all,
-                }),
-                true,
-            )
-        } else {
-            let off = super::toolbar::DISABLED_OPACITY;
-            tip_at(
-                container(glyph::icon_faded(
-                    Glyph::ExpandAll,
-                    theme::fg_muted(),
-                    FILE_TOOL_GLYPH,
-                    off,
-                ))
-                .height(Length::Fixed(HEADER_CONTROL_H))
-                .align_y(iced::Center)
-                .padding([0.0, FILE_TOOL_PAD_X]),
-                label,
-                None,
-                tooltip::Position::Bottom,
-            )
-        });
-    }
-    // A file that is no text has two ways on from it, a press away each:
-    // the application the system keeps for its kind — a picture's editor,
-    // a PDF's reader, a spreadsheet's own program — and where it is kept.
-    // Faded for a project on another computer, whose files are not on
-    // this one; and the first for a file whose opening would run it.
-    if let Some(media) = &v.media {
-        let remote = app.connection.is_remote();
-        title = title.push(file_tool(
-            Glyph::AppWindow,
-            tr!("Open in Default App"),
-            if remote || !media.opens {
-                Tool::Faded
-            } else {
-                Tool::Off
-            },
-            None,
-            Message::Editor(EditorMsg::OpenInApp(v.abs.clone())),
-            true,
-        ));
-        title = title.push(file_tool(
-            Glyph::External,
-            reveal_label(),
-            if remote { Tool::Faded } else { Tool::Off },
-            None,
-            Message::Editor(EditorMsg::RevealFile(v.abs.clone())),
-            true,
-        ));
-    }
     let time_travel = time_travel_on_screen(app).is_some();
     let diffing = app.proj.diff.as_ref().is_some_and(|d| d.abs == v.abs);
     let rule =
         container(super::chrome::upright_rule(16.0)).padding([0.0, (TOOLS_RULE_W - 1.0) / 2.0]);
-    // Glyphs, their names in their tooltips.
-    let short = true;
     let view_face = row![
         glyph::icon_framed(
             Glyph::Eye,
@@ -906,7 +869,6 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
             } else {
                 ExplainMsg::Explain(file_node)
             }),
-            short,
         ),
         // With no body to fold it stays, faded: pressed, it did nothing.
         {
@@ -917,7 +879,6 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
                 lit(skim == Some(true), skim.is_none()),
                 None,
                 Message::Editor(EditorMsg::SkimFile),
-                short,
             )
         },
         // Faded with nothing to show: on an unchanged file, Diff replaced
@@ -928,7 +889,6 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
             lit(diffing, unchanged),
             caps(Action::ToggleDiff),
             Message::Editor(EditorMsg::ToggleDiff),
-            short,
         ),
         // A toggle, as Diff is: pressed again while it is on, it leaves —
         // where only the Exit at the scrubber's end did.
@@ -942,7 +902,6 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
             } else {
                 Message::TimeTravel(TimeTravelMsg::Start { symbol: false })
             },
-            short,
         ),
         rule,
         view_menu,
@@ -951,10 +910,20 @@ fn sheet_header(app: &App) -> Element<'_, Message> {
     .align_y(iced::Center);
     // The tools at the row's right end, as the design has them: the room
     // the title leaves goes between the two.
+    let own = iced::widget::Row::with_children(own.into_iter().map(|(tool, _)| tool))
+        .spacing(TOOLS_SPACING)
+        .align_y(iced::Center);
+    let own = container(own).padding(Padding {
+        right: if own_w > 0.0 { TOOLS_SPACING } else { 0.0 },
+        ..Padding::ZERO
+    });
     let first = container(
-        row![container(title).width(Fill).clip(true), tools]
-            .spacing(TITLE_GAP / 2.0)
-            .align_y(iced::Center),
+        row![
+            container(title).width(Fill).clip(true),
+            row![own, tools].align_y(iced::Center)
+        ]
+        .spacing(TITLE_GAP / 2.0)
+        .align_y(iced::Center),
     )
     .width(Fill)
     .height(Length::Fixed(SHEET_HEADER_ROW_H))
@@ -1015,7 +984,7 @@ fn trail_row(app: &App) -> Element<'_, Message> {
     // breadcrumb, "lib.rs › Frame" over another file was taken for that
     // file's path.
     let route = super::toolbar::tip_at(
-        glyph::icon(Glyph::Route, theme::dim(), 13.0),
+        glyph::icon(Glyph::Route, theme::dim(), TRAIL_MARK),
         tr!("Reading Trail"),
         None,
         iced::widget::tooltip::Position::Bottom,
@@ -1100,20 +1069,52 @@ fn trail_row(app: &App) -> Element<'_, Message> {
         .active_viewer()
         .and_then(|v| v.caret)
         .map(|(l0, _)| l0 + 1);
-    let names = trail_names(&stops, here, caret, is_function);
-    for (i, ((id, loc, _), name)) in stops.into_iter().zip(names).enumerate() {
-        if i > 0 {
+    let mut names = trail_names(&stops, here, caret, is_function);
+    let face = |current: bool| {
+        crate::fonts::in_control(match current {
+            true => crate::fonts::UI_MEDIUM,
+            false => crate::fonts::UI,
+        })
+    };
+    // The plugin's page the reader came here from, at the row's end.
+    let back = app.proj.last_plugin_page.as_ref().map(|page| {
+        let title = super::steady::cut(&page.view.title, 220.0, ts::BODY, crate::fonts::UI);
+        tr!("Back to {page}", page = title)
+    });
+    // In a narrow window the oldest stops give way, then the name of the
+    // last: the row ran on under the sheet's edge, and it was the file being
+    // read that was cut.
+    let wide = |name: &str, face| super::steady::width_of(name, ts::BODY, face) + 10.0;
+    let for_back = back.as_ref().map_or(0.0, |label| {
+        wide(label, crate::fonts::in_control(crate::fonts::UI)) + 15.0 + 12.0
+    });
+    let room = header_right(app)
+        - sheet_content_left(app)
+        - HEADER_PAD_X
+        - TRAIL_PAD_RIGHT
+        - (TRAIL_MARK + 6.0)
+        - for_back;
+    let mut first = 0;
+    let mut taken: f32 = (0..names.len())
+        .map(|i| wide(&names[i], face(i == last)) + 23.0)
+        .sum::<f32>()
+        - 23.0;
+    while taken > room && first < last {
+        taken -= wide(&names[first], face(false)) + 23.0;
+        first += 1;
+    }
+    if let Some(name) = names.last_mut() {
+        *name = super::steady::cut(name, room - 10.0, ts::BODY, face(true));
+    }
+    for (i, ((id, loc, _), name)) in stops.into_iter().zip(names).enumerate().skip(first) {
+        if i > first {
             line = line.push(glyph::icon(Glyph::ChevronRight, theme::dim(), 11.0));
         }
         let current = i == last;
         line = line.push(
             button(ts::set_in(
                 text(name.clone())
-                    .font(crate::fonts::in_control(if current {
-                        crate::fonts::UI_MEDIUM
-                    } else {
-                        crate::fonts::UI
-                    }))
+                    .font(face(current))
                     .color(if current {
                         theme::fg()
                     } else {
@@ -1135,11 +1136,9 @@ fn trail_row(app: &App) -> Element<'_, Message> {
             )),
         );
     }
-    // The plugin's page the reader came here from, put away by the row
-    // they opened: the next row is a click away, not another run.
-    if let Some(page) = &app.proj.last_plugin_page {
-        let title = super::steady::cut(&page.view.title, 220.0, ts::BODY, crate::fonts::UI);
-        let label = tr!("Back to {page}", page = title);
+    // The plugin's page, put away by the row they opened: the next row is a
+    // click away, not another run.
+    if let Some(label) = back {
         line = line.push(space().width(Fill)).push(
             button(
                 row![
@@ -1170,12 +1169,17 @@ fn trail_row(app: &App) -> Element<'_, Message> {
         .align_y(iced::Center)
         .padding(Padding {
             top: 0.0,
-            right: 12.0,
+            right: TRAIL_PAD_RIGHT,
             bottom: 12.0,
             left: HEADER_PAD_X,
         })
         .into()
 }
+
+/// The size of the mark the trail's row begins with, and the room after its
+/// end.
+const TRAIL_MARK: f32 = 13.0;
+const TRAIL_PAD_RIGHT: f32 = 12.0;
 
 /// The trail's stops as the row shows them: a stop Back passes over
 /// ([`crate::history::History::changes_nothing`], for a view `first_rows`

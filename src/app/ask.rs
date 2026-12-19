@@ -95,10 +95,11 @@ pub(crate) fn assemble_ask_context(read_root: Option<&Path>, items: Vec<AskConte
                     explain::prompt_label(&loc)
                 ));
                 push_summary(&mut ctx, &summary);
+                // (A document's chapter is longer than the whole context.)
                 if !body.is_empty() {
                     ctx.push_str(&explain::fenced(
                         highlight::detect(&file).unwrap_or(""),
-                        &body,
+                        &explain::clip(&body, CAP / 2),
                     ));
                 }
                 ctx.push('\n');
@@ -156,63 +157,100 @@ pub(crate) fn open_file_context(pin: &AskPin) -> String {
     )
 }
 
-/// The user turn of a retrieval-mode Ask answer: the untrusted-data note once,
-/// first — before any repository text — then the question, then the context.
+/// The longest block of an answer, in bytes, drawn as it will look while it
+/// is being written: a page of code.
+const WRITING_MOST: usize = 12 * 1024;
+
+/// Whether `line` begins one of a list's items, at the margin or a step in;
+/// `half`: a line still being written, which may yet.
+fn begins_item(line: &str, half: bool) -> bool {
+    let words = line.trim_start();
+    let digits = words.bytes().take_while(u8::is_ascii_digit).count();
+    let mark = match words.as_bytes().get(digits) {
+        Some(b'-' | b'*' | b'+') if digits == 0 => 1,
+        Some(b'.' | b')') if digits > 0 => digits + 1,
+        None => return half && (digits > 0 || words.is_empty()),
+        _ => return false,
+    };
+    match words[mark..].chars().next() {
+        Some(next) => next.is_whitespace(),
+        None => true,
+    }
+}
+
 /// Where in `md` a streaming answer is settled up to, from `from` (itself
-/// such a place): just after the last blank line that ends a block — not
-/// one inside a code block or a display formula, which go on past it. What
-/// is before it reads the same however the answer goes on, and is drawn as
-/// it will stay; `from` when no block has ended since.
+/// such a place): just after the last blank line that ends a block. One
+/// inside a code block or a display formula ends none, and nor does one
+/// between a list's items, or before what goes on in one: the list is over
+/// once something stands at the margin that is no item. What is before it
+/// reads the same however the answer goes on, and is drawn as it will stay;
+/// `from` when no block has ended since.
 pub(crate) fn settle_point(md: &str, from: usize) -> usize {
     let Some(rest) = md.get(from..) else {
         return from;
     };
-    // The fence a code block opened with (its mark and length), while in one.
-    let mut fence: Option<(char, usize)> = None;
-    let mut math = false;
+    // The fence a code block opened with (its mark and length), while in one;
+    // what closes the display formula being read; whether the block being
+    // read is a list, and whether a blank line stands after it.
+    let mut fence: Option<(u8, usize)> = None;
+    let mut math: Option<String> = None;
+    let (mut list, mut blank) = (false, false);
     let mut settled = from;
     let mut at = from;
     for line in rest.split_inclusive('\n') {
+        let start = at;
         at += line.len();
-        // A line still being written ends nothing.
-        if !line.ends_with('\n') {
-            break;
-        }
+        // A line still being written ends nothing, but a list it is not of.
+        let half = !line.ends_with('\n');
         let body = line.trim_end_matches(['\n', '\r']);
-        let lead = body.len() - body.trim_start_matches(' ').len();
-        let mark = &body[lead.min(3)..];
-        let run = |c: char| mark.chars().take_while(|&m| m == c).count();
-        match fence {
-            Some((c, n)) => {
-                if lead <= 3 && run(c) >= n && mark.trim_start_matches(c).trim().is_empty() {
-                    fence = None;
-                }
-                continue;
-            }
-            None if lead <= 3 && (run('`') >= 3 || run('~') >= 3) => {
-                let c = if run('`') >= 3 { '`' } else { '~' };
-                fence = Some((c, run(c)));
-                continue;
-            }
-            None => {}
-        }
-        // A display formula: `$$` on a line of its own opens or closes it;
-        // one that opens and closes on its line is whole.
         let trimmed = body.trim();
-        if trimmed.starts_with("$$") {
-            let whole = trimmed.len() > 2 && trimmed.ends_with("$$");
-            if !whole {
-                math = !math;
+        let margin = !body.starts_with([' ', '\t']);
+        if let Some((mark, length)) = fence {
+            if !half && richmd::fence_closes(body, mark, length) {
+                fence = None;
             }
             continue;
         }
-        if !math && trimmed.is_empty() {
-            settled = at;
+        if let Some(close) = &math {
+            if !half && trimmed.contains(close.as_str()) {
+                math = None;
+            }
+            continue;
         }
+        if trimmed.is_empty() {
+            if !half {
+                blank = true;
+                if !list {
+                    settled = at;
+                }
+            }
+            continue;
+        }
+        let item = begins_item(body, half);
+        if list && blank && margin && !item {
+            settled = start;
+            list = false;
+        }
+        blank = false;
+        if half {
+            break;
+        }
+        list |= item;
+        if let Some((mark, length, _)) = richmd::fence_open(body) {
+            fence = Some((mark, length));
+            // At the margin it is no part of the list before it.
+            list &= !margin;
+            continue;
+        }
+        // A display formula begins its line, and goes on to what closes it, on
+        // that line or on one after it.
+        math = crate::formula::left_open(trimmed);
     }
     settled
 }
 
+/// The user turn of a retrieval-mode Ask answer: the untrusted-data note once,
+/// first — before any repository text — then the question, then the context.
 pub(crate) fn ask_user_prompt(question: &str, context: &str) -> String {
     format!(
         "{}\n\nQuestion: {question}\n\nCode context:\n{context}",
@@ -893,7 +931,8 @@ impl App {
                 return ask_for_key;
             }
         };
-        self.start_ask_stream(pending, cfg, ASK_SYSTEM.to_string(), messages)
+        let system = self.about_the_project(ASK_SYSTEM);
+        self.start_ask_stream(pending, cfg, system, messages)
     }
 
     /// Start a streaming answer for the Ask panel: push a pending turn, then feed
@@ -924,6 +963,7 @@ impl App {
             answer_md: String::new(),
             answer: Vec::new(),
             settled: 0,
+            writing: Vec::new(),
             draft_from: None,
             sources,
             steps: Vec::new(),
@@ -1133,6 +1173,7 @@ impl App {
             answer_md: String::new(),
             answer: Vec::new(),
             settled: 0,
+            writing: Vec::new(),
             draft_from: None,
             sources: Vec::new(),
             steps: Vec::new(),
@@ -1265,6 +1306,7 @@ impl App {
             settle_point(&turn.answer_md, turn.settled)
         };
         let drawn = self.settle_answer_to(idx, settle);
+        let writing = self.draw_writing(idx);
         // First token(s): the answer is streaming, not "thinking".
         self.proj.asking = false;
         // A question said aloud: its answer is said too, as it comes.
@@ -1277,13 +1319,28 @@ impl App {
                 y: f32::MAX,
             },
         );
-        Task::batch([said, follow, drawn])
+        Task::batch([said, follow, drawn, writing])
     }
 
-    /// Draw turn `idx`'s answer as it will stay up to `to` (a place
-    /// [`settle_point`] found, or its end): what came since it was last
-    /// settled is prepared and added on. Its whole text is never prepared
-    /// again, so nothing drawn moves.
+    /// Draw the block turn `idx`'s answer is in, as far as it is written
+    /// ([`crate::richmd::under_way`]). One longer than [`WRITING_MOST`] is left
+    /// to be shown as its text: it is prepared at every word that comes.
+    fn draw_writing(&mut self, idx: usize) -> Task<Message> {
+        let Some(turn) = self.proj.ask_turns.get_mut(idx) else {
+            return Task::none();
+        };
+        turn.writing.clear();
+        let block = turn.answer_md.get(turn.settled..).unwrap_or("");
+        let begun = !turn.answer_md.trim().is_empty();
+        if !turn.streaming || !begun || block.len() > WRITING_MOST {
+            return Task::none();
+        }
+        let block = crate::richmd::under_way(block);
+        let (prepared, task) = self.prepare_segments(&block);
+        self.proj.ask_turns[idx].writing = prepared;
+        task
+    }
+
     /// Text an agent step on `stream` is writing: the answer as far as
     /// anyone can tell — shown, and said, as it comes — with where it began
     /// kept, in case it turns out a remark before tool calls.
@@ -1335,13 +1392,19 @@ impl App {
             turn.settled = 0;
         }
         let settle = settle_point(&turn.answer_md, turn.settled);
-        Task::batch([said, self.settle_answer_to(idx, settle)])
+        let drawn = self.settle_answer_to(idx, settle);
+        Task::batch([said, drawn, self.draw_writing(idx)])
     }
 
+    /// Draw turn `idx`'s answer as it will stay up to `to` (a place
+    /// [`settle_point`] found, or its end): what came since it was last
+    /// settled is prepared and added on. Its whole text is never prepared
+    /// again, so nothing drawn moves.
     pub(crate) fn settle_answer_to(&mut self, idx: usize, to: usize) -> Task<Message> {
         let Some(turn) = self.proj.ask_turns.get_mut(idx) else {
             return Task::none();
         };
+        turn.writing.clear();
         // The text replaced under it (an empty answer given its reason): drawn
         // anew.
         if turn.settled > turn.answer_md.len() || !turn.answer_md.is_char_boundary(turn.settled) {
@@ -2224,5 +2287,52 @@ mod tests {
         assert_eq!(settle_point("Para.\n\n", 0), "Para.\n\n".len());
         // Out of range: where it was.
         assert_eq!(settle_point("ab", 9), 9);
+        // LaTeX's own brackets hold a formula as dollars do.
+        let math = "\\[\na\n\nb\n\\]\n\nAfter";
+        assert_eq!(settle_point(math, 0), math.len() - "After".len());
+        // So does an environment, with no dollars round it.
+        let open = "\\begin{align}\na &= b \\\\\n\nc &= d\n";
+        assert_eq!(settle_point(open, 0), 0);
+        let math = format!("{open}\\end{{align}}\n\nAfter");
+        assert_eq!(settle_point(&math, 0), math.len() - "After".len());
+        // One that is closed is over, whatever its line goes on with.
+        for md in [
+            "\\[ x \\]\n\nAfter",
+            "$$x$$, so\n\nAfter",
+            "$$\nx\n$$.\n\nAfter",
+            "\\begin{align}a\\end{align}.\n\nAfter",
+            "```code``` in words\n\nAfter",
+        ] {
+            assert_eq!(settle_point(md, 0), md.len() - "After".len(), "{md:?}");
+        }
+    }
+
+    /// A list is one block to its end, with blank lines between its items, in
+    /// them and before the code in them: settled at each, its items were lists
+    /// of their own, and what was nested in them code. It is over once a line
+    /// stands at the margin that is no item.
+    #[test]
+    fn a_list_settles_whole() {
+        let list = "So:\n\n1. One\n\n   - a\n\n    ```sh\n    x\n\n    y\n    ```\n\n    And on.\n\n2. Two\n\n";
+        for end in "So:\n\n".len()..=list.len() {
+            assert_eq!(
+                settle_point(&list[..end], 0),
+                "So:\n\n".len(),
+                "{:?}",
+                &list[..end]
+            );
+        }
+        // Another item, or a line that may yet be one, is of the list.
+        for more in ["3", "3.", "3. Three", "  in", " ", "-", "- x"] {
+            let md = format!("{list}{more}");
+            assert_eq!(settle_point(&md, 0), "So:\n\n".len(), "{more:?}");
+        }
+        for after in ["T", "The end", "## Next\n", "**Bold**", "-x", "3rd"] {
+            let md = format!("{list}{after}");
+            assert_eq!(settle_point(&md, 0), list.len(), "{after:?}");
+        }
+        // Code at the margin ends it too, and is a block of its own.
+        let code = format!("{list}```\na\n```\n\nAfter");
+        assert_eq!(settle_point(&code, 0), code.len() - "After".len());
     }
 }

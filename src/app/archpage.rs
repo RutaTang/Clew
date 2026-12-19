@@ -295,7 +295,7 @@ impl App {
             .as_ref()
             .and_then(|o| o.language.clone())
             .unwrap_or_else(|| crate::i18n::current().english_name().to_string());
-        let system = archhow::system(&language);
+        let system = self.about_the_project(&archhow::system(&language));
         let key = self.proj.arch.key();
         self.proj.arch.seq += 1;
         let seq = self.proj.arch.seq;
@@ -415,7 +415,13 @@ impl App {
                 } else {
                     self.resolve_arch_level();
                 }
-                self.auto_write_arch_level()
+                // A text's chapters are joined by what they refer to.
+                let architecture = self.proj.overview.architecture.as_ref();
+                let calls = match architecture.is_some_and(|read| read.of_texts) {
+                    true => self.ensure_call_graph(),
+                    false => Task::none(),
+                };
+                Task::batch([calls, self.auto_write_arch_level()])
             }
             ArchMsg::Close => {
                 self.proj.arch.showing = false;

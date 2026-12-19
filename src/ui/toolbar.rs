@@ -417,6 +417,27 @@ pub(crate) fn row_keycap<'a>(caps: String) -> Element<'a, Message> {
     caps_in(caps, crate::fonts::UI_MEDIUM, CapSize::ROW)
 }
 
+/// How wide a [`row_keycap`] of `caps` is.
+pub(crate) fn row_keycap_w(caps: &str) -> f32 {
+    let (font, size) = (crate::fonts::UI_MEDIUM, CapSize::ROW);
+    let ways: Vec<&str> = caps.split(crate::keymap::CAPS_OR).collect();
+    let keys = ways.iter().flat_map(|way| split_caps(way));
+    let keys: Vec<f32> = keys.map(|key| cap_width(&key, font, size)).collect();
+    let between = ways.len() - 1;
+    let parts = keys.len() + between;
+    let slash = text_width("/", size.text, font);
+    keys.iter().sum::<f32>() + between as f32 * slash + CAPS_GAP * parts.saturating_sub(1) as f32
+}
+
+/// The gap between the caps of one shortcut.
+const CAPS_GAP: f32 = 3.0;
+
+/// How wide the cap of one `key` is: its words with 5 at either side of
+/// them inside its edge, and never narrower than its size lets it be.
+fn cap_width(key: &str, font: iced::Font, size: CapSize) -> f32 {
+    (text_width(key, size.text, font) + 2.0 * (5.0 + 1.0)).max(size.least)
+}
+
 /// A size of the design's caps: what they say, how tall they are, and
 /// how narrow they may be.
 #[derive(Clone, Copy)]
@@ -446,7 +467,7 @@ fn caps_in<'a>(caps: String, font: iced::Font, size: CapSize) -> Element<'a, Mes
     // (drawn inside the box by iced), as wide as `size` lets it be at
     // least, its words centred.
     let cap = |key: String| -> Element<'a, Message> {
-        let width = (text_width(&key, size.text, font) + 2.0 * (5.0 + 1.0)).max(size.least);
+        let width = cap_width(&key, font, size);
         container(ts::set_in(
             text(key).font(font).color(theme::fg_muted()),
             size.height,
@@ -460,7 +481,7 @@ fn caps_in<'a>(caps: String, font: iced::Font, size: CapSize) -> Element<'a, Mes
     // Two shortcuts for one command ("Ctrl+L / Ctrl+G"): each as its keys,
     // a "/" between them. It was one cap of words, beside rows and a
     // search field whose keys were caps of their own.
-    let mut row = Row::new().spacing(3).align_y(iced::Center);
+    let mut row = Row::new().spacing(CAPS_GAP).align_y(iced::Center);
     for (n, alternative) in caps.split(crate::keymap::CAPS_OR).enumerate() {
         if n > 0 {
             row = row.push(text("/").size(size.text).font(font).color(theme::dim()));

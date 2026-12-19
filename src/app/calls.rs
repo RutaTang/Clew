@@ -56,7 +56,10 @@ impl App {
             .min_by_key(|s| s.end_line.saturating_sub(s.line))?;
         let first = sym.line.checked_sub(1)?;
         let (line, col) = (first..sym.end_line.min(first + NAME_WITHIN))
-            .find_map(|l| name_col(v.source_line(l)?, &sym.name).map(|col| (l, col)))?;
+            .find_map(|l| name_col(v.source_line(l)?, &sym.name).map(|col| (l, col)))
+            // A document's passage may be named by words its source writes
+            // another way (`\emph{…}`), or by its label.
+            .or_else(|| highlight::is_document(&v.abs).then_some((first, 0)))?;
         Some(CaretFn {
             id: explain::Node::Function {
                 file: v.abs.clone(),
@@ -82,6 +85,17 @@ impl App {
         use crate::graph::tree::Step;
         if !self.calls_shown() {
             return None;
+        }
+        // A document's is read off the call graph: again, once that is
+        // another.
+        if self.proj.call_rev != self.proj.project_calls.graph_rev
+            && self.proj.call_for.is_some()
+            && match self.proj.call_graph {
+                Some(_) => self.tree_of_passages(),
+                None => self.calls_of_a_document(),
+            }
+        {
+            return Some(self.passages_again());
         }
         let now = self.active_viewer().map(|v| (v.abs.clone(), v.caret));
         match self.proj.call_follow.step(now) {
@@ -169,13 +183,13 @@ impl App {
 
     /// A tree of another function, or none: where the one before it sent
     /// the reader is not this one's.
-    fn forget_call_places(&mut self) {
+    pub(crate) fn forget_call_places(&mut self) {
         self.proj.call_follow.reset();
         self.proj.call_held = None;
     }
 
     /// No tree for the function the caret is in, and why.
-    fn no_call_tree(&mut self, why: NoTree) {
+    pub(crate) fn no_call_tree(&mut self, why: NoTree) {
         self.proj.call_graph = None;
         self.proj.call_pending = None;
         self.proj.call_why = Some(why);
@@ -208,6 +222,12 @@ impl App {
         col: usize,
         followed: bool,
     ) -> Task<Message> {
+        // A document's passages refer to each other by their labels: asked
+        // of no server.
+        let shown = self.proj.panes.get(pane).and_then(Option::as_ref);
+        if shown.is_some_and(|v| highlight::is_document(&v.abs)) {
+            return self.trace_passage(pane, line, (!followed).then_some(col), followed);
+        }
         // The language its server runs under, and the path the server
         // knows it by: a `.tsx` file was told "No tsx server ready" beside
         // TypeScript's server, which reads it.
@@ -296,12 +316,16 @@ impl App {
     /// empty until a function was right-clicked; the caret, inside the body,
     /// is on some other name.
     pub(crate) fn call_hierarchy_of_function(&mut self) -> Task<Message> {
+        // (Of a document, the figure or the formula the caret is in.)
+        let of = self
+            .caret_item_node()
+            .or_else(|| self.proj.explain.view.clone());
         let show = self.on_sidebar_tab_picked(SidebarTab::Calls);
         let Some(explain::Node::Function {
             file,
             name,
             ordinal,
-        }) = self.proj.explain.view.clone()
+        }) = of
         else {
             return show;
         };
@@ -313,7 +337,8 @@ impl App {
                     && outline::fn_ordinal(&v.symbols, s) == ordinal
             })?;
             let line = sym.line.checked_sub(1)?;
-            let col = name_col(v.source_line(line)?, &name)?;
+            let col = name_col(v.source_line(line)?, &name)
+                .or_else(|| highlight::is_document(&file).then_some(0))?;
             Some((pane, line, col))
         });
         match at {
@@ -328,6 +353,9 @@ impl App {
     /// it was traced from has changed. The caret is not asked: it may be on
     /// another name by now.
     pub(crate) fn refresh_call_hierarchy(&mut self) -> Task<Message> {
+        if self.tree_of_passages() {
+            return self.passages_again();
+        }
         let Some(tree) = &self.proj.call_graph else {
             return Task::none();
         };
@@ -388,7 +416,7 @@ impl App {
 
     /// The tree's function is no longer in its file: the view goes back to
     /// the function the caret is in.
-    fn call_tree_gone(&mut self) -> Task<Message> {
+    pub(crate) fn call_tree_gone(&mut self) -> Task<Message> {
         self.proj.call_graph = None;
         self.proj.call_pending = None;
         self.proj.call_why = None;
@@ -625,6 +653,10 @@ impl App {
         {
             return Task::none();
         }
+        if self.tree_of_passages() {
+            self.toggle_passage(id);
+            return Task::none();
+        }
         let needs = self
             .proj
             .call_graph
@@ -642,6 +674,10 @@ impl App {
     }
 
     pub(crate) fn on_call_hierarchy_direction(&mut self) -> Task<Message> {
+        if self.tree_of_passages() {
+            self.turn_passages();
+            return Task::none();
+        }
         let Some(tree) = &self.proj.call_graph else {
             return Task::none();
         };
@@ -672,6 +708,10 @@ impl App {
     }
 
     pub(crate) fn on_call_hierarchy_expand_all(&mut self) -> Task<Message> {
+        if self.tree_of_passages() {
+            self.open_all_passages();
+            return Task::none();
+        }
         let frontier = match &mut self.proj.call_graph {
             Some(t) => {
                 t.full = true;

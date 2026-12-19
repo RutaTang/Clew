@@ -1738,9 +1738,9 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
         } else if turn.streaming {
             // Live answer: the mark of work under way until the first
             // token; then what has settled drawn as it will stay, and the
-            // paragraph being written as its plain words, a cursor after
-            // them — in the answer's own size and leading, so it does not
-            // move as it settles.
+            // block being written as it will look, a cursor at its end — or,
+            // one too long for that, as its plain words, in the answer's own
+            // size and leading.
             if turn.answer_md.trim().is_empty() {
                 // As tall as the answer's first line, which takes its
                 // place. Waiting on the reader's say-so, nothing is at
@@ -1753,14 +1753,17 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                 }
             } else {
                 convo.extend(super::explain_view::render_answer(app, &turn.answer));
-                let writing = turn.answer_md.get(turn.settled..).unwrap_or("").trim();
-                convo.push(
-                    text(format!("{writing}▍"))
-                        .size(theme::PROSE_SIZE)
-                        .line_height(1.6)
-                        .color(theme::fg())
-                        .into(),
-                );
+                convo.extend(super::explain_view::render_answer(app, &turn.writing));
+                if turn.writing.is_empty() {
+                    let writing = turn.answer_md.get(turn.settled..).unwrap_or("").trim();
+                    convo.push(
+                        text(format!("{writing}{}", crate::richmd::CARET))
+                            .size(theme::PROSE_SIZE)
+                            .line_height(1.6)
+                            .color(theme::fg())
+                            .into(),
+                    );
+                }
             }
         } else {
             convo.extend(super::explain_view::render_answer(app, &turn.answer));
@@ -3611,12 +3614,19 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
     let Some(tree) = &app.proj.call_graph else {
         // Asked for, or waiting for its language server: the mark of work
         // under way alone, where "No Call Hierarchy" stood until it came.
-        if app.proj.call_pending.is_some() || app.proj.call_why == Some(NoTree::Waiting) {
+        // So too while the caret rests where the view is about to follow it:
+        // opened on a section, it told the reader to move into one.
+        let resting = app.proj.call_due.is_some() && app.proj.call_why != Some(NoTree::NoServer);
+        if resting || app.proj.call_pending.is_some() || app.proj.call_why == Some(NoTree::Waiting)
+        {
             return container(super::late::working("calls")).center(Fill).into();
         }
         // The view's own icon: the Call Graph's stood over it.
         let title = match app.proj.call_why {
             Some(NoTree::NoServer) => tr!("No Language Server"),
+            _ if app.calls_of_a_document() => {
+                super::panes::into_a_function(app.active_viewer().map(|v| v.abs.as_path()))
+            }
             _ => tr!("No Call Hierarchy"),
         };
         return empty_state(Glyph::Network, title, "", None);
@@ -3625,6 +3635,7 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
         return empty_state(Glyph::Network, tr!("No Call Hierarchy"), "", None);
     };
 
+    let document = app.tree_of_passages();
     // A press on the tree goes where it names, and the tree stays.
     let go = |abs: &std::path::Path, line: usize| {
         Message::Calls(CallsMsg::Open {
@@ -3657,8 +3668,14 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
         )],
         Some(super::form::segmented_across(
             [Direction::Incoming, Direction::Outgoing].map(|d| {
+                let label = match (document, d) {
+                    // A passage refers to another, and calls none.
+                    (true, Direction::Incoming) => tr!("Used By"),
+                    (true, Direction::Outgoing) => tr!("Uses"),
+                    (false, d) => crate::i18n::lookup(d.label()),
+                };
                 (
-                    crate::i18n::lookup(d.label()).to_string(),
+                    label.to_string(),
                     tree.direction == d,
                     Message::Calls(CallsMsg::Direction),
                 )
@@ -3667,11 +3684,12 @@ pub(crate) fn calls_tab(app: &App) -> Element<'_, Message> {
     );
     // The function asked about has none: said in the view's middle.
     if root.children.as_ref().is_some_and(|c| c.is_empty()) && root.hidden == 0 {
-        return column![
-            header,
-            tree_none(Glyph::Network, crate::i18n::lookup(tree.direction.none()))
-        ]
-        .into();
+        let none = match (document, tree.direction) {
+            (true, Direction::Incoming) => tr!("No Uses"),
+            (true, Direction::Outgoing) => tr!("No References"),
+            (false, direction) => crate::i18n::lookup(direction.none()),
+        };
+        return column![header, tree_none(Glyph::Network, none)].into();
     }
 
     // The function the caret is in: its rows are lit.

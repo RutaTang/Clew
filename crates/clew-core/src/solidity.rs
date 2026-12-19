@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use tree_sitter::Node;
 
+use crate::normalized;
 use crate::outline::Located;
 use crate::projectcalls::{CallSite, RETURNED, Receiver, SUPER, THROUGH};
 
@@ -1584,22 +1585,6 @@ const BASE_FILES: &[&str] = &[
     "hardhat.config.mjs",
     "package.json",
 ];
-
-/// `p` with its `.` and `..` worked out.
-fn normalized(p: &std::path::Path) -> std::path::PathBuf {
-    use std::path::Component;
-    let mut out = std::path::PathBuf::new();
-    for part in p.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
 
 /// The remappings a `remappings.txt` (a line each) or a `foundry.toml`
 /// (its `remappings = [...]` lists, in any profile) writes.

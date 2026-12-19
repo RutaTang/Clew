@@ -27,12 +27,6 @@ pub const fn with_alpha(color: Color, a: f32) -> Color {
     Color { a, ..color }
 }
 
-/// `Color` → `#rrggbb` (for embedding in SVG that resvg will rasterize).
-pub fn hex(c: Color) -> String {
-    let u = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", u(c.r), u(c.g), u(c.b))
-}
-
 /// The full set of semantic UI colors for one theme. One per entry in
 /// [`THEMES`]; [`active`] returns whichever the mode + selection resolve to.
 pub struct Palette {
@@ -1718,6 +1712,11 @@ pub fn bg_hover() -> Color {
 pub fn selected() -> Color {
     active().selected
 }
+/// The wash over the line of code the reader is at, and over the block of a
+/// page a jump landed on: the accent, faint.
+pub fn read_line() -> Color {
+    with_alpha(accent(), if is_light() { 0.07 } else { 0.08 })
+}
 pub fn fg() -> Color {
     active().fg
 }
@@ -1888,16 +1887,40 @@ pub fn kind_color(kind: &str) -> Color {
 
 /// The syntax ink a symbol kind echoes, or `None` for kinds shown neutrally.
 fn kind_ink(t: &TokenColors, kind: &str) -> Option<u32> {
+    use clew_core::passages::kind as passage;
     match kind {
         "function" | "method" | "macro" | "test" => Some(t.function),
-        "class" | "struct" | "enum" | "union" | "trait" | "interface" | "type" | "table"
-        | "view" | "inductive" | "event" | "error" => Some(t.type_),
+        "class"
+        | "struct"
+        | "enum"
+        | "union"
+        | "trait"
+        | "interface"
+        | "type"
+        | "table"
+        | "view"
+        | "inductive"
+        | "event"
+        | "error"
+        | passage::DEFINITION
+        | passage::ALGORITHM => Some(t.type_),
         "module" | "implementation" | "instance" | "suite" => Some(t.keyword),
         "rule" => Some(t.type_),
-        "field" => Some(t.property),
-        "constant" | "static" | "variant" | "constructor" | "theorem" | "example" | "axiom" => {
-            Some(t.number)
+        // (A document's figures and formulas, the things its text holds.)
+        "field" | passage::FIGURE | passage::TABLE | passage::LISTING | passage::EQUATION => {
+            Some(t.property)
         }
+        "constant"
+        | "static"
+        | "variant"
+        | "constructor"
+        | "theorem"
+        | "example"
+        | "axiom"
+        | passage::ASSUMPTION
+        | passage::EXAMPLE
+        | passage::EXERCISE => Some(t.number),
+        passage::ENVIRONMENT => Some(t.function),
         _ => None,
     }
 }
@@ -1934,7 +1957,9 @@ pub fn ansi(idx: u8) -> Color {
 /// Lean (the import map) and SQL (the type map, whose nodes are its tables)
 /// close the wheel: violet, magenta. The later languages take the gaps
 /// between: Java red-orange and Zig amber among the warm ones, C# lime, PHP
-/// periwinkle, Haskell lilac and Erlang orchid among the cool, Ruby red.
+/// periwinkle, Haskell lilac and Erlang orchid among the cool, Ruby red;
+/// the documents' are muted, olive, sand and a deep teal: LaTeX beside its
+/// bibliography, and Typst.
 /// Anything else is filtered out of the graph upstream, so the neutral
 /// fallback should not normally appear.
 pub fn language_hue(lang: Option<&str>) -> Color {
@@ -1961,6 +1986,9 @@ pub fn language_hue(lang: Option<&str>) -> Color {
         Some("solidity") => rgb(0x62a0b0),
         Some("lua") => rgb(0x4a63d6),
         Some("swift") => rgb(0xf56a3f),
+        Some("latex") => rgb(0x86a845),
+        Some("bibtex") => rgb(0xc2a06a),
+        Some("typst") => rgb(0x2b9fae),
         _ => rgb(0x8a93a6),
     }
 }
@@ -2203,6 +2231,19 @@ pub fn modal_panel(_theme: &Theme) -> container::Style {
     }
 }
 
+/// [`modal_panel`] over a PDF's page, which is white in either theme: with a
+/// light window's shadow. A dark one's lay on the paper as a grey block.
+pub fn modal_panel_on_paper(theme: &Theme) -> container::Style {
+    let style = modal_panel(theme);
+    container::Style {
+        shadow: iced::Shadow {
+            color: scrim(LIGHT_SHADOW),
+            ..style.shadow
+        },
+        ..style
+    }
+}
+
 /// The list of Settings' pages, down the modal's left: the chrome's fill,
 /// rounded only on the modal's own left corners so it never shows past them.
 pub fn settings_nav(_theme: &Theme) -> container::Style {
@@ -2243,7 +2284,7 @@ pub fn modal_panel_rounded(radius: f32) -> impl Fn(&Theme) -> container::Style {
 pub fn panel_shadow() -> iced::Shadow {
     let scale = SHADOW_SCALE.with(std::cell::Cell::get);
     iced::Shadow {
-        color: scrim(if is_light() { 0.22 } else { 0.6 }),
+        color: scrim(if is_light() { LIGHT_SHADOW } else { 0.6 }),
         offset: iced::Vector::new(0.0, PANEL_SHADOW_OFFSET * scale),
         blur_radius: PANEL_SHADOW_BLUR * scale,
     }
@@ -2253,6 +2294,9 @@ pub fn panel_shadow() -> iced::Shadow {
 /// far it blurs.
 pub const PANEL_SHADOW_OFFSET: f32 = 24.0;
 pub const PANEL_SHADOW_BLUR: f32 = 70.0;
+
+/// How dark it is in a light window.
+const LIGHT_SHADOW: f32 = 0.22;
 
 thread_local! {
     static SHADOW_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };

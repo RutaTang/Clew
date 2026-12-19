@@ -3463,6 +3463,183 @@ export function formatCents(cents: number): string {
     assert!(drawn.maps.contains("components"), "{}", drawn.said());
 }
 
+/// A LaTeX document: what its sections and statements refer to, across the
+/// files it takes in, its own style's commands and its bibliography.
+#[test]
+fn every_graph_of_a_latex_project() {
+    let drawn = drawn(
+        "everylang-latex",
+        &[
+            (
+                "main.tex",
+                r"\documentclass[11pt]{article}
+\usepackage{amsmath}
+\usepackage{shop}
+\graphicspath{{figures/}}
+
+\title{On Norms}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}\label{sec:intro}
+We prove \cref{thm:main} after \cite{knuth84}, as \cref{fig:plot} shows.
+
+\input{sections/proofs}
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}
+",
+            ),
+            (
+                "sections/proofs.tex",
+                r"\section{Proofs}
+
+\begin{definition}[Norm]\label{def:norm}
+A \emph{norm} is a map \(\norm{\cdot} \colon V \to \mathbb{R}\).
+\end{definition}
+
+\begin{theorem}[Triangle]\label{thm:main}
+For a norm as in \cref{def:norm},
+\begin{equation}\label{eq:tri}
+  \norm{x + y} \le \norm{x} + \norm{y}.
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+See \eqref{eq:tri} and \cref{sec:intro}.
+\end{proof}
+
+\begin{figure}
+  \includegraphics{plot}
+  \caption{The plot}\label{fig:plot}
+\end{figure}
+",
+            ),
+            (
+                "shop.sty",
+                r"\ProvidesPackage{shop}
+\RequirePackage{amsthm}
+\RequirePackage{cleveref}
+\newtheorem{theorem}{Theorem}
+\newtheorem{definition}{Definition}
+\newcommand{\abs}[1]{\left\lvert #1 \right\rvert}
+\newcommand{\norm}[1]{%
+  \abs{\abs{#1}}%
+}
+",
+            ),
+            (
+                "refs.bib",
+                "@book{knuth84,\n  author = {Donald E. Knuth},\n  title = {The {\\TeX}book},\n  year = {1984},\n}\n",
+            ),
+            ("figures/plot.pdf", "%PDF-1.4\n"),
+        ],
+    );
+    drawn.has(
+        &[
+            "Introduction -> Triangle",
+            "Introduction -> knuth84",
+            "Introduction -> The plot",
+            "Triangle -> Norm",
+        ],
+        &[
+            "main.tex -> shop.sty",
+            "main.tex -> sections/proofs.tex",
+            "main.tex -> refs.bib",
+        ],
+        &[],
+        &["Norm -> Triangle", "sections/proofs.tex -> main.tex"],
+    );
+    for package in ["amsmath", "amsthm", "cleveref"] {
+        assert!(drawn.external.contains(package), "{}", drawn.said());
+    }
+}
+
+/// A Typst document: the same, with its own functions.
+#[test]
+fn every_graph_of_a_typst_project() {
+    let drawn = drawn(
+        "everylang-typst",
+        &[
+            (
+                "main.typ",
+                r#"#import "lib.typ": report, theorem
+#import "@preview/cetz:0.3.4": canvas
+#show: report.with(title: [On Norms])
+
+= Introduction <intro>
+We prove @main after @knuth84, as @plot shows.
+
+#include "proofs.typ"
+
+#bibliography("refs.bib")
+"#,
+            ),
+            (
+                "proofs.typ",
+                r#"#import "lib.typ": theorem, definition
+
+= Proofs
+
+#definition[A norm is a map $norm(dot) : V -> RR$.] <norm>
+
+#theorem[For a norm as in @norm, $ norm(x + y) <= norm(x) + norm(y). $ <tri>] <main>
+
+By @tri and @intro.
+
+#figure(image("plot.svg"), caption: [The plot]) <plot>
+"#,
+            ),
+            (
+                "lib.typ",
+                r#"#let boxed(body) = block(
+  inset: 8pt,
+  body,
+)
+
+#let theorem(body) = {
+  boxed[*Theorem.* #body]
+}
+
+#let definition(body) = {
+  boxed[*Definition.* #body]
+}
+
+#let report(title: none, body) = {
+  align(center, title)
+  body
+}
+"#,
+            ),
+            (
+                "refs.bib",
+                "@book{knuth84,\n  author = {Donald E. Knuth},\n  title = {The TeXbook},\n  year = {1984},\n}\n",
+            ),
+            ("plot.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n"),
+        ],
+    );
+    drawn.has(
+        &[
+            "Introduction -> main",
+            "Introduction -> knuth84",
+            "Introduction -> The plot",
+            "main -> norm",
+            "theorem -> boxed",
+            "definition -> boxed",
+        ],
+        &[
+            "main.typ -> lib.typ",
+            "main.typ -> proofs.typ",
+            "main.typ -> refs.bib",
+            "proofs.typ -> lib.typ",
+        ],
+        &[],
+        &["boxed -> theorem", "Introduction -> tri"],
+    );
+}
+
 #[test]
 fn every_graph_of_a_web_page_and_its_styles() {
     let drawn = drawn(

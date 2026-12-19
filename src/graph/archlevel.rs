@@ -31,6 +31,9 @@ pub struct Facts {
     /// Each call between two files, (caller's file, callee's, callee as
     /// named).
     pub calls: Vec<(String, String, String)>,
+    /// What each file of the project's documents is to who reads them
+    /// ([`architecture::Text`]).
+    pub texts: HashMap<String, architecture::Text>,
 }
 
 /// An architecture a level is drawn from: its components, the role of
@@ -178,6 +181,10 @@ pub struct Edge {
     pub called: usize,
     /// Only `from`'s tests and examples use it.
     pub dev_only: bool,
+    /// One text refers to the other, and is not made of it
+    /// ([`Architecture::is_aside`]), or loads what its document does: drawn
+    /// where one of them is asked of.
+    pub aside: bool,
 }
 
 /// What a level is of.
@@ -213,6 +220,14 @@ pub struct Level {
 }
 
 impl Level {
+    /// Whether it is of texts, or of what sets them, and not of code.
+    pub fn is_of_texts(&self) -> bool {
+        use clew_core::highlight::Lang;
+        self.language
+            .and_then(Lang::from_key)
+            .is_some_and(Lang::is_document)
+    }
+
     /// The boxes in `band`, by index, in order.
     pub fn in_band(&self, band: Band) -> Vec<usize> {
         (0..self.nodes.len())
@@ -320,6 +335,9 @@ fn band_of(frame: &Frame, members: &[usize]) -> Band {
     let kind = |i: usize| frame.arch.components[i].kind;
     if members.iter().all(|&i| kind(i) == Some(Kind::Vendored)) {
         Band::Below
+    } else if frame.arch.of_texts {
+        // (A book's scripts and drawings are not what drives it.)
+        Band::Inside
     } else if members
         .iter()
         .all(|&i| kind(i).is_some_and(|k| k.is_around() && k != Kind::Vendored))
@@ -352,7 +370,7 @@ fn entries(frame: &Frame) -> (Vec<usize>, bool) {
         .arch
         .links
         .iter()
-        .filter(|l| l.from != l.to && code(l.from) && !l.dev_only)
+        .filter(|l| l.from != l.to && code(l.from) && !l.dev_only && !frame.arch.is_aside(l))
         .map(|l| l.to)
         .collect();
     let mut tops: Vec<usize> = (0..n).filter(|&i| code(i) && !used.contains(&i)).collect();
@@ -514,7 +532,28 @@ impl Builder {
         }
     }
 
-    fn finish(self, head: Head) -> Level {
+    /// The level `frame`'s boxes make.
+    fn finish(mut self, frame: &Frame, head: Head) -> Level {
+        if frame.arch.of_texts {
+            let part = |n: &Node| !matches!(n.what, What::Library | What::Outside { .. });
+            let sets =
+                |n: &Node| matches!(n.role(), Some(Role::Support | Role::Macros | Role::Data));
+            let has = self
+                .edges
+                .iter()
+                .filter(|e| e.imports > 0)
+                .map(|e| (e.from, e.to));
+            let has: HashSet<(usize, usize)> = has.collect();
+            for e in &mut self.edges {
+                let refers = e.imports == 0 && part(&self.nodes[e.from]) && part(&self.nodes[e.to]);
+                // The book's own style, which each chapter loads as well.
+                let shares = sets(&self.nodes[e.to])
+                    && has
+                        .iter()
+                        .any(|(by, of)| *of == e.from && has.contains(&(*by, e.to)));
+                e.aside = refers || shares;
+            }
+        }
         Level {
             title: head.title,
             subject: head.subject,
@@ -739,15 +778,28 @@ pub fn system(name: &str, frame: &Frame, groups: &Groups) -> Level {
         made_of(frame)
     };
     let comps = &frame.arch.components;
-    b.finish(Head {
-        title: name.to_string(),
-        subject: Subject::System,
-        made,
-        kind: None,
-        role: None,
-        language: main_language(comps.iter().map(|c| (c.language, c.files))),
-        files: comps.iter().map(|c| c.files).sum(),
-    })
+    b.finish(
+        frame,
+        Head {
+            title: name.to_string(),
+            subject: Subject::System,
+            made,
+            kind: None,
+            role: None,
+            language: language_of(frame),
+            files: comps.iter().map(|c| c.files).sum(),
+        },
+    )
+}
+
+/// The language most of `frame`'s files are in — of a text, its own, and not
+/// that of the scripts and the pages beside it.
+fn language_of(frame: &Frame) -> Option<&'static str> {
+    use clew_core::highlight::Lang;
+    let is_text = |lang: &str| Lang::from_key(lang).is_some_and(Lang::is_document);
+    let comps = frame.arch.components.iter();
+    let comps = comps.filter(|c| !frame.arch.of_texts || c.language.is_some_and(is_text));
+    main_language(comps.map(|c| (c.language, c.files)))
 }
 
 /// The most used of the languages `of` are written in, by their files.
@@ -827,15 +879,18 @@ pub fn group(frame: &Frame, groups: &Groups, name: &str) -> Option<Level> {
     b.cap(Band::Below, MOST_NEIGHBOURS);
     let comps = &frame.arch.components;
     let members = &units[g].members;
-    Some(b.finish(Head {
-        title: name.to_string(),
-        subject: Subject::Group,
-        made: made_of(frame),
-        kind: None,
-        role: None,
-        language: main_language(members.iter().map(|&i| (comps[i].language, comps[i].files))),
-        files: members.iter().map(|&i| comps[i].files).sum(),
-    }))
+    Some(b.finish(
+        frame,
+        Head {
+            title: name.to_string(),
+            subject: Subject::Group,
+            made: made_of(frame),
+            kind: None,
+            role: None,
+            language: main_language(members.iter().map(|&i| (comps[i].language, comps[i].files))),
+            files: members.iter().map(|&i| comps[i].files).sum(),
+        },
+    ))
 }
 
 /// The architecture of `frame`'s component `c`, read from its files alone
@@ -906,6 +961,12 @@ pub fn read_inside(
             .iter()
             .filter(|m| set.contains(m.as_str()))
             .cloned()
+            .collect(),
+        texts: facts
+            .texts
+            .iter()
+            .filter(|(rel, _)| set.contains(rel.as_str()))
+            .map(|(rel, text)| (rel.clone(), text.clone()))
             .collect(),
     };
     let mut arch = architecture::read(&inputs);
@@ -1049,15 +1110,18 @@ pub fn part(
     b.cap(Band::Above, MOST_NEIGHBOURS);
     b.cap(Band::Below, MOST_NEIGHBOURS);
     let comp = &parent.arch.components[c];
-    b.finish(Head {
-        title: comp.name.clone(),
-        subject: Subject::Part,
-        made: made_of(inner),
-        kind: comp.kind,
-        role: Some(parent.roles[c]),
-        language: comp.language,
-        files: comp.files,
-    })
+    b.finish(
+        inner,
+        Head {
+            title: comp.name.clone(),
+            subject: Subject::Part,
+            made: made_of(inner),
+            kind: comp.kind,
+            role: Some(parent.roles[c]),
+            language: comp.language,
+            files: comp.files,
+        },
+    )
 }
 
 /// `names`, each called once per call, the most called first.
@@ -1183,6 +1247,7 @@ mod tests {
             summaries: HashMap::new(),
             mains: ["examples/src/main.rs".to_string()].into(),
             calls,
+            texts: HashMap::new(),
         };
         let files: Vec<&str> = facts.files.iter().map(String::as_str).collect();
         let read = |rel: &str| text.get(rel).cloned();
@@ -1193,6 +1258,7 @@ mod tests {
             read: &read,
             summaries: HashMap::new(),
             mains: facts.mains.clone(),
+            texts: HashMap::new(),
         });
         architecture::name_calls(&mut arch, &files, &facts.calls);
         let frame = Frame::new(arch, &files);

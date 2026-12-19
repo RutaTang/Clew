@@ -88,6 +88,27 @@ pub fn word_range_at(lines: &[HlLine], line: usize, col: usize) -> Option<(usize
     Some((from + start, from + end))
 }
 
+/// What at `col` of a line of a document is one word to who reads it: the
+/// letters round it, a command with its backslash, an ideogram by itself; a
+/// sign as it is.
+pub fn printed_word_at(line: &HlLine, col: usize) -> (usize, usize) {
+    use unicode_width::UnicodeWidthChar;
+    let is_small = |c: &char| c.is_alphanumeric() && c.width() != Some(2);
+    let after = |from: usize| {
+        let letters = line_window(line, from, from + MAX_WORD_CHARS);
+        from + letters.iter().take_while(|c| is_small(c)).count()
+    };
+    match line_window(line, col, col + 1).first() {
+        Some('\\') => (col, after(col + 1).max(col + 1)),
+        Some(c) if is_small(c) => {
+            let letters = line_window(line, col.saturating_sub(MAX_WORD_CHARS), col);
+            let before = letters.iter().rev().take_while(|c| is_small(c)).count();
+            (col - before, after(col))
+        }
+        _ => (col, col + 1),
+    }
+}
+
 /// Whether a span's style marks its text as string or comment content. A style
 /// covers a whole span, so testing the span is exactly testing each of its
 /// characters — which is what lets the scans skip a literal span wholesale.
@@ -560,6 +581,29 @@ mod tests {
                 assert_eq!(line_window(&lines[0], from, to), want, "[{from}, {to})");
             }
         }
+    }
+
+    /// Of a document's line, what is printed as one word is one: with no
+    /// ideograms beside it, a command with its backslash.
+    #[test]
+    fn a_documents_words_are_those_printed() {
+        let source = "See Typst的文档, $\\beta_j$ and up.\n";
+        let lines = plain_lines(source);
+        let word = |of: &str| {
+            let col = source[..source.find(of).unwrap()].chars().count();
+            let (from, to) = printed_word_at(&lines[0], col);
+            let chars = source.chars().skip(from).take(to - from);
+            chars.collect::<String>()
+        };
+        assert_eq!(word("See"), "See");
+        assert_eq!(word("ypst"), "Typst");
+        assert_eq!(word("文档"), "文");
+        assert_eq!(word("\\beta"), "\\beta");
+        assert_eq!(word("beta"), "beta");
+        assert_eq!(word("_j"), "_");
+        assert_eq!(word("j$"), "j");
+        assert_eq!(word("."), ".");
+        assert_eq!(printed_word_at(&lines[0], 400), (400, 401));
     }
 
     #[test]

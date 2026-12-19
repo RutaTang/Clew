@@ -339,6 +339,12 @@ fn probe_the_architecture_page() {
     settle_imports(&mut app, indexed);
     // Nothing written is kept: the probe reads, never writes.
     app.proj.derived_dir = None;
+    // What calls what, as the margin has it built in the window.
+    if std::env::var_os("ARCH_CALLS").is_some() {
+        let opened = app.update(Message::Graph(GraphMsg::OpenOverlay(Overlay::ProjectCalls)));
+        settle_graphs(&mut app, opened);
+        let _ = app.update(Message::Graph(GraphMsg::CloseOverlay));
+    }
     let _ = app.update(Message::Arch(ArchMsg::Show));
     probe_light();
     let size = probe_size();
@@ -431,6 +437,10 @@ fn probe_the_architecture_page() {
         let _ = app.update(Message::Arch(ArchMsg::Enter(n)));
         say(&app);
         shoot(&app, "4-inside");
+        let level = app.proj.arch.level.clone().expect("a level");
+        let picked = level.in_band(Band::Inside).into_iter().nth(1);
+        let _ = app.update(Message::Arch(ArchMsg::Point(picked)));
+        shoot(&app, "5-inside-pointed");
     }
 }
 

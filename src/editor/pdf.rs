@@ -1,8 +1,11 @@
 //! A PDF's pages as pictures, drawn by the system's own PDF renderer where
-//! there is one: on macOS, Quartz — what Preview draws with. Elsewhere there
-//! is none, and a PDF is shown as a file with no preview.
+//! there is one: on macOS, Quartz — what Preview draws with — and the words
+//! on them, which PDFKit reads. Elsewhere there is none, and a PDF is shown
+//! as a file with no preview.
 
 use std::sync::Arc;
+
+use clew_core::printed::Print;
 
 /// A page's size in points as it is drawn: its crop box, turned as the page
 /// says it is read.
@@ -11,6 +14,9 @@ pub struct PageSize {
     pub width: f32,
     pub height: f32,
 }
+
+/// Whether the system has a renderer Clew draws a PDF with.
+pub const DRAWN: bool = cfg!(target_os = "macos");
 
 /// The sizes of the pages of the PDF `bytes`, or `None` for what cannot be
 /// drawn here: no PDF, one locked with a password, one with no page, or
@@ -41,20 +47,26 @@ pub fn draw(bytes: &Arc<Vec<u8>>, index: usize, width: u32) -> Option<(u32, u32,
     }
 }
 
+/// The words of the PDF `bytes` in the order they are read, each with its
+/// place: what the files it was made of are looked up in. `None` where there
+/// are none — its pages are pictures — and where [`pages`] gives none.
+pub fn words(bytes: &Arc<Vec<u8>>) -> Option<Print> {
+    #[cfg(target_os = "macos")]
+    {
+        pdfkit::words(bytes)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = bytes;
+        None
+    }
+}
+
 /// A PDF of pages of the given sizes in points, each with a red square at
 /// its bottom left corner: one to draw in a test.
 #[cfg(test)]
 pub fn sample(pages: &[(u32, u32)]) -> Vec<u8> {
-    let mut objects: Vec<String> = Vec::new();
-    let kids: Vec<String> = (0..pages.len())
-        .map(|i| format!("{} 0 R", 3 + 2 * i))
-        .collect();
-    objects.push("<< /Type /Catalog /Pages 2 0 R >>".into());
-    objects.push(format!(
-        "<< /Type /Pages /Kids [{}] /Count {} >>",
-        kids.join(" "),
-        pages.len()
-    ));
+    let mut sheets = Vec::new();
     for (i, (w, h)) in pages.iter().enumerate() {
         let side = w.min(h) / 2;
         let mut content = format!("1 0 0 rg 0 0 {side} {side} re f");
@@ -72,8 +84,56 @@ pub fn sample(pages: &[(u32, u32)]) -> Vec<u8> {
                 content.push_str(&format!("\n72 {} {long} 9 re f", h - 150 - 26 * line));
             }
         }
+        sheets.push((format!("/MediaBox [0 0 {w} {h}]"), content));
+    }
+    document(&sheets)
+}
+
+/// A PDF of letter paper with `pages` written on it: the lines of each down
+/// its page, a heading for one that begins with `#`.
+#[cfg(all(test, target_os = "macos"))]
+pub fn written(pages: &[&str]) -> Vec<u8> {
+    let sheets: Vec<(String, String)> = pages
+        .iter()
+        .map(|text| ("/MediaBox [0 0 612 792]".into(), lines(text, 72, 700)))
+        .collect();
+    document(&sheets)
+}
+
+/// What sets `text` line by line, the first from (`x`, `y`) on.
+#[cfg(all(test, target_os = "macos"))]
+fn lines(text: &str, x: i32, mut y: i32) -> String {
+    let mut out = String::from("0.1 g");
+    for line in text.lines() {
+        let (size, line) = match line.strip_prefix("# ") {
+            Some(title) => (20, title),
+            None => (11, line),
+        };
+        let line = line.replace('\\', "\\\\").replace('(', "\\(");
+        let line = line.replace(')', "\\)");
+        out.push_str(&format!("\nBT /F1 {size} Tf {x} {y} Td ({line}) Tj ET"));
+        y -= size + 6;
+    }
+    out
+}
+
+/// A PDF of `sheets`: what each page says of itself, and what draws it.
+#[cfg(test)]
+fn document(sheets: &[(String, String)]) -> Vec<u8> {
+    let kids: Vec<String> = (0..sheets.len())
+        .map(|i| format!("{} 0 R", 3 + 2 * i))
+        .collect();
+    let mut objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            sheets.len()
+        ),
+    ];
+    for (i, (page, content)) in sheets.iter().enumerate() {
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents {} 0 R \
+            "<< /Type /Page /Parent 2 0 R {page} /Contents {} 0 R \
              /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 \
              /BaseFont /Helvetica >> >> >> >>",
             4 + 2 * i
@@ -107,6 +167,8 @@ mod quartz {
     use std::ffi::c_void;
     use std::sync::Arc;
 
+    use objc2::encode::{Encode, Encoding};
+
     use super::PageSize;
 
     /// Any Core Foundation object, Quartz's among them.
@@ -114,23 +176,40 @@ mod quartz {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    struct CGPoint {
-        x: f64,
-        y: f64,
+    pub(super) struct CGPoint {
+        pub x: f64,
+        pub y: f64,
     }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    struct CGSize {
-        width: f64,
-        height: f64,
+    pub(super) struct CGSize {
+        pub width: f64,
+        pub height: f64,
     }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
-    struct CGRect {
-        origin: CGPoint,
-        size: CGSize,
+    pub(super) struct CGRect {
+        pub origin: CGPoint,
+        pub size: CGSize,
+    }
+
+    // SAFETY: laid out as C lays them out, of the fields the system's own
+    // have, and called what those are.
+    unsafe impl Encode for CGPoint {
+        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    // SAFETY: as above.
+    unsafe impl Encode for CGSize {
+        const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    // SAFETY: as above.
+    unsafe impl Encode for CGRect {
+        const ENCODING: Encoding =
+            Encoding::Struct("CGRect", &[CGPoint::ENCODING, CGSize::ENCODING]);
     }
 
     #[repr(C)]
@@ -145,7 +224,7 @@ mod quartz {
     }
 
     /// `kCGPDFCropBox`: what of a page is shown.
-    const CROP_BOX: i32 = 1;
+    pub(super) const CROP_BOX: i32 = 1;
     /// `kCGImageAlphaPremultipliedLast`: bytes in the order R, G, B, A.
     const RGBA: u32 = 1;
 
@@ -349,9 +428,261 @@ mod quartz {
     }
 }
 
+/// PDFKit, which tells a page's words from where their letters stand: a PDF
+/// has no words, only letters at places, many a one with no space between
+/// two words. Loaded when it is first asked: few read a PDF with its source.
+#[cfg(target_os = "macos")]
+mod pdfkit {
+    use std::sync::Arc;
+
+    use clew_core::printed::{Place, Print, Word};
+    use objc2::encode::{Encode, Encoding};
+    use objc2::rc::{Allocated, Retained, autoreleasepool};
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{class, msg_send};
+    use objc2_foundation::{NSBundle, NSString};
+
+    use super::quartz::{CGRect, CROP_BOX};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NSRange {
+        location: usize,
+        length: usize,
+    }
+
+    // SAFETY: laid out as C lays it out, of the fields the system's own has,
+    // and called what that is.
+    unsafe impl Encode for NSRange {
+        const ENCODING: Encoding =
+            Encoding::Struct("_NSRange", &[usize::ENCODING, usize::ENCODING]);
+    }
+
+    fn document_class() -> Option<&'static AnyClass> {
+        let there = || AnyClass::get(c"PDFDocument");
+        there().or_else(|| {
+            // (In a system a few years old it is a part of another.)
+            for name in ["PDFKit", "Quartz"] {
+                let path = format!("/System/Library/Frameworks/{name}.framework");
+                let framework = NSBundle::bundleWithPath(&NSString::from_str(&path));
+                // SAFETY: a framework of the system's own.
+                if framework.is_some_and(|framework| unsafe { framework.load() }) {
+                    break;
+                }
+            }
+            there()
+        })
+    }
+
+    pub(super) fn words(bytes: &Arc<Vec<u8>>) -> Option<Print> {
+        let class = document_class()?;
+        let words = autoreleasepool(|_| read(class, bytes))?;
+        (!words.is_empty())
+            .then(|| Print::new(words.iter().map(|(word, text)| (*word, text.as_str()))))
+    }
+
+    /// The words of every page. The document is made, read and let go here,
+    /// on one thread: PDFKit's are not for two at once.
+    fn read(class: &AnyClass, bytes: &[u8]) -> Option<Vec<(Word, String)>> {
+        // SAFETY: the bytes are copied, as many as there are; the document
+        // keeps the copy for itself. Each message is one its object takes,
+        // with arguments and an answer of the types it is declared with.
+        let document: Retained<AnyObject> = unsafe {
+            let data: Retained<AnyObject> = msg_send![
+                class!(NSData),
+                dataWithBytes: bytes.as_ptr().cast::<std::ffi::c_void>(),
+                length: bytes.len()
+            ];
+            let document: Allocated<AnyObject> = msg_send![class, alloc];
+            let document: Option<Retained<AnyObject>> = msg_send![document, initWithData: &*data];
+            document?
+        };
+        // SAFETY: as above.
+        let (locked, count): (bool, usize) = unsafe {
+            (
+                msg_send![&*document, isLocked],
+                msg_send![&*document, pageCount],
+            )
+        };
+        let mut out = Vec::new();
+        for index in (0..count).filter(|_| !locked) {
+            autoreleasepool(|_| {
+                // SAFETY: as above; the page is one of those there are.
+                let page: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![&*document, pageAtIndex: index] };
+                if let Some(page) = page {
+                    read_page(&page, index as u32, &mut out);
+                }
+            });
+        }
+        Some(out)
+    }
+
+    fn read_page(page: &AnyObject, index: u32, out: &mut Vec<(Word, String)>) {
+        // SAFETY: `page` is a `PDFPage`; each message is one it takes, with
+        // arguments and an answer of the types it is declared with.
+        let (text, shown, turned): (Option<Retained<NSString>>, CGRect, isize) = unsafe {
+            (
+                msg_send![page, string],
+                msg_send![page, boundsForBox: CROP_BOX as isize],
+                msg_send![page, rotation],
+            )
+        };
+        let Some(text) = text.map(|text| text.to_string()) else {
+            return;
+        };
+        for (text, range) in parts(&text) {
+            // SAFETY: as above, and of a `PDFSelection`; the range is within
+            // the page's own text, of which `text` is a part.
+            let bounds: Option<CGRect> = unsafe {
+                let selection: Option<Retained<AnyObject>> =
+                    msg_send![page, selectionForRange: range];
+                selection.map(|selection| msg_send![&*selection, boundsForPage: page])
+            };
+            if let Some(place) = bounds.and_then(|bounds| place(bounds, shown, turned)) {
+                out.push((Word { page: index, place }, text.to_string()));
+            }
+        }
+    }
+
+    /// The words of a page's text, each with its letters' numbers in it, as
+    /// the system counts them. An ideogram is a word itself.
+    fn parts(text: &str) -> Vec<(&str, NSRange)> {
+        let is_space = |c: char| c.is_whitespace() || c.is_control();
+        let is_word = |c: char| {
+            matches!(c, '\u{3040}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7AF}'
+                | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
+        };
+        let mut out = Vec::new();
+        // The word being read: where it begins in `text`, and by the count.
+        let mut word: Option<(usize, usize)> = None;
+        let mut count = 0;
+        let mut end = |word: &mut Option<(usize, usize)>, at: usize, count: usize| {
+            if let Some((begun, location)) = word.take() {
+                let length = count - location;
+                out.push((&text[begun..at], NSRange { location, length }));
+            }
+        };
+        for (at, c) in text.char_indices() {
+            if is_space(c) || is_word(c) {
+                end(&mut word, at, count);
+            }
+            if !is_space(c) && word.is_none() {
+                word = Some((at, count));
+            }
+            count += c.len_utf16();
+            if is_word(c) {
+                end(&mut word, at + c.len_utf8(), count);
+            }
+        }
+        end(&mut word, text.len(), count);
+        out
+    }
+
+    /// Where `bounds` is on the page as it is read, of which `shown` is what
+    /// is seen before it is turned, clockwise, by `turned` degrees.
+    fn place(bounds: CGRect, shown: CGRect, turned: isize) -> Option<Place> {
+        let across = |x: f64| ((x - shown.origin.x) / shown.size.width) as f32;
+        let up = |y: f64| ((y - shown.origin.y) / shown.size.height) as f32;
+        let (left, right) = (
+            across(bounds.origin.x),
+            across(bounds.origin.x + bounds.size.width),
+        );
+        let (bottom, top) = (
+            up(bounds.origin.y),
+            up(bounds.origin.y + bounds.size.height),
+        );
+        let place = match turned.rem_euclid(360) {
+            90 => Place {
+                left: bottom,
+                top: left,
+                right: top,
+                bottom: right,
+            },
+            180 => Place {
+                left: 1.0 - right,
+                top: bottom,
+                right: 1.0 - left,
+                bottom: top,
+            },
+            270 => Place {
+                left: 1.0 - top,
+                top: 1.0 - right,
+                right: 1.0 - bottom,
+                bottom: 1.0 - left,
+            },
+            _ => Place {
+                left,
+                top: 1.0 - top,
+                right,
+                bottom: 1.0 - bottom,
+            },
+        };
+        // (What lies outside of what is shown is not on the page.)
+        let on_it = place.right > place.left
+            && place.bottom > place.top
+            && place.right > 0.0
+            && place.left < 1.0
+            && place.bottom > 0.0
+            && place.top < 1.0;
+        on_it.then_some(place)
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    /// A page's words, and where each is: where it is drawn, however the page
+    /// is cut and turned.
+    #[test]
+    fn a_pages_words_are_where_they_are_drawn() {
+        let text = lines("One two\nthree", 150, 300);
+        let sheet = |said: &str| (said.to_string(), text.clone());
+        let bytes = Arc::new(document(&[
+            sheet("/MediaBox [0 0 400 400]"),
+            sheet("/MediaBox [0 0 400 400] /CropBox [100 200 400 350]"),
+            sheet("/MediaBox [0 0 400 500] /Rotate 90"),
+            sheet("/MediaBox [0 0 400 500] /Rotate 180"),
+            sheet("/MediaBox [0 0 400 500] /CropBox [100 200 400 350] /Rotate 270"),
+        ]));
+        let print = words(&bytes).expect("words");
+        assert_eq!(print.words().len(), 15);
+        for page in 0..5 {
+            let words: Vec<_> = print.words()[page * 3..page * 3 + 3].to_vec();
+            assert!(words.iter().all(|word| word.page == page as u32));
+            let (width, height, pixels) = draw(&bytes, page, 800).expect("a page");
+            // What is dark of it, and what of that is in a word's place.
+            let (mut dark, mut within) = (0, [0; 3]);
+            for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+                if pixel[0] > 128 {
+                    continue;
+                }
+                dark += 1;
+                let x = (i % width as usize) as f32 / width as f32;
+                let y = (i / width as usize) as f32 / height as f32;
+                for (word, within) in words.iter().zip(&mut within) {
+                    let place = word.place;
+                    let there = (place.left..=place.right).contains(&x)
+                        && (place.top..=place.bottom).contains(&y);
+                    *within += usize::from(there);
+                }
+            }
+            assert!(dark > 100, "{page}: {dark}");
+            assert!(within.iter().all(|&n| n > 20), "{page}: {within:?}");
+            let all: usize = within.iter().sum();
+            assert!(all as f32 > dark as f32 * 0.97, "{page}: {all} of {dark}");
+        }
+    }
+
+    /// A PDF with no text on it — pages that were scanned — has no words, and
+    /// neither has what is none.
+    #[test]
+    fn a_page_with_no_text_has_no_words() {
+        assert!(words(&Arc::new(sample(&[(200, 100)]))).is_none());
+        assert!(words(&Arc::new(b"not a pdf".to_vec())).is_none());
+        assert!(words(&Arc::new(written(&["A word."]))).is_some());
+    }
 
     #[test]
     fn a_pdfs_pages_are_measured_and_drawn_upright_on_white() {

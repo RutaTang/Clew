@@ -582,6 +582,7 @@ mod tests {
             rel: rel.to_string(),
             items: crate::apidoc::build_file(src, "rust"),
             doc: String::new(),
+            terms: Vec::new(),
         }
     }
 

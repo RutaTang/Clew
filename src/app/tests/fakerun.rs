@@ -28,6 +28,7 @@ fn menu_at(app: &mut App, line: usize) {
         y: 0.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,

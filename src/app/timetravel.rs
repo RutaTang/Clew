@@ -1361,7 +1361,7 @@ impl App {
             let TimeScope::Symbol { name, kind, .. } = &tt.scope else {
                 return Task::none();
             };
-            let name = format!("{kind} {name}");
+            let name = format!("{} {name}", clew_core::passages::word(kind));
             let commits: Vec<(String, String, String)> = tt
                 .commits
                 .iter()

@@ -93,8 +93,12 @@ pub fn key(path: &[Step]) -> String {
 pub fn node_name(level: &Level, n: usize) -> String {
     let node = &level.nodes[n];
     match &node.what {
-        What::Outside { program: true } => "(the people who run it)".to_string(),
-        What::Outside { program: false } => "(code that uses it)".to_string(),
+        What::Outside { program } => match (level.is_of_texts(), program) {
+            (false, true) => "(the people who run it)".to_string(),
+            (false, false) => "(code that uses it)".to_string(),
+            (true, true) => "(the people who read it)".to_string(),
+            (true, false) => "(the documents that use it)".to_string(),
+        },
         What::More(k) => format!("({k} more)"),
         _ => node.name.clone(),
     }
@@ -389,6 +393,7 @@ mod tests {
                 calls: vec!["Router::push".into()],
                 called: 1,
                 dev_only: false,
+                aside: false,
             }],
         }
     }

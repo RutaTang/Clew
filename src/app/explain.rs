@@ -1180,9 +1180,9 @@ impl App {
                             let (_, content) = &files[0];
                             match gather_fn_detail_from(&file, content, &name, ordinal, &summaries)
                             {
-                                Some((theorem, sig, body, callees)) => Ok(explain::detail_prompt(
-                                    &name, theorem, &sig, &body, &callees,
-                                )),
+                                Some((asked, sig, body, callees)) => {
+                                    Ok(explain::detail_prompt(&name, asked, &sig, &body, &callees))
+                                }
                                 None => Err(tr!("function body not found").to_string()),
                             }
                         }
@@ -1192,16 +1192,14 @@ impl App {
                         let Some(root) = root else {
                             return Err::<String, String>(tr!("no project open").to_string());
                         };
-                        let Some((theorem, sig, body, callees)) =
+                        let Some((asked, sig, body, callees)) =
                             gather_fn_detail_input(&root, file, &name, ordinal, &summaries)
                         else {
                             return Err::<String, String>(
                                 tr!("function body not found").to_string(),
                             );
                         };
-                        Ok(explain::detail_prompt(
-                            &name, theorem, &sig, &body, &callees,
-                        ))
+                        Ok(explain::detail_prompt(&name, asked, &sig, &body, &callees))
                     })
                     .await
                     .unwrap_or_else(|_| Err(tr!("an internal task failed").into())),
@@ -1506,10 +1504,12 @@ fn type_of_block(label: &str) -> &str {
 /// The function `name` of `file` as the app says it where its name stands
 /// alone: with its brackets (`total()`), which tell it from a module or a
 /// field of that name — but not in Lean, which writes none: `add`, and the
-/// theorem `zero_add`, by their names.
+/// theorem `zero_add`, by their names; nor in a document, of a section
+/// ("Introduction") or of a command it defines (`\norm`).
 pub(crate) fn called_said(file: &Path, name: &str) -> String {
     match highlight::detect(file) {
         Some("lean") => name.to_string(),
+        _ if highlight::is_document(file) => name.to_string(),
         _ => format!("{name}()"),
     }
 }

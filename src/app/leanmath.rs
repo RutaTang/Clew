@@ -15,23 +15,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::Task;
-use iced::widget::svg;
 
 use clew_core::leanmath::{self, Statement};
 use clew_core::leanproof;
 use clew_core::lsp::client::LeanGoal;
 
-use crate::ai::render::{self, MathPiece};
 use crate::app::prelude::Viewer;
+use crate::formula::Typeset;
+use crate::render::{self, Pieces};
 use crate::{App, Message, ProofMsg};
 
-/// A piece of a formula, drawn: its picture, and its box in ems.
+/// A piece of a formula, drawn.
 #[derive(Debug, Clone)]
 pub(crate) struct Drawn {
-    pub(crate) handle: svg::Handle,
-    pub(crate) width: f32,
-    pub(crate) height: f32,
-    pub(crate) depth: f32,
+    pub(crate) set: Typeset,
     /// How far out in its formula the break before it lies
     /// ([`leanmath::Piece`]): where a line is best broken.
     pub(crate) rank: u8,
@@ -302,16 +299,13 @@ impl LeanMath {
     }
 
     /// Take in what was drawn.
-    fn take(&mut self, drawn: Vec<(u64, Option<MathPiece>)>) {
+    fn take(&mut self, drawn: Pieces) {
         for (key, piece) in drawn {
             self.pending.remove(&key);
             self.drawn.insert(
                 key,
                 piece.map(|piece| Drawn {
-                    handle: svg::Handle::from_memory(piece.svg.into_bytes()),
-                    width: piece.width,
-                    height: piece.height,
-                    depth: piece.depth,
+                    set: piece.into(),
                     rank: 0,
                 }),
             );
@@ -564,7 +558,7 @@ impl App {
     }
 
     /// Pieces drawn: taken in, and what waited on them shown.
-    pub(crate) fn on_math_drawn(&mut self, drawn: Vec<(u64, Option<MathPiece>)>) -> Task<Message> {
+    pub(crate) fn on_math_drawn(&mut self, drawn: Pieces) -> Task<Message> {
         self.lean_math.take(drawn);
         // The goals at the cursor.
         if let Some(goals) = self.proj.lean_goals.as_mut()
@@ -739,7 +733,8 @@ mod tests {
         let flow = math.flow(&rows[1].0, &rows[1].1).expect("drawn");
         assert!(flow.lead.is_some(), "the turnstile");
         assert!(!flow.pieces.is_empty());
-        assert!(flow.pieces.iter().all(|p| p.width > 0.0 && p.height > 0.0));
+        let set = |p: &Drawn| p.set.width > 0.0 && p.set.height > 0.0;
+        assert!(flow.pieces.iter().all(set));
         assert!(math.mark(MARK_NEW).is_some());
         // Met again, nothing is queued.
         math.want(&rows);

@@ -340,9 +340,18 @@ impl State {
                             _ => {}
                         }
 
+                        // clew patch: on as many of the screen's pixels as
+                        // it was rasterized at. One turned is drawn where
+                        // turning puts it.
+                        let (bounds, clip_bounds) = if svg.rotation.0 == 0.0 {
+                            on_whole_pixels(*bounds, *clip_bounds, scale)
+                        } else {
+                            (*bounds, *clip_bounds)
+                        };
+
                         add_instances(
-                            *bounds,
-                            *clip_bounds,
+                            bounds,
+                            clip_bounds,
                             border::radius(0),
                             f32::from(svg.rotation),
                             svg.opacity,
@@ -642,6 +651,69 @@ struct Uniforms {
     // Uniforms must be aligned to their largest member,
     // this uses a mat4x4<f32> which aligns to 16, so align to that
     _padding: [f32; 3],
+}
+
+/// clew patch: where a vector picture in `bounds` is drawn on a screen of
+/// `scale`, and what of it `clip_bounds` leaves: from a whole pixel, on as
+/// many of them as it was rasterized at (`vector::Cache::upload` rounds its
+/// size up).
+///
+/// Each of its edges was rounded on its own, so a picture of no whole
+/// number of pixels was as often drawn on one fewer than it has; sampled
+/// by the nearest, it lost the row and the column in its middle, and a
+/// formula's strokes broke there. And a half was rounded to the even
+/// pixel, where a quad's and a text's are rounded up: a picture stood a
+/// pixel off the words beside it on every other row.
+#[cfg(feature = "svg")]
+fn on_whole_pixels(
+    bounds: Rectangle,
+    clip_bounds: Rectangle,
+    scale: f32,
+) -> (Rectangle, Rectangle) {
+    // As the quads' shader rounds.
+    let whole = |at: f32| (at * scale + 0.001).round();
+
+    // Along one axis: where the picture begins and ends, and where what
+    // shows of it does. An edge of the clip that does not cut the picture
+    // asked for cuts nothing of the one drawn, a part of a pixel larger.
+    let along = |at: f32, length: f32, clip: f32, clip_length: f32| {
+        const SAME: f32 = 0.01;
+
+        let start = whole(at);
+        let end = start + (scale * length).ceil();
+        let from = if clip <= at + SAME {
+            start
+        } else {
+            whole(clip).clamp(start, end)
+        };
+        let to = if clip + clip_length >= at + length - SAME {
+            end
+        } else {
+            whole(clip + clip_length).clamp(from, end)
+        };
+
+        [start, end - start, from, to - from].map(|pixels| pixels / scale)
+    };
+
+    let [x, width, clip_x, clip_width] =
+        along(bounds.x, bounds.width, clip_bounds.x, clip_bounds.width);
+    let [y, height, clip_y, clip_height] =
+        along(bounds.y, bounds.height, clip_bounds.y, clip_bounds.height);
+
+    (
+        Rectangle {
+            x,
+            y,
+            width,
+            height,
+        },
+        Rectangle {
+            x: clip_x,
+            y: clip_y,
+            width: clip_width,
+            height: clip_height,
+        },
+    )
 }
 
 fn add_instances(

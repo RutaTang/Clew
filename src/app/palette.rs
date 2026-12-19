@@ -14,6 +14,7 @@
 //! no caret, no debug session) is not listed. Running one sends the very
 //! message its button or menu row sends, so the two can never disagree.
 
+use crate::app::documents::sync::Synced;
 use crate::app::prelude::*;
 use crate::*;
 
@@ -1077,6 +1078,7 @@ impl App {
                     y: 0.0,
                     insight,
                     served,
+                    document: None,
                     by_pointer: false,
                     line_top: None,
                     test: self.test_at(pane, line + 1),
@@ -1488,7 +1490,7 @@ impl App {
             && self.caret_function_uncommitted().is_none()
         {
             add(
-                tr_noop!("Travel Function").into(),
+                self.travel_scope_name().into(),
                 None,
                 send(Message::TimeTravel(TimeTravelMsg::Start { symbol: true })),
             );
@@ -1735,6 +1737,20 @@ impl App {
                     None,
                     send(Message::Proof(crate::ProofMsg::ToggleMath)),
                 );
+            }
+            // A document and its PDF: kept together, and gone between.
+            if self.synced().is_some_and(|synced| synced != Synced::NoPdf) {
+                let sync = |msg: SyncMsg| send(Message::Editor(EditorMsg::Sync(msg)));
+                add(
+                    tr_noop!("Sync Code and PDF").into(),
+                    None,
+                    sync(SyncMsg::Toggle),
+                );
+                let go = match self.pdf_has_source(self.proj.active) {
+                    true => (tr_noop!("Go to Source"), SyncMsg::GoToSource),
+                    false => (tr_noop!("Go to PDF"), SyncMsg::GoToPdf),
+                };
+                add(go.0.into(), None, sync(go.1));
             }
             // The tool that has no chord of its own.
             add(

@@ -16,6 +16,8 @@ use std::path::Path;
 
 use crate::tr_noop;
 
+mod texts;
+
 /// What one part of the architecture is, as its badge says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -51,6 +53,10 @@ pub enum Kind {
     Tooling,
     /// Others' code, kept in the project: `vendor/`, `third_party/`.
     Vendored,
+    /// A text that is compiled: a book, a paper, slides.
+    Document,
+    /// The works a text cites.
+    Bibliography,
 }
 
 /// The families the kinds are coloured by: what runs, what is seen, what
@@ -97,6 +103,8 @@ impl Kind {
             Kind::Docs => tr_noop!("Docs"),
             Kind::Tooling => tr_noop!("Tooling"),
             Kind::Vendored => tr_noop!("Vendored"),
+            Kind::Document => tr_noop!("Document"),
+            Kind::Bibliography => tr_noop!("Bibliography"),
         }
     }
 
@@ -107,12 +115,13 @@ impl Kind {
             | Kind::MobileApp
             | Kind::DesktopApp
             | Kind::Server
-            | Kind::Cli => KindTier::Entry,
+            | Kind::Cli
+            | Kind::Document => KindTier::Entry,
             Kind::Ui | Kind::Pages | Kind::Styles | Kind::Hooks => KindTier::Interface,
             Kind::Library | Kind::Api | Kind::State | Kind::Services | Kind::Core => {
                 KindTier::Logic
             }
-            Kind::Data | Kind::Models | Kind::Types => KindTier::Data,
+            Kind::Data | Kind::Models | Kind::Types | Kind::Bibliography => KindTier::Data,
             Kind::Macros | Kind::Utilities | Kind::Config | Kind::Assets => KindTier::Support,
             Kind::Tests
             | Kind::Examples
@@ -172,6 +181,25 @@ pub struct Component {
     pub built_on: Vec<String>,
     /// Packages drawn as this one: examples, say, each a package.
     pub members: usize,
+    /// The files and folders it is made of, where no one folder holds
+    /// them: the chapters of a book's part. None: what `rel` holds.
+    pub gathers: Vec<String>,
+}
+
+/// What a file of a document is to who reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Text {
+    /// What it is called: the document's title, its chapter's heading.
+    pub title: Option<String>,
+    /// Its place in the order the project's texts are read in; none for a
+    /// document with nothing to read: a cover, a drawing.
+    pub place: Option<usize>,
+    /// The part of the document it is in, by its heading: "Foundations".
+    pub part: String,
+    /// Whether it is compiled on its own, and not as a part of another.
+    pub document: bool,
+    /// Whether it defines commands for others to use.
+    pub commands: bool,
 }
 
 /// `from` uses `to`.
@@ -208,6 +236,17 @@ pub struct Architecture {
     pub components: Vec<Component>,
     pub links: Vec<Link>,
     pub basis: Basis,
+    /// Whether it is a text's, and not a program's.
+    pub of_texts: bool,
+}
+
+impl Architecture {
+    /// Whether `link` is of one text that only refers to the other, and is
+    /// not made of it: beside what holds the document together, and nothing
+    /// it is laid out by.
+    pub fn is_aside(&self, link: &Link) -> bool {
+        self.of_texts && link.imports == 0
+    }
 }
 
 /// What the architecture is read from.
@@ -226,6 +265,9 @@ pub struct Inputs<'a> {
     pub summaries: HashMap<String, String>,
     /// The files with a program's entry point (`fn main`).
     pub mains: HashSet<String>,
+    /// What each file of the project's documents is to who reads them, by
+    /// its path. None for code.
+    pub texts: HashMap<String, Text>,
 }
 
 /// Libraries nearly every project of a language uses — its serialisation,
@@ -876,6 +918,7 @@ fn is_manifest(name: &str) -> bool {
             | "lakefile.lean"
             | "lakefile.toml"
             | "build.sbt"
+            | "typst.toml"
     ) || name.ends_with(".csproj")
         || name.ends_with(".fsproj")
         || name.ends_with(".gemspec")
@@ -1004,6 +1047,8 @@ pub fn read(inputs: &Inputs<'_>) -> Architecture {
 
     let mut arch = if packages.len() >= 2 {
         by_packages(inputs, &sources, &packages)
+    } else if texts::are(inputs, &sources) {
+        texts::read(inputs, &sources)
     } else {
         let (dir, manifest) = packages
             .iter()
@@ -1030,6 +1075,11 @@ pub fn read_files(inputs: &Inputs<'_>, most: usize) -> Architecture {
         return Architecture::default();
     }
     let packages = packages_of(inputs, &sources);
+    if texts::are(inputs, &sources) {
+        let mut arch = texts::files(inputs, &sources);
+        link(inputs, &mut arch, &packages);
+        return arch;
+    }
     let mut degree: HashMap<&str, usize> = HashMap::new();
     for (a, b) in &inputs.imports {
         *degree.entry(a.as_str()).or_default() += 1;
@@ -1064,6 +1114,7 @@ pub fn read_files(inputs: &Inputs<'_>, most: usize) -> Architecture {
             entry: Some(rel.to_string()),
             built_on: Vec::new(),
             members: 1,
+            gathers: Vec::new(),
         })
         .collect();
     settle_abouts(&mut components);
@@ -1092,12 +1143,14 @@ pub fn read_files(inputs: &Inputs<'_>, most: usize) -> Architecture {
             entry: None,
             built_on: Vec::new(),
             members: 1,
+            gathers: Vec::new(),
         });
     }
     let mut arch = Architecture {
         components,
         links: Vec::new(),
         basis: Basis::Folders,
+        of_texts: false,
     };
     link(inputs, &mut arch, &packages);
     arch
@@ -1148,6 +1201,12 @@ fn packages_of(
                 });
                 text().map(|t| go_manifest(&t, has_main))
             }
+            "typst.toml" => text().map(|t| Manifest {
+                name: toml_string(&t, "package", "name"),
+                about: toml_string(&t, "package", "description"),
+                kind: Some(Kind::Library),
+                ..Manifest::default()
+            }),
             _ => None,
         };
         // Unread (a remote project, or one Clew reads no further): a
@@ -1597,6 +1656,7 @@ fn by_packages(
                 .or_else(|| entry_of(dir, &own, &inputs.mains)),
             built_on: Vec::new(),
             members: 1,
+            gathers: Vec::new(),
         });
     }
     // Two packages of one name (a copied manifest) told apart by their
@@ -1659,6 +1719,7 @@ fn by_packages(
             entry: None,
             built_on: Vec::new(),
             members: members.len(),
+            gathers: Vec::new(),
         });
         merged.extend(members);
     }
@@ -1676,6 +1737,7 @@ fn by_packages(
         components,
         links: Vec::new(),
         basis: Basis::Packages,
+        of_texts: false,
     }
 }
 
@@ -1769,6 +1831,7 @@ fn cap(components: &mut Vec<Component>) {
         entry: None,
         built_on: Vec::new(),
         members,
+        gathers: Vec::new(),
     });
     *components = kept;
 }
@@ -1808,7 +1871,8 @@ fn by_folders(
         components.push(Component {
             name: area.name.clone(),
             rel: area.rel.clone(),
-            kind: folder_kind(&area.name, lang.or(language)),
+            kind: folder_kind(&area.name, lang.or(language))
+                .or_else(|| texts::are(inputs, &files).then_some(Kind::Docs)),
             language: lang,
             files: files.len(),
             about: folder_about(inputs, &area.rel, &files),
@@ -1821,6 +1885,7 @@ fn by_folders(
                 .or_else(|| entry_of(&area.rel, &files, &inputs.mains)),
             built_on: Vec::new(),
             members: 1,
+            gathers: Vec::new(),
         });
     }
     // The files beside the areas: where the program starts, as a component
@@ -1888,6 +1953,7 @@ fn by_folders(
                 entry,
                 built_on: Vec::new(),
                 members: 1,
+                gathers: Vec::new(),
             },
         );
     }
@@ -1906,7 +1972,8 @@ fn by_folders(
             components.push(Component {
                 name: sib.name.clone(),
                 rel: sib.rel.clone(),
-                kind: folder_kind(&sib.name, lang.or(language)),
+                kind: folder_kind(&sib.name, lang.or(language))
+                    .or_else(|| texts::are(inputs, &files).then_some(Kind::Docs)),
                 language: lang,
                 files: files.len(),
                 about: folder_about(inputs, &sib.rel, &files),
@@ -1916,6 +1983,7 @@ fn by_folders(
                 entry: entry_of(&sib.rel, &files, &inputs.mains),
                 built_on: Vec::new(),
                 members: 1,
+                gathers: Vec::new(),
             });
         }
     }
@@ -1926,6 +1994,7 @@ fn by_folders(
         components,
         links: Vec::new(),
         basis: Basis::Folders,
+        of_texts: false,
     }
 }
 
@@ -2041,12 +2110,18 @@ fn holder(
         if is_other(c) {
             continue;
         }
-        let holds = match &root_files_of[i] {
-            Some(own) => own.contains(rel),
-            None => within(rel, &c.rel),
+        let depth = match &root_files_of[i] {
+            _ if !c.gathers.is_empty() => {
+                let held = c.gathers.iter().filter(|held| within(rel, held));
+                held.map(String::len).max()
+            }
+            Some(own) => own.contains(rel).then_some(c.rel.len()),
+            None => within(rel, &c.rel).then_some(c.rel.len()),
         };
-        if holds && best.is_none_or(|(_, depth)| c.rel.len() > depth) {
-            best = Some((i, c.rel.len()));
+        if let Some(depth) = depth
+            && best.is_none_or(|(_, deepest)| depth > deepest)
+        {
+            best = Some((i, depth));
         }
     }
     // "Other" holds what its parts do.
@@ -2103,6 +2178,9 @@ fn root_files(arch: &Architecture, files: &[&str]) -> Vec<Option<HashSet<String>
 /// the part it uses its code calls, the most called first, at most
 /// [`LINK_CALLS`] of them.
 pub fn name_calls(arch: &mut Architecture, files: &[&str], calls: &[(String, String, String)]) {
+    if arch.of_texts {
+        texts::refer(arch, files, calls);
+    }
     let root_files_of = root_files(arch, files);
     let mut holder_of: HashMap<&str, Option<usize>> = HashMap::new();
     let mut counts: HashMap<(usize, usize), HashMap<&str, usize>> = HashMap::new();
@@ -2168,6 +2246,8 @@ fn link(inputs: &Inputs<'_>, arch: &mut Architecture, packages: &BTreeMap<String
         let b = held(to);
         if let (Some(a), Some(b)) = (a, b)
             && a != b
+            // (What a text has too many of says nothing of who has what.)
+            && !(arch.of_texts && (is_other(&comps[a]) || is_other(&comps[b])))
         {
             *counts.entry((a, b)).or_default() += 1;
         }
@@ -2348,6 +2428,9 @@ impl Role {
 /// most of the rest is the facade apps depend on; one only the core and
 /// the macros use, using none, supports them.
 pub fn roles(arch: &Architecture) -> Vec<Role> {
+    if arch.of_texts {
+        return texts::roles(arch);
+    }
     let comps = &arch.components;
     let n = comps.len();
     let mut role: Vec<Role> = comps
@@ -2444,6 +2527,7 @@ mod tests {
                 .filter(|(_, text)| text.contains("fn main"))
                 .map(|(rel, _)| rel.to_string())
                 .collect(),
+            texts: HashMap::new(),
         };
         read_inputs(&inputs)
     }

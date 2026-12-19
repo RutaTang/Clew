@@ -51,9 +51,9 @@ APPLE = 0xF179
 APPLE_HEIGHT = 21
 
 
-# The blocks of the languages' picture, five across, in its points: as wide
-# as the README's other pictures.
-WIDTH, ACROSS, BETWEEN = 1000, 6, 15
+# The blocks of the languages' picture, seven across, in its points: as wide
+# as the README's other pictures. A last row with fewer stands in the middle.
+WIDTH, ACROSS, BETWEEN = 1000, 7, 15
 BLOCK = (WIDTH - (ACROSS - 1) * BETWEEN) / ACROSS
 TALL = 124
 # The middle of a block's logo, and its name's baseline, from its top.
@@ -104,6 +104,8 @@ LANGUAGES = [
     ("Solidity", 0xE8A6, 1.0, [(None, INK, INK)], None),
     ("Lua", 0xE826, 1.0, [(None, "#000080", "#6f86e8")], None),
     ("PHP", 0xE73D, 1.06, [(None, "#777bb4", "#777bb4")], "#fff"),
+    ("LaTeX", 0xE81F, 1.0, [(None, INK, INK)], None),
+    ("Typst", 0xF37F, 0.92, [(None, "#239dad", "#35b2c2")], None),
 ]
 
 
@@ -235,7 +237,8 @@ def languages(icons):
         dark = bool(theme)
         body = ""
         for n, (name, code, size, colours, under) in enumerate(LANGUAGES):
-            left = n % ACROSS * (BLOCK + BETWEEN)
+            short_of = ACROSS * rows - len(LANGUAGES) if n // ACROSS == rows - 1 else 0
+            left = (n % ACROSS + short_of / 2) * (BLOCK + BETWEEN)
             top = n // ACROSS * (TALL + BETWEEN)
             middle = left + BLOCK / 2
             if isinstance(code, str):

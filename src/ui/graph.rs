@@ -959,10 +959,16 @@ fn call_links(app: &App, layout: &crate::graphlayout::Layout, i: usize) -> Optio
     };
     // A call of itself is no link to another.
     let others = |ids: &[usize]| ids.iter().filter(|&&j| j != id).map(linked).collect();
+    let node = g.node(id);
     Some(NodeLinks {
         from: others(g.callers_of(id)),
         to: others(g.callees_of(id)),
         explained: explained(id),
+        // A theorem, a section and a cited work are dots of one colour.
+        kind: crate::highlight::is_document(&node.file).then(|| {
+            let language = crate::highlight::detect(&node.file);
+            super::panes::kind_in_words(language, &node.kind).to_string()
+        }),
         ..NodeLinks::default()
     })
 }
@@ -1549,9 +1555,11 @@ fn map_row_said(app: &App, linked: &Linked) -> Option<String> {
 }
 
 /// What the two lists of a picked node's panel are headed, on the map
-/// `kind`: what leads to it, then what it leads to.
-fn link_heads(kind: crate::Overlay) -> (&'static str, &'static str) {
+/// `kind`: what leads to it, then what it leads to. A document's passage
+/// (`document`) refers to another, and calls none.
+fn link_heads(kind: crate::Overlay, document: bool) -> (&'static str, &'static str) {
     match kind {
+        crate::Overlay::ProjectCalls if document => (tr!("Used By"), tr!("Uses")),
         crate::Overlay::ProjectCalls => (tr!("Called By"), tr!("Calls")),
         crate::Overlay::ProjectImports => (tr!("Imported By"), tr!("Imports")),
         crate::Overlay::ProjectTypes => (tr!("Used By"), tr!("Uses")),
@@ -1598,6 +1606,7 @@ pub(crate) fn node_panel<'a>(
     // a path cut at its start: its file and line are what tell it apart.
     let defined = !pick.file.as_os_str().is_empty();
     let language = crate::highlight::detect(&pick.file).filter(|_| defined);
+    let is_text = clew_core::highlight::is_document(&pick.file);
     let mut facts: Vec<panel::Fact> = Vec::new();
     // What kind of type it is first, in its code's own word: a struct and
     // the trait it implements were two dots of one colour.
@@ -1701,7 +1710,7 @@ pub(crate) fn node_panel<'a>(
                 .color(theme::fg_muted()),
         ));
     }
-    let (from, to) = link_heads(overlay);
+    let (from, to) = link_heads(overlay, crate::highlight::is_document(&pick.file));
     // The files it is in an import cycle with first, under the mark its
     // node has on the map: what the ring round it is, said where the
     // reader looks for what the node is. Then a type's subtypes and its
@@ -1774,7 +1783,11 @@ pub(crate) fn node_panel<'a>(
     // A node defined in no file keeps it, faded and unpressed: gone, the
     // panel's foot came and went from one node to the next.
     let open = panel::inset(panel::panel_way(
-        tr!("Open Code"),
+        if is_text {
+            tr!("Open File")
+        } else {
+            tr!("Open Code")
+        },
         pick.open.as_deref().cloned(),
     ));
     // Keyed by its node: the next node's panel starts at its top, not
@@ -1979,6 +1992,60 @@ pub(crate) struct CallsDrawn {
     pub partial: bool,
 }
 
+/// Whether a call graph of so many `functions` and `passages` of documents
+/// is spoken of as a text is, whose passages use and refer to each other,
+/// rather than as a program: as most of its nodes are. A book with a script
+/// beside it had "call edges", and its chapters were the "Most Called".
+fn is_of_text(functions: usize, passages: usize) -> bool {
+    passages > functions
+}
+
+/// How many nodes of a call graph are `functions`, and how many `passages`
+/// of a document: each where there are any, the more of them first.
+fn callables_said(functions: usize, passages: usize) -> String {
+    let functions_said = || {
+        if functions < 1000 {
+            trn!("1 function", "{n} functions", functions)
+        } else {
+            tr!(
+                "{n} functions",
+                n = super::docs_stats::fmt_thousands(functions)
+            )
+            .to_string()
+        }
+    };
+    let passages_said = || {
+        if passages < 1000 {
+            trn!("1 passage", "{n} passages", passages)
+        } else {
+            tr!(
+                "{n} passages",
+                n = super::docs_stats::fmt_thousands(passages)
+            )
+            .to_string()
+        }
+    };
+    let both = |first: String, then: String| tr!("{first}, {then}", first = first, then = then);
+    match (functions, passages) {
+        (_, 0) => functions_said(),
+        (0, _) => passages_said(),
+        _ if is_of_text(functions, passages) => both(passages_said(), functions_said()),
+        _ => both(functions_said(), passages_said()),
+    }
+}
+
+/// How many edges a call graph has: calls, or, where it is of a text, the
+/// references in it.
+fn call_edges_said(edges: usize, of_text: bool) -> String {
+    let n = || super::docs_stats::fmt_thousands(edges);
+    match (edges < 1000, of_text) {
+        (true, true) => trn!("1 reference", "{n} references", edges),
+        (true, false) => trn!("1 call edge", "{n} call edges", edges),
+        (false, true) => tr!("{n} references", n = n()).to_string(),
+        (false, false) => tr!("{n} call edges", n = n()).to_string(),
+    }
+}
+
 /// What the Call Graph's map draws, for its title to say. None while the
 /// map draws nothing: its hint says why.
 pub(crate) fn calls_drawn(app: &App) -> Option<CallsDrawn> {
@@ -1991,18 +2058,35 @@ pub(crate) fn calls_drawn(app: &App) -> Option<CallsDrawn> {
         return None;
     }
     let partial = layout.total > layout.nodes.len();
+    let g = &app.proj.project_calls.graph;
+    let passages = match g.passage_count() {
+        0 => 0,
+        _ => layout
+            .nodes
+            .iter()
+            .filter(|n| crate::highlight::is_document(&n.file))
+            .count(),
+    };
+    let functions = layout.nodes.len() - passages;
+    let of_text = is_of_text(functions, passages);
+    let total = super::docs_stats::fmt_thousands(layout.total);
     Some(CallsDrawn {
-        functions: if partial {
-            tr!(
+        functions: match (partial, of_text) {
+            (true, true) => tr!(
+                "{shown} of {total} passages",
+                shown = layout.nodes.len(),
+                total = total
+            )
+            .to_string(),
+            (true, false) => tr!(
                 "{shown} of {total} functions",
                 shown = layout.nodes.len(),
-                total = super::docs_stats::fmt_thousands(layout.total)
+                total = total
             )
-            .to_string()
-        } else {
-            trn!("1 function", "{n} functions", layout.nodes.len())
+            .to_string(),
+            (false, _) => callables_said(functions, passages),
         },
-        calls: trn!("1 call edge", "{n} call edges", layout.edges.len()),
+        calls: call_edges_said(layout.edges.len(), of_text),
         partial,
     })
 }
@@ -2282,9 +2366,10 @@ pub(crate) fn listed(app: &App, overlay: crate::Overlay) -> Option<Vec<String>> 
         crate::Overlay::ProjectCalls => {
             let g = &app.proj.project_calls.graph;
             (!g.is_empty()).then(|| {
+                let (functions, passages) = (g.function_count(), g.passage_count());
                 vec![
-                    trn!("1 function", "{n} functions", g.function_count()),
-                    trn!("1 call edge", "{n} call edges", g.edge_count()),
+                    callables_said(functions, passages),
+                    call_edges_said(g.edge_count(), is_of_text(functions, passages)),
                 ]
             })
         }
@@ -2824,6 +2909,8 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
                 wait(tr!("Building the Call Graph…"))
             } else if indexing {
                 wait(tr!("Indexing the Project…"))
+            } else if documents_alone(app) {
+                say(tr!("No Sections Found"))
             } else {
                 say(tr!("No Functions Found"))
             }
@@ -2874,6 +2961,12 @@ fn nothing_in(app: &App, overlay: crate::Overlay) -> Option<Nothing> {
     })
 }
 
+/// Whether what the project's index holds is its documents' alone.
+fn documents_alone(app: &App) -> bool {
+    let mut files = app.proj.symbol_index_by_file.keys().peekable();
+    files.peek().is_some() && files.all(|file| crate::highlight::is_document(file))
+}
+
 /// What the map says where none is drawn: a plugin's word on its own
 /// graph, why the graph itself is empty ([`nothing_in`]), or what a graph
 /// with something in it still waits for.
@@ -2917,7 +3010,11 @@ fn nothing_on_map(app: &App, overlay: Option<crate::Overlay>) -> Nothing {
     } else if overlay == Some(crate::Overlay::ProjectCalls) {
         // Functions, and no call between two of them: not "Nothing To
         // Show", which read as a project without any.
-        say(tr!("No Function Calls Another"))
+        if documents_alone(app) {
+            say(tr!("No Section Refers to Another"))
+        } else {
+            say(tr!("No Function Calls Another"))
+        }
     } else if plugin == Some(PluginMapStatus::Built) {
         // Whose empty graph it is, as the list says: "Nothing to Show"
         // read as Clew's own finding.
@@ -5929,13 +6026,15 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
 
     // Most-called functions (hubs), unique names only so the counts mean something.
     if !summary.hubs.is_empty() {
-        rows.push(section_header(tr!("Most Called (Unique Names)")));
+        rows.push(section_header(
+            if is_of_text(g.function_count(), g.passage_count()) {
+                tr!("Most Used")
+            } else {
+                tr!("Most Called (Unique Names)")
+            },
+        ));
         for &(id, callers) in &summary.hubs {
-            rows.push(call_symbol_row(
-                app,
-                id,
-                trn!("1 caller", "{n} callers", callers),
-            ));
+            rows.push(call_symbol_row(app, id, callers_said(g, id, callers)));
         }
     }
 
@@ -5978,8 +6077,33 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
 
     rows.extend(churn_rows(app));
 
+    // What a document numbers or lists and its text never mentions.
+    if !summary.unused.is_empty() {
+        rows.push(section_header(tr!("Not Used")));
+        for &id in summary.unused.iter().take(60) {
+            let node = g.node(id);
+            let language = crate::highlight::detect(&node.file);
+            let kind = super::panes::kind_in_words(language, &node.kind).to_string();
+            rows.push(call_symbol_row(app, id, kind));
+        }
+        if summary.unused.len() > 60 {
+            rows.push(
+                container(
+                    text(tr!("… and {n} more", n = summary.unused.len() - 60))
+                        .size(ts::CAPTION)
+                        .color(theme::dim()),
+                )
+                .padding([2.0, SECTION_INSET])
+                .into(),
+            );
+        }
+    }
+
     let uncalled = &summary.uncalled;
-    rows.push(section_header(tr!("Uncalled (Possibly Dead)")));
+    // (A project of documents has no code to be dead.)
+    if g.passage_count() < g.node_count() {
+        rows.push(section_header(tr!("Uncalled (Possibly Dead)")));
+    }
     for &(id, out) in uncalled.iter().take(60) {
         // How many functions it calls, in the word its panel heads them
         // with — a root of code that runs, or a leaf nothing reaches. It
@@ -6011,6 +6135,16 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+/// How many call the node `id` of `g`: its callers — of a document's
+/// passage, its uses.
+fn callers_said(g: &crate::projectcalls::ProjectCallGraph, id: usize, callers: usize) -> String {
+    if crate::highlight::is_document(&g.node(id).file) {
+        trn!("1 use", "{n} uses", callers)
+    } else {
+        trn!("1 caller", "{n} callers", callers)
+    }
+}
+
 /// The most rows the Call Graph's list shows of what its search finds.
 const CALLS_FOUND_MOST: usize = 200;
 
@@ -6031,7 +6165,7 @@ fn calls_found_body<'a>(
         .take(CALLS_FOUND_MOST)
         .map(|&id| {
             let callers = g.node(id).caller_count();
-            call_symbol_row(app, id, trn!("1 caller", "{n} callers", callers))
+            call_symbol_row(app, id, callers_said(g, id, callers))
         })
         .collect();
     if found.len() > CALLS_FOUND_MOST {
@@ -6931,7 +7065,10 @@ pub(crate) fn type_row(app: &App, id: usize, trailing: String) -> Element<'_, Me
 /// callee counts. Test functions are left out of the uncalled list — they are
 /// always "uncalled" (the harness invokes them, not project code), so they
 /// would swamp it as false positives — and so is what the language reaches
-/// without a call naming it ([`Unnamed::reaches`]).
+/// without a call naming it ([`Unnamed::reaches`]). So are a document's
+/// sections, which are read and not called: of a document, what is there
+/// to be referred to and never is — a figure, a formula with a label, a
+/// work of its bibliography — is a list of its own.
 pub(crate) fn calls_summary(app: &App, g: &crate::projectcalls::ProjectCallGraph) -> CallsSummary {
     let is_test_node = |id: usize| {
         let n = g.node(id);
@@ -6964,15 +7101,39 @@ pub(crate) fn calls_summary(app: &App, g: &crate::projectcalls::ProjectCallGraph
         uncalled: g
             .uncalled()
             .into_iter()
+            .filter(|&id| !crate::highlight::is_document(&g.node(id).file))
             .filter(|&id| !is_test_node(id) && entry_of(id).is_none())
             .filter(|&id| !unnamed.reaches(app, g, id))
             .map(|id| (id, g.node(id).callee_count()))
             .collect(),
+        unused: unused_items(g),
         entries: entries
             .into_iter()
             .map(|(id, kind)| (id, kind.label()))
             .collect(),
     }
+}
+
+/// The figures, tables, formulas and cited works of the project's documents
+/// that nothing refers to, by kind — the works, of which a bibliography has
+/// many, last — then as they stand in their files.
+fn unused_items(g: &crate::projectcalls::ProjectCallGraph) -> Vec<usize> {
+    use clew_core::passages::{is_item, kind};
+    let order = |of: &str| match of {
+        kind::FIGURE => 0,
+        kind::TABLE => 1,
+        kind::LISTING => 2,
+        kind::EQUATION => 3,
+        _ => 4,
+    };
+    let mut unused: Vec<usize> = (0..g.node_count())
+        .filter(|&id| is_item(&g.node(id).kind) && g.node(id).caller_count() == 0)
+        .collect();
+    unused.sort_by(|&a, &b| {
+        let (a, b) = (g.node(a), g.node(b));
+        (order(&a.kind), &a.file, a.line).cmp(&(order(&b.kind), &b.file, b.line))
+    });
+    unused
 }
 
 /// What the language reaches without a call naming it, for

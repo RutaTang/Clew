@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use clew_core::printed::Place;
 use iced::advanced::image::Id;
 use iced::widget::image::Handle;
 
@@ -29,6 +30,9 @@ pub struct Media {
     pub body: Body,
     /// The room the pane gives it, as last measured.
     pub room: Option<iced::Size>,
+    /// How far down the view was before it was sent elsewhere: told of once
+    /// more meanwhile, it is not there any longer ([`Media::is_past`]).
+    passed: Vec<f32>,
     /// Whether the system may be asked to open the file in its own
     /// application: on this computer, and nothing opening would run.
     pub opens: bool,
@@ -41,8 +45,46 @@ impl Media {
             size,
             body,
             room: None,
+            passed: Vec::new(),
             opens: false,
         }
+    }
+
+    /// The view, `from` down its pages, is sent to another place of them.
+    pub fn sent_from(&mut self, from: f32) {
+        self.passed.push(from);
+    }
+
+    /// Whether the view is told to be where it was before it was sent
+    /// elsewhere, and is on its way: at `y` down its pages, as far as they go.
+    pub fn is_past(&mut self, y: f32) -> bool {
+        let most = match (&self.body, self.room) {
+            (Body::Pdf(pdf), Some(room)) => pdf.most_scroll(room),
+            _ => f32::MAX,
+        };
+        let past = self
+            .passed
+            .iter()
+            .any(|from| (from.min(most) - y).abs() < 0.5);
+        if !past {
+            self.passed.clear();
+        }
+        past
+    }
+
+    /// The room the pane gives it is another: where its view is to be then,
+    /// to show of a PDF's pages what it does `scroll` down them.
+    pub fn resized(&mut self, room: iced::Size, scroll: f32) -> Option<f32> {
+        let before = self.room.replace(room)?;
+        let Body::Pdf(pdf) = &self.body else {
+            return None;
+        };
+        if before.width == room.width || scroll <= PDF_PAD {
+            return None;
+        }
+        let at = pdf.place_at(before.width, scroll);
+        let y = pdf.y_of(room.width, at).min(pdf.most_scroll(room));
+        ((y - scroll).abs() >= 0.5).then_some(y)
     }
 }
 
@@ -335,6 +377,16 @@ pub struct Pdf {
     pub drawn: HashMap<usize, (u32, Handle)>,
     /// The pages being drawn, each with the width asked for.
     pub asked: HashMap<usize, u32>,
+    /// What is marked on its pages.
+    pub mark: Option<Mark>,
+}
+
+/// What is marked on a page of a PDF: a word, and the line it is on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    pub page: usize,
+    pub word: Place,
+    pub line: Place,
 }
 
 /// The room round a PDF's pages, and between them.
@@ -348,6 +400,9 @@ const PDF_KEPT: usize = 4;
 /// the point, in steps: a pane dragged wider draws its pages again only
 /// when it has grown by a step.
 const PDF_STEP: f32 = 256.0;
+/// The room over the line of a page that is gone to, and under it, for it to
+/// be in view.
+const MARK_ROOM: f32 = 32.0;
 /// The most a page is enlarged past its size in points: a page that fills
 /// a wide window reads as a poster, half a dozen lines to the view.
 pub const PDF_MAX_ZOOM: f32 = 1.25;
@@ -361,7 +416,22 @@ impl Pdf {
             pages: pages.into(),
             drawn: HashMap::new(),
             asked: HashMap::new(),
+            mark: None,
         }
+    }
+
+    /// This one, read again after `before`: each page is shown as it was
+    /// drawn then until it is drawn anew, and none goes blank meanwhile.
+    pub fn after(mut self, before: &Pdf) -> Pdf {
+        self.drawn = before
+            .drawn
+            .iter()
+            .filter(|&(page, _)| self.pages.get(*page) == before.pages.get(*page))
+            // (Drawn at no width: drawn again at any.)
+            .map(|(page, (_, handle))| (*page, (0, handle.clone())))
+            .collect();
+        self.mark = before.mark.filter(|mark| mark.page < self.pages.len());
+        self
     }
 
     /// How large the pages are shown in a pane `room` wide, against their
@@ -377,6 +447,62 @@ impl Pdf {
     pub fn page_size(&self, index: usize, zoom: f32) -> iced::Size {
         let page = self.pages[index];
         iced::Size::new((page.width * zoom).round(), (page.height * zoom).round())
+    }
+
+    /// How far down the pages the top of page `index` is, at `zoom`.
+    fn top_of(&self, index: usize, zoom: f32) -> f32 {
+        let above = (0..index).map(|index| self.page_size(index, zoom).height + PDF_GAP);
+        PDF_PAD + above.sum::<f32>()
+    }
+
+    /// How far a pane `room` large scrolls down the pages.
+    pub fn most_scroll(&self, room: iced::Size) -> f32 {
+        let all = self.top_of(self.pages.len(), self.zoom(room.width));
+        (all - PDF_GAP + PDF_PAD - room.height).max(0.0)
+    }
+
+    /// The page that is `y` down the pages in a pane `room` wide, and how far
+    /// down that page it is, of its height.
+    pub fn place_at(&self, room: f32, y: f32) -> (usize, f32) {
+        let zoom = self.zoom(room);
+        let mut top = PDF_PAD;
+        let last = self.pages.len().saturating_sub(1);
+        for index in 0..last {
+            let height = self.page_size(index, zoom).height;
+            if y < top + height + PDF_GAP {
+                return (index, (y - top) / height);
+            }
+            top += height + PDF_GAP;
+        }
+        let height = self.page_size(last, zoom).height;
+        (last, (y - top) / height)
+    }
+
+    /// How far down the pages a place of one is ([`Pdf::place_at`]).
+    pub fn y_of(&self, room: f32, (page, down): (usize, f32)) -> f32 {
+        let zoom = self.zoom(room);
+        self.top_of(page, zoom) + down * self.page_size(page, zoom).height
+    }
+
+    /// How far down the pages a pane `room` large is to be for `page` to be at
+    /// its top, with the room round it that the first one has.
+    pub fn top_at(&self, page: usize, room: iced::Size) -> f32 {
+        let top = self.y_of(room.width, (page, 0.0)) - PDF_PAD;
+        top.clamp(0.0, self.most_scroll(room))
+    }
+
+    /// Where a pane `room` large, scrolled down by `scroll`, is to be for
+    /// `mark` to be read in it: as it is, where its line is in view already,
+    /// else with the line a third of the way down.
+    pub fn scroll_to(&self, mark: &Mark, room: iced::Size, scroll: f32) -> f32 {
+        let top = self.y_of(room.width, (mark.page, mark.line.top));
+        let bottom = self.y_of(room.width, (mark.page, mark.line.bottom));
+        let round = MARK_ROOM.min(room.height / 4.0);
+        let in_view = top >= scroll + round && bottom <= scroll + room.height - round;
+        match in_view {
+            true => scroll,
+            false => (top - room.height / 3.0).clamp(0.0, self.most_scroll(room)),
+        }
     }
 
     /// The width in pixels a page shown `width` wide is drawn at.

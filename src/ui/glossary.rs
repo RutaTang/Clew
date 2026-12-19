@@ -28,7 +28,12 @@ use crate::app::glossary::{Glossary, Term, TermKind};
 /// The kinds in the order the page sets them: the acronyms first — the few
 /// terms no declaration lists, and under some hundreds of rows while they
 /// came last — then the types, then the modules.
-const SECTIONS: [TermKind; 3] = [TermKind::Acronym, TermKind::Type, TermKind::Module];
+const SECTIONS: [TermKind; 4] = [
+    TermKind::Acronym,
+    TermKind::Definition,
+    TermKind::Type,
+    TermKind::Module,
+];
 
 /// The room over and under a term's words inside its band, a weak spot's
 /// row's.
@@ -458,8 +463,10 @@ fn term_row<'a>(app: &'a App, term: &Term, lines: u16, room: f32) -> Element<'a,
     // as a path is, or not set where that is a few letters.
     // (The line's steps: from its name to its kind, and one each side of
     // what holds its place off at the right.)
-    let badge = term.shown_badge().to_string();
-    let badge_w = width_of(&badge, ts::SMALL, crate::fonts::CODE);
+    let badge = Some(term.shown_badge()).filter(|badge| !badge.is_empty());
+    let badge_w = badge.map_or(-HEAD_GAP, |badge| {
+        width_of(badge, ts::SMALL, crate::fonts::CODE)
+    });
     let name_room = (room - badge_w - 2.0 * HEAD_GAP).max(0.0);
     let name = match term.kind {
         TermKind::Module => elide_start(&term.name, ts::BASE, crate::fonts::UI, name_room),
@@ -478,18 +485,21 @@ fn term_row<'a>(app: &'a App, term: &Term, lines: u16, room: f32) -> Element<'a,
         .wrapping(Wrapping::None)
     });
     // Its kind in the kind's colour, as the API docs draw it.
+    let badge = badge.map(|badge| {
+        text(badge.to_string())
+            .size(ts::SMALL)
+            .color(theme::kind_color(&term.badge))
+            .font(crate::fonts::CODE)
+            .wrapping(Wrapping::None)
+    });
     let head = row![
         text(name)
             .size(ts::BASE)
             .color(theme::fg())
             .wrapping(Wrapping::None),
-        text(badge)
-            .size(ts::SMALL)
-            .color(theme::kind_color(&term.badge))
-            .font(crate::fonts::CODE)
-            .wrapping(Wrapping::None),
-        space().width(Fill),
     ]
+    .push(badge)
+    .push(space().width(Fill))
     .push(place)
     .spacing(HEAD_GAP)
     .height(Length::Fixed(NAME_H))

@@ -103,7 +103,7 @@ fn outline_file(entries: &[index::SymbolEntry]) -> Option<OutlineFile> {
     let rel = &entries.first()?.rel;
     let total = entries
         .iter()
-        .filter(|s| notes::is_read_through(&s.kind))
+        .filter(|s| notes::is_read_through(&s.kind, &s.name))
         .count();
     if total == 0 {
         return None;
@@ -144,7 +144,7 @@ fn outline_file(entries: &[index::SymbolEntry]) -> Option<OutlineFile> {
             key,
             line: s.line,
             depth: holders.len(),
-            read_through: notes::is_read_through(&s.kind),
+            read_through: notes::is_read_through(&s.kind, &s.name),
             name: s.name.clone(),
         });
         if !matches!(s.kind.as_str(), "cell" | "section") && s.end_line > s.line {
@@ -507,7 +507,7 @@ impl App {
         let names: Vec<String> = notes::note_keys(&v.symbols)
             .into_iter()
             .zip(&v.symbols)
-            .filter(|(_, s)| notes::is_read_through(&s.kind))
+            .filter(|(_, s)| notes::is_read_through(&s.kind, &s.name))
             .map(|(key, _)| key)
             .collect();
         let (done, total) = notes::coverage(&self.proj.notes, &v.rel, &names);

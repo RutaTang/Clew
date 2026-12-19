@@ -416,6 +416,19 @@ impl RunPlan {
         }
     }
 
+    /// The LaTeX or Typst document this compiles, by its path in the
+    /// project.
+    pub(crate) fn document(&self) -> Option<&str> {
+        let RunPlan::Remote { task, .. } = self else {
+            return None;
+        };
+        let clew_protocol::ProjectTask::Main { file } = task else {
+            return None;
+        };
+        let lang = clew_core::highlight::detect(Path::new(file))?;
+        clew_core::typeset::compiles(lang).then_some(file)
+    }
+
     /// The run's name as a path, its last part what its tab and the status
     /// line call it ([`Self::label`]): beside its package or its file, so
     /// runs of different packages' `main` are told apart.

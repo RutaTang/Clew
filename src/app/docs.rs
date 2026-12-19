@@ -289,13 +289,14 @@ impl App {
         let Some(menu) = self.proj.context_menu.take() else {
             return Task::none();
         };
-        let Some(word) = self
-            .proj
-            .panes
-            .get(menu.pane)
-            .and_then(Option::as_ref)
-            .and_then(|v| analyze::word_at(&v.lines, menu.line, menu.col))
-        else {
+        // (A document's command by its whole name, with its backslash.)
+        let command = self
+            .meant_in_document(menu.pane, menu.line, menu.col)
+            .map(|(of, _)| of.name);
+        let Some(word) = command.or_else(|| {
+            let v = self.proj.panes.get(menu.pane)?.as_ref()?;
+            analyze::word_at(&v.lines, menu.line, menu.col)
+        }) else {
             return Task::none();
         };
         // Docs are built AND current but hold no entry for this symbol (e.g. an

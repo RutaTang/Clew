@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// Gap between the pointer and the hover peek below (or above) it.
-const PEEK_GAP: f32 = 10.0;
+/// Gap between a line of the code and the hover peek below (or above) it.
+const PEEK_GAP: f32 = 4.0;
 /// Width of the right-click menu as designed: wider where a row needs it.
 pub(super) const MENU_W: f32 = 210.0;
 
@@ -49,6 +49,21 @@ pub(crate) fn hover_tooltip<'a>(
         );
     }
 
+    // What scrolls to just inside the card's right edge, the bar there:
+    // its room is kept by what scrolls.
+    let pad = Padding {
+        right: 2.0,
+        ..Padding::new(8.0)
+    };
+    // Over a formula alone it is as wide as the formula is. Set in the
+    // middle of its line, a short one stood in the widest card there is,
+    // over the code it is read beside.
+    let alone = (parts.len() == 1)
+        .then(|| super::explain_view::width_of_a_formula(app, &h.prepared))
+        .flatten();
+    let width = alone.map_or(PEEK_MAX_W, |formula| {
+        (formula + super::chrome::BAR_GUTTER + pad.left + pad.right).min(PEEK_MAX_W)
+    });
     let panel = container(
         scrollable(
             Column::with_children(parts)
@@ -59,14 +74,9 @@ pub(crate) fn hover_tooltip<'a>(
         .style(theme::overlay_scrollbar)
         .height(iced::Length::Shrink),
     )
-    .max_width(PEEK_MAX_W)
+    .max_width(width)
     .max_height(PEEK_MAX_H)
-    // What scrolls to just inside the card's right edge, the bar there:
-    // its room is kept by what scrolls.
-    .padding(Padding {
-        right: 2.0,
-        ..Padding::new(8.0)
-    })
+    .padding(pad)
     .style(theme::modal_panel);
 
     // Pin the peek while the cursor is inside it, so it can be moved into,
@@ -81,9 +91,20 @@ pub(crate) fn hover_tooltip<'a>(
         // only reaches this handler (and calls capture_event) when it didn't.
         .on_scroll(|_| Message::Noop);
 
-    // Just below the hovered point (close, but clear of the line), flipped
-    // above it near the bottom edge and slid left near the right edge — placed
-    // from the peek's measured size, so it always shows in full.
+    // Just under the hovered word, its words beginning where the word does —
+    // or the whole of what it is of, a formula or a reference — flipped above
+    // it near the bottom edge and slid left near the right edge, placed from
+    // the peek's measured size, so it always shows in full. Hung from where
+    // the pointer had come into the word, it began anywhere along it, and from
+    // the top it covered the line it was about.
+    let back = h.over.as_ref().map_or(0, |over| over.back) as f32 * app.code_column();
+    let code = super::code_rect(app, app.proj.hover_point.map_or(app.proj.active, |p| p.0));
+    let back = if back > crate::codeview::FAR {
+        0.0
+    } else {
+        back
+    };
+    let from = (h.x - back).max(code.map_or(0.0, |code| code.x).min(h.x));
     //
     // Opaque, as the context menu is: the peek's text reports no mouse
     // interaction of its own, so the stack left the cursor to the code view
@@ -91,10 +112,14 @@ pub(crate) fn hover_tooltip<'a>(
     // to a definition) at the hidden code beneath.
     Anchored::new(
         opaque(interactive),
-        iced::Point::new(h.x, h.y),
-        Anchoring::Below { gap: PEEK_GAP },
+        iced::Point::new(from - pad.left, h.y),
+        Anchoring::Below {
+            height: app.line_height(),
+            gap: PEEK_GAP,
+        },
     )
     .floor(floor)
+    .wall(super::sheet::sheet_content_right(app.window_width))
     .into()
 }
 
@@ -140,8 +165,8 @@ pub(crate) fn gutter_words(app: &App, pane: usize, line: usize) -> Option<String
                 },
                 // Named without reading the package (this is drawn each
                 // frame): Rust's `main`; any other language's by its file
-                // (a Python block's, a Go `main`'s) — Lean's runs, but has
-                // no debugger.
+                // (a Python block's, a Go `main`'s) — Lean's and a
+                // document's run, but have no debugger.
                 RunnableKind::Main => {
                     let program = match v.lang_key {
                         Some(lang) if lang != "rust" => v
@@ -151,9 +176,9 @@ pub(crate) fn gutter_words(app: &App, pane: usize, line: usize) -> Option<String
                             .unwrap_or_else(|| r.name.clone()),
                         _ => r.name.clone(),
                     };
-                    match v.lang_key {
-                        Some("lean") => tr!("Run {program}", program = program),
-                        _ => tr!("Run or Debug {program}", program = program),
+                    match crate::app::debug::has_debugger(v.lang_key) {
+                        false => tr!("Run {program}", program = program),
+                        true => tr!("Run or Debug {program}", program = program),
                     }
                 }
             });
@@ -170,7 +195,7 @@ pub(crate) fn gutter_words(app: &App, pane: usize, line: usize) -> Option<String
 }
 
 /// The gutter line's tip ([`gutter_words`]), once the pointer has rested
-/// there — below the pointer as the code's peek is, kept above `floor`.
+/// there — below the line as the code's peek is, kept above `floor`.
 /// Nothing while the code has scrolled under the pointer since: the line
 /// it named is no longer the one there.
 pub(crate) fn gutter_tip(app: &App, floor: f32) -> Option<Element<'_, Message>> {
@@ -183,10 +208,15 @@ pub(crate) fn gutter_tip(app: &App, floor: f32) -> Option<Element<'_, Message>> 
     Some(
         Anchored::new(
             super::toolbar::tip_bubble(words),
-            iced::Point::new(tip.x, tip.y),
-            Anchoring::Below { gap: PEEK_GAP },
+            // From where the gutter's marks begin.
+            iced::Point::new(tip.x + 4.0, tip.y),
+            Anchoring::Below {
+                height: app.line_height(),
+                gap: PEEK_GAP,
+            },
         )
         .floor(floor)
+        .wall(super::sheet::sheet_content_right(app.window_width))
         .into(),
     )
 }
@@ -227,7 +257,13 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         label: kind.label().into(),
         msg: Message::Hover(HoverMsg::ContextGoto(kind)),
         keys: keys(k),
-        able: menu.served,
+        able: match (menu.document, kind) {
+            (Some(here), GotoKind::Definition) => here.definition,
+            (Some(here), GotoKind::References) => here.references,
+            // (A text has no types.)
+            (Some(_), _) => false,
+            (None, _) => menu.served,
+        },
         // Where it is made; its type, a thing of its own; the code that
         // makes it work; and who names it, listed as a search's finds.
         icon: match kind {
@@ -244,7 +280,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
     // Where it is — its definition, its type's, its implementations — then
     // who uses it: Find References stood between Go to Definition and the
     // two that read with it.
-    let navigate = vec![
+    let mut navigate = vec![
         goto(GotoKind::Definition, "F12"),
         goto(GotoKind::TypeDefinition, "gy"),
         goto(GotoKind::Implementation, "gi"),
@@ -253,7 +289,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             label: tr!("Call Hierarchy").into(),
             msg: Message::Calls(CallsMsg::FromMenu),
             keys: keys("gc"),
-            able: menu.served,
+            able: menu.document.map_or(menu.served, |here| here.calls),
             icon: Glyph::Network,
             spends: false,
         },
@@ -272,6 +308,14 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
         icon,
         spends: false,
     };
+    // In a document, what is printed of it here.
+    if let Some(able) = app.source_has_pdf(menu.pane) {
+        let go = Message::Editor(EditorMsg::Sync(SyncMsg::GoToPdf));
+        navigate.push(Row {
+            able,
+            ..plain(Glyph::Sync, tr!("Go to PDF"), go)
+        });
+    }
     // The model's: the spark, and one AI call.
     let asked = |label: &'static str, msg: Message| Row {
         icon: Glyph::Sparkle,
@@ -289,12 +333,16 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
     // value goes, and what its language can say of it. The language's rows
     // ended the list of places to go, nine rows long in Rust.
     let mut look = vec![
-        plain(
-            Glyph::Book,
-            tr!("View Docs"),
-            Message::Docs(DocsMsg::ViewFromMenu),
-        ),
         Row {
+            able: menu.document.is_none_or(|here| here.docs),
+            ..plain(
+                Glyph::Book,
+                tr!("View Docs"),
+                Message::Docs(DocsMsg::ViewFromMenu),
+            )
+        },
+        Row {
+            able: menu.document.is_none(),
             keys: Some(app.keymap.chord(crate::keymap::Action::TraceValue).caps()),
             ..plain(
                 Glyph::Flow,
@@ -543,10 +591,14 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             }
             // Then the model's runs, as the Run menu has them after the
             // real ones: they stood with the docs and the explanations.
-            // Not from a gutter ▶, which runs what starts on its line.
+            // Not from a gutter ▶, which runs what starts on its line. Off
+            // any function they are faded, as the strip's are: pressed,
+            // they only said that there was none.
             if menu.gutter.is_none() {
+                let able = app.can_fake_at(menu.pane, menu.line + 1);
                 debugging.push(Row {
                     keys: Some(app.keymap.chord(crate::keymap::Action::FakeRun).caps()),
+                    able,
                     spends: true,
                     ..plain(
                         Glyph::FakeRun,
@@ -556,6 +608,7 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
                 });
                 debugging.push(Row {
                     keys: Some(app.keymap.chord(crate::keymap::Action::FakeDebug).caps()),
+                    able,
                     spends: true,
                     ..plain(
                         Glyph::FakeDebug,
@@ -596,19 +649,15 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             ),
         ],
     ];
-    // Lean runs no debugger: no breakpoint is offered in it.
-    let lean = app
-        .proj
-        .panes
-        .get(menu.pane)
-        .and_then(Option::as_ref)
-        .is_some_and(|v| v.lang_key == Some("lean"));
-    if lean {
+    // No breakpoint is offered where no debugger runs.
+    let v = app.proj.panes.get(menu.pane).and_then(Option::as_ref);
+    let debugs = crate::app::debug::has_debugger(v.and_then(|v| v.lang_key));
+    if !debugs {
         groups.pop();
     }
     // From a gutter ▶: what runs from the line, and its breakpoint.
     if menu.gutter.is_some() {
-        let kept = if lean { 1 } else { 2 };
+        let kept = if debugs { 2 } else { 1 };
         groups.drain(..groups.len() - kept);
     }
     // As designed, or as wide as its longest row (its keys too) in the

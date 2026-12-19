@@ -4,6 +4,7 @@
 //!
 //! Its messages, [`HoverMsg`], arrive through `App::update_hover`.
 
+use crate::app::glossary::{TermKind, imports_on};
 use crate::app::prelude::*;
 use crate::*;
 
@@ -21,10 +22,10 @@ impl App {
         if self.proj.hover_pinned {
             return Task::none();
         }
-        // The code view reports the cursor in the scrollable's *content*
-        // space (offset by the scroll, on both axes); the tooltip overlay
-        // lives in window space, so remove the pane's scroll to anchor it at
-        // the cursor rather than that far below / right of it.
+        // The code view reports the word's corner in the scrollable's
+        // *content* space (offset by the scroll, on both axes); the tooltip
+        // overlay lives in window space, so remove the pane's scroll to anchor
+        // it at the word rather than that far below / right of it.
         let (sx, sy) = self
             .proj
             .panes
@@ -38,8 +39,8 @@ impl App {
             Some(h) if self.on_peeked(pane, h, line, col) => {
                 self.proj.hover_leaving = false;
                 // Its very spot asked again (the view scrolled under the
-                // pointer): moved to the pointer. Elsewhere on its word, it
-                // stays put rather than jump about.
+                // pointer): moved with its word. Elsewhere on what it is of,
+                // it stays put rather than jump about.
                 if let Some(h) = &mut self.proj.hover
                     && (h.line, h.col) == (line, col)
                 {
@@ -151,6 +152,12 @@ impl App {
         let Some((pane, line, col, x, y)) = self.caret_point() else {
             return Task::none();
         };
+        // From the caret's word, as the pointer's hangs from the word it is
+        // on: back to where it starts, and up to its line's top.
+        let v = self.proj.panes.get(pane).and_then(Option::as_ref);
+        let word = v.and_then(|v| analyze::word_range_at(&v.lines, line, col));
+        let into = word.map_or(0, |(start, _)| col.saturating_sub(start));
+        let (x, y) = (x - into as f32 * self.code_column(), y - self.line_height());
         self.proj.hover = None;
         self.proj.hover_pinned = false;
         self.proj.hover_leaving = false;
@@ -192,6 +199,11 @@ impl App {
         self.status = tr!("No info for this word").into();
     }
 
+    /// How wide a column of the code's font is.
+    pub(crate) fn code_column(&self) -> f32 {
+        self.font_size * 0.6
+    }
+
     /// The caret of the code on screen, as a point under its line in the
     /// window: its pane, line and column, and where a menu or a peek opened
     /// from the keys stands. `None` with no caret, or with the code under a
@@ -201,27 +213,18 @@ impl App {
             return None;
         }
         let pane = self.proj.active;
-        let v = self.active_viewer()?;
+        // (A page has no caret in it to open by.)
+        let v = self.active_viewer().filter(|v| v.shows_page().is_none())?;
         let (line, col) = v.caret?;
-        let panes = crate::ui::panes_rect(self)?;
-        // The pane's half, where the panes are split.
-        let (left, width) = if self.proj.split {
-            let half = panes.width / 2.0;
-            (panes.x + if pane == 1 { half } else { 0.0 }, half)
-        } else {
-            (panes.x, panes.width)
-        };
-        let size = self.font_size;
+        let code = crate::ui::code_rect(self, pane)?;
         let lh = self.line_height();
-        // The code's gutter and a column of its font, as the view sets
-        // them (`editor::codeview`): close enough to open by the caret, and
-        // kept inside the pane.
-        let gutter = (48.0 + 20.0) * size / 13.0;
-        let column = size * 0.6;
-        let x = left + gutter + col as f32 * column - v.scroll_x;
-        let y = panes.y + (v.row_of(line) + 1) as f32 * lh - v.scroll_y;
-        let x = x.clamp(left, (left + width - 1.0).max(left));
-        let y = y.clamp(panes.y, (panes.y + panes.height - 1.0).max(panes.y));
+        // The code's gutter as the view sets it (`editor::codeview`): close
+        // enough to open by the caret, and kept inside the pane.
+        let gutter = (48.0 + 20.0) * self.font_size / 13.0;
+        let x = code.x + gutter + col as f32 * self.code_column() - v.scroll_x;
+        let y = code.y + (v.row_of(line) + 1) as f32 * lh - v.scroll_y;
+        let x = x.clamp(code.x, (code.x + code.width - 1.0).max(code.x));
+        let y = y.clamp(code.y, (code.y + code.height - 1.0).max(code.y));
         Some((pane, line, col, x, y))
     }
 
@@ -247,17 +250,17 @@ impl App {
 
     /// Whether `(line, col)` of `pane` is on what the open peek `h` is of:
     /// its word, anywhere along it — or, off a word, its very spot.
-    fn on_peeked(&self, pane: usize, h: &HoverState, line: usize, col: usize) -> bool {
+    pub(super) fn on_peeked(&self, pane: usize, h: &HoverState, line: usize, col: usize) -> bool {
+        let v = self.proj.panes.get(pane).and_then(Option::as_ref);
+        if let Some(over) = &h.over {
+            let at = v.and_then(|v| v.byte_at(line, viewer::Col(col)));
+            return at.is_some_and(|at| over.holds(at));
+        }
         if h.line != line {
             return false;
         }
         h.col == col
-            || self
-                .proj
-                .panes
-                .get(pane)
-                .and_then(Option::as_ref)
-                .and_then(|v| analyze::word_range_at(&v.lines, line, h.col))
+            || v.and_then(|v| analyze::word_range_at(&v.lines, line, h.col))
                 .is_some_and(|(start, end)| (start..end).contains(&col))
     }
 
@@ -286,8 +289,8 @@ impl App {
             self.proj.gutter_tip = None;
             return Task::none();
         };
-        // In the window, as the peek is placed: the code reports the
-        // pointer in its scrolled space.
+        // In the window, as the peek is placed: the code reports the line's
+        // corner in its scrolled space.
         let (sx, sy) = self
             .proj
             .panes
@@ -364,7 +367,12 @@ impl App {
             // The diagnostic under the cursor (if the symbol is
             // underlined), so the hover explains the error.
             diagnostic: self.diagnostic_at(pane, line, col),
+            over: None,
         });
+        // A document: what its names stand for, and its formulas, Clew knows.
+        if let Some(asked) = self.peek_in_document(hover_gen, pane, line, col) {
+            return asked;
+        }
         // Debug: while paused, hovering an identifier shows its live value
         // (evaluated in the current frame, as the `"hover"` context) instead
         // of LSP info — by default only when the adapter promised that such an
@@ -446,47 +454,45 @@ impl App {
         // it is — a call of another type's `len` showed this file's `len`.
         // The project's structure of the type stays under its answer.
         let structure = self.local_structure(pane, line, col);
-        // Pull the request context before mutating self further.
-        let Some((lang, path, source_line)) = self
-            .proj
-            .panes
-            .get(pane)
-            .and_then(Option::as_ref)
-            .and_then(|v| {
-                v.lsp_lang().map(|l| {
-                    (
-                        l,
-                        v.lsp_path(),
-                        v.source_line(line).unwrap_or("").to_string(),
-                    )
-                })
+        let Some(said) = self.server_says(pane, line, col) else {
+            return highlight;
+        };
+        let asked = Task::perform(said, move |text| {
+            Message::Hover(HoverMsg::Answered {
+                stamp: stamp.clone(),
+                hover_gen,
+                line,
+                col,
+                text: text.map(|text| match &structure {
+                    Some(structure) => format!("{text}\n\n```text\n{structure}\n```"),
+                    None => text,
+                }),
+                markdown: true,
             })
-        else {
-            return Task::none();
-        };
-        let client = match self.proj.link.lsp.get(lang) {
-            Some(LspSlot::Ready(c)) => c.clone(),
-            _ => return highlight,
-        };
-        // The display column, in the server's own position encoding.
-        let character = viewer::Col(col).to_offset(&source_line, client.encoding);
-        let asked = Task::perform(
-            async move { client.hover(&path, line, character).await },
-            move |result| {
-                Message::Hover(HoverMsg::Answered {
-                    stamp: stamp.clone(),
-                    hover_gen,
-                    line,
-                    col,
-                    text: result.ok().flatten().map(|text| match &structure {
-                        Some(structure) => format!("{text}\n\n```text\n{structure}\n```"),
-                        None => text,
-                    }),
-                    markdown: true,
-                })
-            },
-        );
+        });
         Task::batch([highlight, asked])
+    }
+
+    /// What the language server of `pane`'s file says of (`line`, `col`), in
+    /// markdown. `None` with no server ready to be asked.
+    pub(crate) fn server_says(
+        &self,
+        pane: usize,
+        line: usize,
+        col: usize,
+    ) -> Option<iced::futures::future::BoxFuture<'static, Option<String>>> {
+        let v = self.proj.panes.get(pane)?.as_ref()?;
+        let Some(LspSlot::Ready(client)) = self.proj.link.lsp.get(v.lsp_lang()?) else {
+            return None;
+        };
+        let client = client.clone();
+        // The display column, in the server's own position encoding.
+        let written = v.source_line(line).unwrap_or("");
+        let character = viewer::Col(col).to_offset(written, client.encoding);
+        let path = v.lsp_path();
+        Some(Box::pin(async move {
+            client.hover(&path, line, character).await.ok().flatten()
+        }))
     }
 
     pub(crate) fn on_hover_cleared(&mut self) -> Task<Message> {
@@ -583,7 +589,10 @@ impl App {
             (!explain::is_error_summary(&c.summary))
                 .then(|| crate::app::explain::shown_summary(c).into_owned())
         };
-        if let Some(word) = analyze::word_at(&v.lines, line, col) {
+        // (A document's words are words: one that is a section's title, too.)
+        let word = analyze::word_at(&v.lines, line, col)
+            .filter(|_| crate::app::documents::pointed::document_of(v).is_none());
+        if let Some(word) = word {
             // Same-file definition wins (unambiguous).
             // Same-file definition wins; a word can't say which same-name
             // overload it means, so take the first (ordinal 0).
@@ -617,10 +626,14 @@ impl App {
             // peek, which shows its whole doc comment. A module is met where
             // a line imports it: elsewhere a word like `config` is far more
             // often a local of that name than the module.
+            // (What a text defines, `set` or `type`, is a word of code.)
             if let Some(term) = self.glossary().lookup(&word)
                 && term.rel != v.rel
-                && (term.kind != crate::app::glossary::TermKind::Module
-                    || crate::app::glossary::imports_on(v.source_line(line).unwrap_or("")))
+                && match term.kind {
+                    TermKind::Module => imports_on(v.source_line(line).unwrap_or("")),
+                    TermKind::Definition => false,
+                    TermKind::Type | TermKind::Acronym => true,
+                }
             {
                 return Some(term.peek_line());
             }
@@ -693,13 +706,8 @@ impl App {
         if main.is_none() && test.is_none() {
             return Task::none();
         }
-        // Lean has no debugger.
-        let debug = self
-            .proj
-            .panes
-            .get(pane)
-            .and_then(Option::as_ref)
-            .is_none_or(|v| v.lang_key != Some("lean"));
+        let lang = self.proj.panes.get(pane).and_then(Option::as_ref);
+        let debug = crate::app::debug::has_debugger(lang.and_then(|v| v.lang_key));
         self.proj.tree_menu = None;
         self.proj.gutter_tip = None;
         self.proj.context_menu = Some(ContextMenu {
@@ -710,6 +718,7 @@ impl App {
             y: y - sy,
             insight: None,
             served: self.served(pane),
+            document: None,
             by_pointer: true,
             line_top: None,
             test,
@@ -756,6 +765,7 @@ impl App {
             y,
             insight,
             served,
+            document: self.answered_in_document(pane, line, col),
             by_pointer: true,
             line_top: None,
             test: self.test_at(pane, line + 1),
@@ -790,7 +800,7 @@ impl App {
         let Some((pane, line, col, x, y)) = self.caret_point() else {
             return Task::none();
         };
-        let Some(panes) = crate::ui::panes_rect(self) else {
+        let Some(code) = crate::ui::code_rect(self, pane) else {
             return Task::none();
         };
         let lh = self.line_height();
@@ -802,7 +812,7 @@ impl App {
         // Where its line starts: with no room below it, the menu opens
         // above the line, not over it.
         if let Some(menu) = self.proj.context_menu.as_mut() {
-            menu.line_top = Some((y - lh).max(panes.y));
+            menu.line_top = Some((y - lh).max(code.y));
         }
         // Opened from the keys, on its first row: Enter runs it. With
         // nothing chosen, Enter did nothing until ↓ was pressed.
@@ -880,47 +890,20 @@ impl App {
                 text,
                 markdown,
                 ..
+            } => self.on_hover_answered(hover_gen, line, col, text, markdown),
+            HoverMsg::InDocument {
+                hover_gen,
+                line,
+                col,
+                found,
+                text,
+                ..
             } => {
-                // The peek this text was fetched for must still be the open
-                // one; line/col stays as a cheap consistency check.
-                let open = hover_gen == self.proj.hover_gen
-                    && self
-                        .proj
-                        .hover
-                        .as_ref()
-                        .is_some_and(|h| h.line == line && h.col == col);
-                // No answer leaves the local peek shown, if there is one.
-                let Some(text) = text.filter(|_| open) else {
-                    // Asked for with the keys, and nothing to show after
-                    // all: said.
-                    if open
-                        && self.proj.hover_keyed == Some(hover_gen)
-                        && self
-                            .proj
-                            .hover
-                            .as_ref()
-                            .is_some_and(|h| !h.says_something())
-                    {
-                        self.nothing_to_peek();
-                    }
-                    return Task::none();
-                };
-                // rust-analyzer leaves an intra-doc link it could not resolve
-                // as written, `[Subscriber]`: shown as rustdoc shows it.
-                let rust = self.active_viewer().and_then(|v| v.lang_key) == Some("rust");
-                let text = match markdown && rust {
-                    true => clew_core::docs::rustdoc_links(&text),
-                    false => text,
-                };
-                let (prepared, task) = match markdown {
-                    true => self.prepare_segments(&text),
-                    false => (Vec::new(), Task::none()),
-                };
-                if let Some(h) = &mut self.proj.hover {
-                    h.text = (!markdown).then_some(text);
-                    h.prepared = prepared;
+                let open = self.peek_open(hover_gen, line, col);
+                if let Some(found) = found.filter(|_| open) {
+                    self.found_in_document(found);
                 }
-                task
+                self.on_hover_answered(hover_gen, line, col, text, true)
             }
             HoverMsg::Cleared => self.on_hover_cleared(),
             HoverMsg::Left { leave, .. } => self.on_hover_left(leave),
@@ -947,6 +930,58 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    /// Whether the peek asked for as `hover_gen` is still the open one; line
+    /// and column stay as a cheap consistency check.
+    fn peek_open(&self, hover_gen: u64, line: usize, col: usize) -> bool {
+        let hover = self.proj.hover.as_ref();
+        hover_gen == self.proj.hover_gen && hover.is_some_and(|h| h.line == line && h.col == col)
+    }
+
+    /// What was asked of the peek at (`line`, `col`) came back: shown, if it
+    /// is still the open one.
+    fn on_hover_answered(
+        &mut self,
+        hover_gen: u64,
+        line: usize,
+        col: usize,
+        text: Option<String>,
+        markdown: bool,
+    ) -> Task<Message> {
+        let open = self.peek_open(hover_gen, line, col);
+        // No answer leaves the local peek shown, if there is one.
+        let Some(text) = text.filter(|_| open) else {
+            // Asked for with the keys, and nothing to show after
+            // all: said.
+            if open
+                && self.proj.hover_keyed == Some(hover_gen)
+                && self
+                    .proj
+                    .hover
+                    .as_ref()
+                    .is_some_and(|h| !h.says_something())
+            {
+                self.nothing_to_peek();
+            }
+            return Task::none();
+        };
+        // rust-analyzer leaves an intra-doc link it could not resolve
+        // as written, `[Subscriber]`: shown as rustdoc shows it.
+        let rust = self.active_viewer().and_then(|v| v.lang_key) == Some("rust");
+        let text = match markdown && rust {
+            true => clew_core::docs::rustdoc_links(&text),
+            false => text,
+        };
+        let (prepared, task) = match markdown {
+            true => self.prepare_segments(&text),
+            false => (Vec::new(), Task::none()),
+        };
+        if let Some(h) = &mut self.proj.hover {
+            h.text = (!markdown).then_some(text);
+            h.prepared = prepared;
+        }
+        task
     }
 }
 

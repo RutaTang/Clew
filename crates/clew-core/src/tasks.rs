@@ -45,7 +45,7 @@ impl Given<'_> {
     /// `command` with these variables, each over one of its name. Its
     /// arguments and its folder are placed by what builds the command:
     /// each tool takes a program's its own way.
-    fn env_onto(&self, mut command: crate::jsrun::JsCommand) -> crate::jsrun::JsCommand {
+    pub(crate) fn env_onto(&self, mut command: crate::jsrun::JsCommand) -> crate::jsrun::JsCommand {
         for (name, value) in self.env {
             command.env.retain(|(n, _)| n != name);
             command.env.push((name.clone(), value.clone()));
@@ -87,7 +87,7 @@ fn run_with(
 }
 
 /// [`run_given`], Lean's `lake` looked for on `search`.
-fn run_task(
+pub(crate) fn run_task(
     root: &Path,
     task: &ProjectTask,
     choices: &LanguageChoices,
@@ -167,9 +167,22 @@ fn run_task(
         }
         ProjectTask::Main { .. } => {
             let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            let runs =
+                |l: &&str| crate::langtests::handles_main(l) || crate::langtests::debugs_main(l);
             let lang = crate::highlight::detect(&file)
-                .filter(|l| crate::langtests::debugs_main(l))
+                .filter(runs)
                 .ok_or_else(|| format!("{rel} has no program to run"))?;
+            // A document is compiled.
+            if crate::typeset::compiles(lang) {
+                let with = crate::typeset::With {
+                    root: &root,
+                    choices,
+                    search,
+                    given,
+                    cancel,
+                };
+                return crate::typeset::run(&file, lang, with, said);
+            }
             // A C or C++ program: built as Debug builds it (its CMake
             // target, or the file alone by the compiler), then run.
             let command = match lang {

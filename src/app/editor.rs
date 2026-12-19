@@ -287,10 +287,11 @@ impl App {
         let Some(v) = self.active_viewer() else {
             return;
         };
-        let Some((l0, _)) = v.caret else {
+        // (Of a page, which has no caret, the line it is read at.)
+        let caret = v.caret.map(|(l0, _)| l0 + 1);
+        let Some(line) = v.page_line().or(caret) else {
             return;
         };
-        let line = l0 + 1;
         let Some(here) = self.proj.history.current_loc() else {
             return;
         };
@@ -347,6 +348,7 @@ impl App {
         self.code_focused = true;
         let landing = self.proj.landing.clone();
         let centred = self.proj.centred;
+        let heading = self.proj.heading_next.take();
         let pane = self.proj.active;
         let line_height = self.line_height();
         // Same file already in the active pane: move the cursor and scroll.
@@ -371,6 +373,7 @@ impl App {
                 return self.follow_caret(opened);
             }
             v.target_line = line;
+            v.page_to(line);
             if let Some(l) = line {
                 let l0 = l.saturating_sub(1);
                 v.reveal(l0); // expand any fold hiding the jump target
@@ -389,16 +392,25 @@ impl App {
                 _ => v.scroll_offset_for(line, line_height),
             };
             v.scroll_y = y;
-            let scroll =
-                operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
+            if let Some((_, name)) = heading.filter(|(file, _)| *file == abs) {
+                v.page_to_name(&name);
+            }
+            let x = self.across_to_caret(pane);
+            let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x, y });
             return self.follow_caret(scroll);
         }
+        self.proj.heading_next = heading;
         self.load_into(pane, abs, line)
     }
 
     /// Load `abs` into `pane`, to show it at `line`: the pane's one pending
     /// open from now on, superseding any earlier one.
-    fn load_into(&mut self, pane: usize, abs: PathBuf, line: Option<usize>) -> Task<Message> {
+    pub(crate) fn load_into(
+        &mut self,
+        pane: usize,
+        abs: PathBuf,
+        line: Option<usize>,
+    ) -> Task<Message> {
         let rel = self.rel_of(&abs);
         // A go-to-def target outside the project (a dependency or stdlib source
         // the LSP resolved) would be refused by the server, whose ReadFile
@@ -506,6 +518,16 @@ impl App {
         self.proj.gone_files.insert(abs.to_path_buf());
     }
 
+    /// `abs` is read again after it was gone ([`Self::say_gone`]): in the
+    /// trail again, and no longer said to be gone.
+    pub(crate) fn back_again(&mut self, abs: &Path) {
+        if self.proj.gone_files.remove(abs)
+            && self.status == tr!("{file} is no longer there", file = self.rel_of(abs))
+        {
+            self.status.clear();
+        }
+    }
+
     /// The open of `abs` into `pane` failed, the file gone: said so, and
     /// the trail put back on the visit the pane still shows — whichever way
     /// it had stepped (a jump or Forward onto it, Back or a click in the
@@ -604,6 +626,7 @@ impl App {
             .map(|v| (v.viewport_h, v.viewport_measured, v.bounds_h));
         let mut v = Viewer::new(abs.clone(), rel, lang_key, source.clone(), lines);
         self.read_data(&mut v);
+        self.take_page_form(&mut v);
         // The view's measured height too: without it, a jump that opened
         // a file fell back to "the last line at the top", and a short
         // file's start was scrolled away again.
@@ -686,14 +709,71 @@ impl App {
         {
             return self.read_data_apart();
         }
-        if let (Some(line), Some(v)) = (target, self.proj.panes[pane].as_mut()) {
-            v.make_way_for_line(line.saturating_sub(1));
+        let heading = self.proj.heading_next.take();
+        if let Some(v) = self.proj.panes[pane].as_mut() {
+            if let Some(line) = target {
+                v.make_way_for_line(line.saturating_sub(1));
+            }
+            v.page_to(target);
+            if let Some((_, name)) = heading.filter(|(file, _)| *file == v.abs) {
+                v.page_to_name(&name);
+            }
         }
         let data = self.proj.panes[pane].as_ref().and_then(Viewer::shows_data);
         if data.is_some() {
             return self.data_opened(pane, target);
         }
-        operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y })
+        let x = match target {
+            Some(_) => self.across_to_caret(pane),
+            None => 0.0,
+        };
+        operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x, y })
+    }
+
+    /// How far across `pane`'s code is scrolled for its caret to be in view:
+    /// not at all where the line's start shows it too, as it is where it does
+    /// already, else with the caret a third of the way across. A paragraph of
+    /// a document is often one line, hundreds of characters long: what was
+    /// jumped to in it, or stepped to, stood out of sight.
+    pub(crate) fn across_to_caret(&mut self, pane: usize) -> f32 {
+        let x = self.across(pane).unwrap_or(0.0);
+        if let Some(v) = self.proj.panes[pane].as_mut() {
+            v.scroll_x = x;
+        }
+        x
+    }
+
+    fn across(&self, pane: usize) -> Option<f32> {
+        use unicode_width::UnicodeWidthChar;
+        /// How much of what begins at the caret is in view with it.
+        const WITH: usize = 12;
+        let v = self.proj.panes[pane].as_ref().filter(|v| v.shows_lines())?;
+        let (line, col) = v.caret?;
+        let narrow = self.code_column();
+        // (As short as most lines are, it is in view: not measured.)
+        let code = ui::code_rect(self, pane)?;
+        let mut x = 0.0;
+        let mut at = 0;
+        for c in v.source_line(line)?.chars() {
+            if at >= col {
+                break;
+            }
+            let wide = c.width() == Some(2);
+            at += if c == '\t' { 4 } else { 1 };
+            x = match wide {
+                true => x + self.font_size,
+                false => x + if c == '\t' { 4.0 } else { 1.0 } * narrow,
+            };
+        }
+        let room = crate::editor::codeview::code_room;
+        let room = room(code.width, narrow, self.font_size, self.show_minimap).max(narrow);
+        let with = (WITH as f32 * narrow).min(room / 2.0);
+        let seen = |from: f32| x >= from && x + with <= from + room;
+        Some(match () {
+            _ if seen(0.0) => 0.0,
+            _ if seen(v.scroll_x) => v.scroll_x,
+            _ => (x - room / 3.0).max(0.0),
+        })
     }
 
     /// Off-thread re-highlight + git-info tasks for a file's current source,
@@ -959,6 +1039,7 @@ impl App {
         };
         v.set_inactive_lines(dimmed);
         v.highlighted = true;
+        self.take_page_form(&mut v);
         // The view's measured height too: without it, a jump that opened
         // a file fell back to "the last line at the top", and a short
         // file's start was scrolled away again.
@@ -1446,11 +1527,15 @@ impl App {
     /// place (the diff view closing, the markdown source shown again, time
     /// travel left): a fresh scrollable starts at the top and reports it,
     /// which would overwrite the offsets the viewer keeps. Captured here,
-    /// before that report can arrive.
+    /// before that report can arrive. So is the place a page is read at.
     pub(crate) fn restore_code_scroll(&self, pane: usize) -> Task<Message> {
         let Some(v) = self.proj.panes.get(pane).and_then(Option::as_ref) else {
             return Task::none();
         };
+        if v.shows_page().is_some() {
+            let seen = v.page.seen.get();
+            return ui::scroll_page_to(ui::doc_scroll_id(pane), seen.top, seen.into);
+        }
         operation::scroll_to(
             ui::code_scroll_id(pane),
             AbsoluteOffset {
@@ -1705,7 +1790,8 @@ impl App {
         // Duplicate the current file for side-by-side reading.
         self.proj.panes[1] = self.proj.panes[0].clone();
         self.proj.active = 1;
-        Task::none()
+        // As far down it as it was read: its view is a new one, at the top.
+        self.restore_code_scroll(1)
     }
 
     /// Close `pane` of a split, by its own ×: the other is kept, whichever
@@ -1781,15 +1867,7 @@ impl App {
             if let Some(anchor) = self.proj.walk.pending_anchor.as_mut() {
                 anchor.pane = 0;
             }
-            if let Some(v) = self.proj.panes[0].as_ref() {
-                moved = operation::scroll_to(
-                    ui::code_scroll_id(0),
-                    AbsoluteOffset {
-                        x: v.scroll_x,
-                        y: v.scroll_y,
-                    },
-                );
-            }
+            moved = self.restore_code_scroll(0);
         }
         self.proj.active = 0;
         // The margin is back, beside the pane left: its card is of
@@ -1829,6 +1907,7 @@ impl App {
             v.caret = Some(head);
             self.selecting = true;
             self.reader_moved_caret(pane);
+            self.source_pressed();
         }
         let follow = self.follow_caret(Task::none());
         Task::batch([follow, self.sync_reading_context()])
@@ -1940,10 +2019,12 @@ impl App {
             .enumerate()
             .filter_map(|(pane, v)| {
                 let v = v.as_ref()?;
-                let (x, y) = (v.scroll_x, v.scroll_y);
-                (x > 0.0 || y > 0.0).then(|| {
-                    operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x, y })
-                })
+                let seen = v.page.seen.get();
+                let scrolled = match v.shows_page() {
+                    Some(_) => seen.top > 0 || seen.into > 0.0,
+                    None => v.scroll_x > 0.0 || v.scroll_y > 0.0,
+                };
+                scrolled.then(|| self.restore_code_scroll(pane))
             })
             .collect();
         (!scrolls.is_empty()).then(|| Task::batch(scrolls))
@@ -2022,6 +2103,9 @@ impl App {
     /// caret going as far, so it stays where it was on the screen; at the
     /// end it goes to the last line (the first, scrolling up).
     pub(crate) fn scroll_pages(&mut self, pages: i32) -> Task<Message> {
+        if let Some(task) = self.scroll_page_on_screen(ui::Scroll::Views(pages as f32)) {
+            return task;
+        }
         let line_height = self.line_height();
         if self.active_viewer().is_none() {
             return Task::none();
@@ -2035,6 +2119,9 @@ impl App {
     pub(crate) fn scroll_rows(&mut self, by: i64) -> Task<Message> {
         let pane = self.proj.active;
         let line_height = self.line_height();
+        if let Some(task) = self.scroll_page_on_screen(ui::Scroll::By(by as f32 * line_height)) {
+            return task;
+        }
         let Some(v) = self.active_viewer_mut() else {
             return Task::none();
         };
@@ -2172,8 +2259,13 @@ impl App {
     /// Where `abs`'s functions and methods start and end (0-based; the end
     /// `usize::MAX` when not known): what Skim folds. From the file's own
     /// outline when it is open — which knows where each ends — else from
-    /// the project's index, which knows where each starts.
+    /// the project's index, which knows where each starts. A document's: its
+    /// proofs, and the text of its sections.
     pub(crate) fn skim_lines(&self, abs: &Path) -> Vec<(usize, usize)> {
+        if highlight::is_document(abs) {
+            let open = self.proj.panes.iter().flatten().find(|v| v.abs == abs);
+            return open.map_or_else(Vec::new, |v| v.bodies.clone());
+        }
         let open = self
             .proj
             .panes
@@ -2298,6 +2390,12 @@ impl App {
         };
         v.caret = Some((line, col));
         v.extend_visual();
+        // The block a match is in, marked — or the source, which has what
+        // the page has not.
+        if v.shows_page().is_some() {
+            v.target_line = Some(line + 1);
+            v.page_to(Some(line + 1));
+        }
         if let Some(doc) = v.shows_cells().cloned() {
             // Notebook: the view can't paint per-match highlights, so point at
             // the owning cell instead — estimated scroll plus the target ring.
@@ -2314,7 +2412,8 @@ impl App {
         }
         let y = v.scroll_y;
         self.reader_moved_caret(pane);
-        let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x: 0.0, y });
+        let x = self.across_to_caret(pane);
+        let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x, y });
         self.follow_caret(scroll)
     }
 
@@ -2325,6 +2424,13 @@ impl App {
         use codeview::{Hl, HlKind};
         let mut out = Vec::new();
         if pane != self.proj.active {
+            // The word its PDF beside it is read at.
+            out.extend(self.word_beside(pane).map(|(line, (col0, col1))| Hl {
+                line,
+                col0,
+                col1,
+                kind: HlKind::Beside,
+            }));
             return out;
         }
 
@@ -2512,6 +2618,12 @@ impl App {
                     self.invalidate_hover();
                 }
                 if let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) {
+                    // A PDF sent to another place of it is not where it was,
+                    // though its view says so once more on the way.
+                    let past = v.media.as_mut().is_some_and(|m| m.is_past(offset.y));
+                    if past {
+                        return Task::none();
+                    }
                     // The height last measured, not `viewport_h`: a resize
                     // raises that to the window's height, a guess, and the
                     // real one after it read as the view shrinking.
@@ -2565,6 +2677,11 @@ impl App {
                 if pane == 0 || self.proj.split {
                     self.proj.active = pane;
                 }
+                // The keys scroll a page, pressed beside its blocks too, and
+                // a PDF's.
+                if self.pages_on_screen().is_some() {
+                    self.code_focused = true;
+                }
                 Task::none()
             }
             EditorMsg::PictureDecoded { id, picture } => {
@@ -2582,6 +2699,8 @@ impl App {
                 Task::none()
             }
             EditorMsg::MediaRoom { pane, room } => self.on_media_room(pane, room),
+            EditorMsg::Sync(msg) => self.on_sync(msg),
+            EditorMsg::LookedUp { answer, .. } => self.on_looked_up(*answer),
             EditorMsg::Data(pane, msg) => self.on_data(pane, msg),
             EditorMsg::DataRead { id, data } => self.on_data_read(id, data),
             EditorMsg::TextRead { abs, source, data } => self.on_text_read(&abs, &source, data),
@@ -2615,7 +2734,7 @@ impl App {
                 self.on_minimap_scrolled(pane, fraction)
             }
             EditorMsg::ReaderScrolled(pane) => {
-                self.reader_moved_caret(pane);
+                self.on_reader_scrolled(pane);
                 Task::none()
             }
             EditorMsg::SelectAll => self.on_select_all(),
@@ -2743,6 +2862,9 @@ impl App {
             EditorMsg::FoldAll(collapse) => self.fold_all(collapse),
             EditorMsg::FoldHere => self.fold_toggle_at_cursor(),
             EditorMsg::GotoLineNumber(line) => {
+                if self.pdf_on_screen().is_some() {
+                    return self.go_to_pdf_page(line);
+                }
                 let Some(v) = self.active_viewer() else {
                     return Task::none();
                 };
@@ -2776,11 +2898,17 @@ impl App {
                 }
                 Task::none()
             }
+            EditorMsg::PageMade { abs, of, page } => self.on_page_made(&abs, &of, &page),
+            EditorMsg::PagePressed { pane, item } => self.on_page_pressed(pane, item),
+            EditorMsg::PageLink { pane, url } => self.on_page_link(pane, url),
             EditorMsg::ToggleMarkdownSource(pane) => {
                 let line_height = self.line_height();
                 let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) else {
                     return Task::none();
                 };
+                if v.notebook.is_none() {
+                    return self.turn_page(pane);
+                }
                 v.show_source = !v.show_source;
                 // A notebook's cells and its script are one text: the other
                 // view opens where this one was read — the cell at the top
@@ -2826,13 +2954,7 @@ impl App {
                         lsp,
                     ]);
                 }
-                // Back to the source: its code view is built anew in the
-                // rendered document's place, so it is put back where it was.
-                if v.show_source {
-                    self.restore_code_scroll(pane)
-                } else {
-                    Task::none()
-                }
+                Task::none()
             }
         }
     }

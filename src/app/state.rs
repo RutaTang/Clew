@@ -252,6 +252,10 @@ pub struct DebugState {
     /// as the run is there. Said only on the status line, it was gone in
     /// under half a second, and the reader took it that pricing.py ran.
     pub ran_for: Option<String>,
+    /// The page over the code as the run was started, by the names it goes
+    /// by: what a document's run makes is shown to a reader who is still
+    /// there, and to one who is not it is not (`App::show_made_pdf`).
+    pub ran_over: Option<&'static [&'static str]>,
     /// Watch expressions (persist across stops/sessions).
     pub watches: Vec<String>,
     /// The add-watch input box.
@@ -393,6 +397,7 @@ pub struct ParkedDebug {
     pub lifted_bp: Option<std::path::PathBuf>,
     pub said: Option<String>,
     pub ran_for: Option<String>,
+    pub ran_over: Option<&'static [&'static str]>,
     pub trail_fns: std::collections::HashSet<(std::path::PathBuf, String)>,
     pub hover_safe: bool,
     pub child_started: Option<u64>,
@@ -1046,15 +1051,15 @@ pub struct ExplainState {
     /// The file/folder whose explanation overlay is open (Cmd+click a tree node).
     pub view: Option<explain::Node>,
     /// The open explanation's content, prepared as ordered segments (markdown
-    /// pre-parsed; math/mermaid keyed to rendered SVGs) — either the node's
+    /// pre-parsed; diagrams keyed to rendered SVGs) — either the node's
     /// summary or a function's block detail (see `showing_detail`).
     pub prepared: Vec<PreparedSeg>,
-    /// Rendered math/mermaid SVGs, keyed by content hash — a session cache shared
+    /// Rendered mermaid SVGs, keyed by content hash — a session cache shared
     /// across every explanation, backed on disk by `svg/` in the project's
     /// derived-artifact directory (`clew_core::derived::dir`, in clew's own data
     /// directory — never inside the project).
     pub svgs: HashMap<u64, ExplainSvg>,
-    /// Math/mermaid sources the renderer could not draw this session, keyed
+    /// Mermaid sources the renderer could not draw this session, keyed
     /// like `svgs`, with the reason. They show as their source text, and are
     /// not handed to the renderer again until the next session.
     pub svg_failed: HashMap<u64, String>,
@@ -1212,7 +1217,7 @@ pub enum ConnectionTest {
 }
 
 /// The gutter line the pointer rests on (0-based, in pane `pane`), where
-/// in the window it is, and whether it has rested long enough for its tip
+/// in the window its row begins, and whether it has rested long enough for its tip
 /// (`shown`) — a breakpoint's condition, the reader's note: the dot and the
 /// ribbon said neither, a condition was read only by opening its dialog again.
 #[derive(Debug, Clone, PartialEq)]
@@ -1975,17 +1980,23 @@ pub struct App {
     pub keymap_notice: Option<String>,
     /// Show LSP inlay hints (inferred types, parameter names) inline.
     pub show_inlay_hints: bool,
+    /// Have a document's source and the PDF made of it, side by side, each be
+    /// where the other is (`app::documents::sync`).
+    pub sync_pdf: bool,
     /// Math Notation: Lean's goals and statements drawn as mathematics
     /// (`app::leanmath`), not as Lean writes them.
     pub show_lean_math: bool,
     /// The formulas drawn for them so far.
     pub(crate) lean_math: crate::app::leanmath::LeanMath,
-    /// The formulas of the markdown files read, typeset (`app::docmath`).
-    pub(crate) doc_math: crate::app::docmath::DocMath,
+    /// The formulas in what is read, typeset (`app::formulas`).
+    pub(crate) formulas: crate::app::formulas::Formulas,
     /// Show the code minimap on the right edge of the editor.
     pub show_minimap: bool,
     /// How a data file of each kind was last shown: the next one opens so.
     pub data_forms: HashMap<crate::editor::data::Origin, crate::editor::data::Form>,
+    /// The languages whose files were last read as their pages, not as
+    /// their source (`app::pages`): the next one opens so.
+    pub(crate) read_as_pages: HashSet<&'static str>,
     /// The caret line's blame past its end (the View menu's "Inline
     /// blame"). Off as the design has it: when a function last changed is
     /// the margin's note, and History's.
@@ -2587,6 +2598,9 @@ pub struct ProjectSession {
     /// Bumped whenever a job changes `import_graph`'s edges, so view work
     /// derived from them is memoized by it.
     pub import_graph_rev: u64,
+    /// The project's documents as the index and the import graph have them,
+    /// with what was read of them (`App::documents`).
+    pub documents: std::cell::RefCell<Option<crate::app::documents::around::Kept>>,
     /// Bumped whenever a job changes which project files some file imports:
     /// what `ImportGraph::scope_map` gives the call graph
     /// (`imports::Applied::scope_changed`). External and unresolved imports,
@@ -2748,6 +2762,8 @@ pub struct ProjectSession {
     pub tree_menu: Option<TreeMenu>,
     /// The menu a right-click in a data file opened.
     pub data_menu: Option<crate::app::data::DataMenu>,
+    /// The documents in the panes, with the PDFs made of them.
+    pub sync: crate::app::documents::sync::Sync,
     /// When set, the active pane shows this file's diff against `HEAD`.
     pub diff: Option<DiffState>,
     /// The diff load in flight: its request stamp and the file. A second
@@ -2995,6 +3011,9 @@ pub struct ProjectSession {
     /// The landing a jump to a definition or a symbol asks for, taken by
     /// the open it makes next (`open_file`).
     pub landing_next: Option<(PathBuf, usize, LandingAt)>,
+    /// The heading a link names of the file it opens, by the name it goes
+    /// by there: gone to once the file is open.
+    pub heading_next: Option<(PathBuf, String)>,
     /// The jump being made brings its place to the middle of the view
     /// ([`crate::viewer::Viewer::scroll_offset_centring`]) — "center the
     /// view on parse_config", said — not near its top, as a jump does:
@@ -3019,6 +3038,9 @@ pub struct ProjectSession {
     pub call_for: Option<explain::Node>,
     /// Why there is no tree for that function, when there is none.
     pub call_why: Option<callgraph::NoTree>,
+    /// The call graph ([`ProjectCallsState::graph_rev`]) a document's tree
+    /// was read from, or was not found in.
+    pub call_rev: u64,
     /// The rows open in the tree being traced again, for the one that
     /// replaces it ([`callgraph::CallTree::reopen`]).
     pub call_reopen: Vec<Vec<callgraph::Key>>,
@@ -3372,6 +3394,7 @@ impl Default for ProjectSession {
             structure_dirty: Default::default(),
             import_graph: Default::default(),
             import_graph_rev: Default::default(),
+            documents: Default::default(),
             import_scope_rev: Default::default(),
             import_work: Default::default(),
             import_tree: Default::default(),
@@ -3423,6 +3446,7 @@ impl Default for ProjectSession {
             tree_menu_for: None,
             tree_menu: None,
             data_menu: None,
+            sync: Default::default(),
             diff: Default::default(),
             diff_pending: Default::default(),
             diff_refresh: None,
@@ -3501,6 +3525,7 @@ impl Default for ProjectSession {
             goto_schema: None,
             landing: None,
             landing_next: None,
+            heading_next: None,
             centred: None,
             centred_next: None,
             call_graph: Default::default(),
@@ -3508,6 +3533,7 @@ impl Default for ProjectSession {
             call_follow: Default::default(),
             call_for: Default::default(),
             call_why: Default::default(),
+            call_rev: 0,
             call_reopen: Default::default(),
             call_settle: Default::default(),
             call_retries: Default::default(),
@@ -3777,6 +3803,8 @@ pub struct ProjectLink {
     pub lsp_log: Option<LspLogTail>,
     /// Documents already sent to a server via didOpen.
     pub lsp_opened: HashSet<PathBuf>,
+    /// The main file Typst's server was last told of (`App::sync_typst_main`).
+    pub typst_main: Option<crate::app::documents::whole::Told>,
     /// Documents already sent to the server run beside their language's
     /// main one (`python.also`, see [`crate::app::lsp::ALSO`]).
     pub lsp_opened_also: HashSet<PathBuf>,

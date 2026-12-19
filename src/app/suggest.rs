@@ -135,11 +135,12 @@ impl App {
         };
         self.proj.suggest_asked = Some(key.clone());
         let prompt = self.suggest_prompt();
+        let system = self.about_the_project(SUGGEST_SYSTEM);
         let ai = self.ai_client();
         let stamp = self.stamp();
         Task::perform(
             async move {
-                ai.complete(cfg, crate::app::usage::SUGGEST, SUGGEST_SYSTEM, prompt, 300)
+                ai.complete(cfg, crate::app::usage::SUGGEST, &system, prompt, 300)
                     .await
             },
             move |result| {

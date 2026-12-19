@@ -343,7 +343,7 @@ pub(crate) fn names_trail_stops(kind: &str) -> bool {
             | "interface"
             | "type"
             | "inductive"
-    )
+    ) || clew_core::passages::is_passage(kind)
 }
 
 /// How many of the files read lately lead the file finder with nothing typed.
@@ -367,6 +367,15 @@ impl App {
         col: usize,
         kind: GotoKind,
     ) -> Task<Message> {
+        // In a document, where a name leads Clew knows itself.
+        let known = match kind {
+            GotoKind::Definition => self.go_in_document(pane, line, col),
+            GotoKind::References => self.uses_in_document(pane, line, col),
+            GotoKind::TypeDefinition | GotoKind::Implementation => None,
+        };
+        if let Some(known) = known {
+            return known;
+        }
         // A table or a column of the project's schema: where it is made.
         // In SQL, which has no server of its own here, that is the answer;
         // elsewhere (a name in a string of SQL) when the server has none.
@@ -498,9 +507,16 @@ impl App {
         col: usize,
         lang: Option<&'static str>,
     ) -> Task<Message> {
-        let found = self.definitions_by_name(pane, line, col);
+        // A document's words are words, not names: what one stands for has
+        // been looked up ([`App::way_in_document`]).
+        let viewer = self.proj.panes.get(pane).and_then(Option::as_ref);
+        let document = viewer.is_some_and(|v| clew_core::highlight::is_document(&v.abs));
+        let found = match document {
+            true => None,
+            false => self.definitions_by_name(pane, line, col),
+        };
         let Some((word, targets)) = found else {
-            self.status = match lang {
+            self.status = match lang.filter(|_| !document) {
                 Some(lang) => tr!(
                     "No {language} server ready",
                     language = crate::app::languages::language_name(lang)
