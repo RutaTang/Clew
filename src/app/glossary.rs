@@ -1,8 +1,8 @@
 //! The project glossary: the names a reader keeps meeting — the project's
-//! types, its modules and folders, its acronyms — each with a one-line
-//! definition, so a term can be looked up where it is met (the hover peek)
-//! or browsed as a whole (the Glossary page) without hunting for the
-//! declaration first.
+//! types, its modules and folders, its acronyms, what a paper's or a book's
+//! definitions define — each with a one-line definition, so a term can be
+//! looked up where it is met (the hover peek) or browsed as a whole (the
+//! Glossary page) without hunting for the declaration first.
 //!
 //! Definitions are the project's own words, never invented: a type's comes
 //! from the author's doc comment (the API-docs index, as the DOCS tab shows
@@ -10,10 +10,13 @@
 //! Protocol (DAP)" or "LSP (Language Server Protocol)", the initials
 //! matching — and a module's from its own doc comment (Rust's `//!`, a
 //! Python docstring), else, like a folder's, from clew's cached explanation
-//! of it (Explain All). A name with none of these is not a
-//! term — a glossary is definitions, and the DOCS tab already lists every
-//! declaration. An all-caps name is no acronym by itself: `MAX` and
+//! of it (Explain All). What a LaTeX or a Typst text defines it says in a
+//! sentence of its own ([`clew_core::passages::terms`]). A name with none of
+//! these is not a term — a glossary is definitions, and the DOCS tab already
+//! lists every declaration. An all-caps name is no acronym by itself: `MAX` and
 //! `SYSTEM` are constants.
+
+use std::ops::Range;
 
 use crate::app::prelude::*;
 use crate::*;
@@ -27,6 +30,8 @@ pub(crate) enum TermKind {
     Module,
     /// An abbreviation the docs spell out (`DAP`: Debug Adapter Protocol).
     Acronym,
+    /// What a definition of a text defines.
+    Definition,
 }
 
 impl TermKind {
@@ -36,6 +41,7 @@ impl TermKind {
             TermKind::Type => tr!("Types"),
             TermKind::Module => tr!("Modules"),
             TermKind::Acronym => tr!("Acronyms"),
+            TermKind::Definition => tr!("Definitions"),
         }
     }
 }
@@ -87,6 +93,8 @@ pub(crate) const FOLDER_BADGE: &str = tr_noop!("folder");
 /// The badge of a module's term (a file's), and of an acronym's.
 pub(crate) const MODULE_BADGE: &str = tr_noop!("module");
 pub(crate) const ACRONYM_BADGE: &str = tr_noop!("acronym");
+/// The badge of what a text defines.
+pub(crate) const DEFINITION_BADGE: &str = clew_core::passages::kind::DEFINITION;
 
 impl Term {
     /// Whether the term names a folder (defined by its explanation), which
@@ -96,11 +104,13 @@ impl Term {
     }
 
     /// The badge as the Glossary page shows it: a word of clew's own
-    /// (module, acronym, folder) in the reader's language; a declaration's
-    /// kind (`struct`, `enum`) as the code spells it.
+    /// (module, folder) in the reader's language; a declaration's kind
+    /// (`struct`, `enum`) as the code spells it. Nothing for an acronym or
+    /// a definition, which the heading it is listed under says it is.
     pub(crate) fn shown_badge(&self) -> &str {
         match self.badge.as_str() {
-            MODULE_BADGE | ACRONYM_BADGE | FOLDER_BADGE => crate::i18n::lookup(&self.badge),
+            ACRONYM_BADGE | DEFINITION_BADGE => "",
+            MODULE_BADGE | FOLDER_BADGE => crate::i18n::lookup(&self.badge),
             _ => &self.badge,
         }
     }
@@ -124,12 +134,16 @@ impl Term {
 /// Longest definition kept, in characters; longer ones are cut with an ellipsis.
 pub(crate) const MAX_DEFINITION_CHARS: usize = 160;
 
+/// [`MAX_DEFINITION_CHARS`] of a text's: its sentence says what the term is,
+/// on which conditions, at its end too.
+const MAX_STATED_CHARS: usize = 320;
+
 /// The glossary of one project, derived from its docs index and its
 /// explanation cache (see the module doc). Rebuilt by `App::glossary` when
 /// either changes.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Glossary {
-    /// Every term, sorted by name (case-insensitively) then by file.
+    /// Every term, sorted by name (by its letters, case aside) then by file.
     terms: Vec<Term>,
     /// Name → index into `terms` for the names defined exactly once; a name
     /// two declarations share is ambiguous and is not looked up.
@@ -149,6 +163,22 @@ impl Glossary {
         root: Option<&Path>,
     ) -> Self {
         let mut terms: Vec<Term> = Vec::new();
+        for file in files {
+            terms.extend(file.terms.iter().map(|term| {
+                let (kind, badge) = match term.acronym {
+                    true => (TermKind::Acronym, ACRONYM_BADGE),
+                    false => (TermKind::Definition, DEFINITION_BADGE),
+                };
+                Term {
+                    name: term.name.clone(),
+                    kind,
+                    badge: badge.into(),
+                    rel: file.rel.clone(),
+                    line: term.line,
+                    definition: capped(&term.said, MAX_STATED_CHARS),
+                }
+            }));
+        }
         // Files whose own doc defined their module: the author's words win
         // over an explanation of the same file.
         let mut self_documented: HashSet<&str> = HashSet::new();
@@ -186,8 +216,15 @@ impl Glossary {
             // The cache is a hash map: order the walk so the glossary is the
             // same one for the same project every time it is built.
             nodes.sort_by(|a, b| a.0.path().cmp(b.0.path()));
+            // A text's file is no module, nor is a folder of nothing else:
+            // the chapters of a book are no words of it.
+            let of_code = folders_of_code(nodes.iter().map(|(node, _)| *node));
             for (node, cached) in nodes {
-                if explain::is_error_summary(&cached.summary) {
+                let is_module = match node {
+                    explain::Node::Folder(folder) => of_code.contains(folder.as_path()),
+                    _ => !clew_core::highlight::is_document(node.path()),
+                };
+                if !is_module || explain::is_error_summary(&cached.summary) {
                     continue;
                 }
                 let Ok(rel) = node.path().strip_prefix(root) else {
@@ -214,10 +251,14 @@ impl Glossary {
                 });
             }
         }
+        // (By its letters: `(partial) order` is found under P.)
+        let letters = |name: &str| {
+            let bare = name.trim_start_matches(|c: char| !c.is_alphanumeric());
+            bare.to_lowercase()
+        };
         terms.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
+            letters(&a.name)
+                .cmp(&letters(&b.name))
                 .then_with(|| a.name.cmp(&b.name))
                 .then_with(|| a.rel.cmp(&b.rel))
                 .then_with(|| a.line.cmp(&b.line))
@@ -255,6 +296,48 @@ impl Glossary {
     /// The term `name` names, when the project defines exactly one.
     pub(crate) fn lookup(&self, name: &str) -> Option<&Term> {
         self.unique.get(name).map(|&i| &self.terms[i])
+    }
+
+    /// The term written over byte `at` of `line`, a line of the text `rel`,
+    /// and the bytes it is written in: the longest, in the plural too. Where
+    /// the project defines it more than once, the one `rel` does.
+    pub(crate) fn written_at(
+        &self,
+        line: &str,
+        at: usize,
+        rel: &str,
+    ) -> Option<(Range<usize>, &Term)> {
+        let small = Some(line.to_lowercase()).filter(|small| small.len() == line.len())?;
+        let mut found: Vec<(Range<usize>, &Term)> = Vec::new();
+        for term in &self.terms {
+            let (text, name) = match term.kind {
+                TermKind::Acronym => (line, term.name.clone()),
+                TermKind::Definition => (small.as_str(), term.name.to_lowercase()),
+                _ => continue,
+            };
+            let mut places = text
+                .match_indices(&name)
+                .map(|(from, _)| from..from + name.len());
+            let Some(place) = places.find_map(|place| {
+                let place = as_a_word(text, place)?;
+                place.contains(&at).then_some(place)
+            }) else {
+                continue;
+            };
+            let longest = found.first().map_or(0, |(place, _)| place.len());
+            if place.len() > longest {
+                found.clear();
+            }
+            if place.len() >= longest {
+                found.push((place, term));
+            }
+        }
+        let here = found.iter().position(|(_, term)| term.rel == rel);
+        match (here, found.len()) {
+            (Some(here), _) => Some(found.swap_remove(here)),
+            (None, 1) => found.pop(),
+            _ => None,
+        }
     }
 
     /// Every term, in listing order.
@@ -310,6 +393,57 @@ impl Glossary {
     }
 }
 
+/// `place` of `text`, with the `s` of its plural, where words are not what
+/// it is a part of: not the `set` of `reset`, of `\setup` or of
+/// `\begin{set}`.
+fn as_a_word(text: &str, place: Range<usize>) -> Option<Range<usize>> {
+    // (Chinese and Japanese are written without spaces.)
+    let joins = |c: char| c.is_alphanumeric() && (c as u32) < 0x2E80;
+    let (before, name, after) = (
+        &text[..place.start],
+        &text[place.clone()],
+        &text[place.end..],
+    );
+    let (first, last) = (name.chars().next()?, name.chars().next_back()?);
+    let in_a_word = joins(first) && before.ends_with(joins);
+    let of_a_command = before.ends_with(['\\', '#', '@'])
+        || ["\\begin{", "\\end{"]
+            .iter()
+            .any(|mark| before.ends_with(mark));
+    if in_a_word || of_a_command {
+        return None;
+    }
+    let ends = |after: &str| !joins(last) || !after.starts_with(joins);
+    let plural = ["", "s", "es"]
+        .into_iter()
+        .find(|plural| after.strip_prefix(plural).is_some_and(ends))?;
+    Some(place.start..place.end + plural.len())
+}
+
+/// The folders `explained` has files of code under.
+fn folders_of_code<'a>(explained: impl Iterator<Item = &'a explain::Node>) -> HashSet<&'a Path> {
+    let mut of_code = HashSet::new();
+    let mut of_text: HashSet<&Path> = HashSet::new();
+    let mut folders: Vec<&Path> = Vec::new();
+    for node in explained {
+        match node {
+            explain::Node::File(file) => {
+                let of = match clew_core::highlight::is_document(file) {
+                    true => &mut of_text,
+                    false => &mut of_code,
+                };
+                of.extend(file.ancestors().skip(1));
+            }
+            explain::Node::Folder(folder) => folders.push(folder),
+            _ => {}
+        }
+    }
+    // (A folder none of whose files is explained: told by nothing.)
+    folders.retain(|folder| !of_text.contains(folder));
+    of_code.extend(folders);
+    of_code
+}
+
 /// Walk `item` and its children (a nested class, an impl's associated
 /// types) for the terms they define.
 fn collect_items(
@@ -348,119 +482,13 @@ fn collect_items(
     }
 }
 
-/// The words that may sit inside a spelled-out acronym without a letter of
-/// their own ("Bring Your Own Key", "Line of Business").
-const ACRONYM_FILLERS: &[&str] = &["of", "and", "the", "for", "to", "in", "on", "a", "an", "&"];
-
 /// Every acronym `doc` spells out, with its expansion: "Long Form (ABBR)" or
 /// "ABBR (Long Form)", where the long form's initials are the acronym's
 /// capitals in order (filler words aside). "The debugger (DAP)" spells
 /// nothing out; neither does "UI (it goes in the status bar)".
 pub(crate) fn acronyms_in(doc: &str) -> Vec<(String, String)> {
-    let flat = strip_inline_markup(&doc.split_whitespace().collect::<Vec<_>>().join(" "));
-    let mut found: Vec<(String, String)> = Vec::new();
-    let mut rest = flat.as_str();
-    let mut before = String::new();
-    while let Some(open) = rest.find('(') {
-        let Some(len) = rest[open..].find(')') else {
-            break;
-        };
-        let head = &rest[..open];
-        let inner = rest[open + 1..open + len].trim();
-        before.push_str(head);
-        let words_before: Vec<&str> = before.split_whitespace().collect();
-        // "Long Form (ABBR)".
-        if is_acronym(inner)
-            && let Some(long) = spelled_out(inner, &words_before, true)
-        {
-            found.push((inner.to_string(), long));
-        }
-        // "ABBR (Long Form)".
-        if let Some(abbr) = words_before
-            .last()
-            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-            && is_acronym(abbr)
-        {
-            let words: Vec<&str> = inner.split_whitespace().collect();
-            if let Some(long) = spelled_out(abbr, &words, false)
-                && long.split_whitespace().count() == words.len()
-            {
-                found.push((abbr.to_string(), long));
-            }
-        }
-        before.push_str(&rest[open..open + len + 1]);
-        rest = &rest[open + len + 1..];
-    }
-    found
-}
-
-/// The words of `words` that spell `abbr` out: its capitals are the initials
-/// of consecutive words, fillers aside — the last words when `from_end`
-/// ("Long Form (ABBR)"), the first otherwise ("ABBR (Long Form)").
-fn spelled_out(abbr: &str, words: &[&str], from_end: bool) -> Option<String> {
-    let letters: Vec<char> = abbr
-        .chars()
-        .filter(|c| c.is_ascii_uppercase())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    let clean = |w: &str| {
-        w.trim_matches(|c: char| !(c.is_alphanumeric() || c == '-' || c == '&'))
-            .to_string()
-    };
-    let mut taken: Vec<String> = Vec::new();
-    let mut want = letters.len();
-    let ordered: Vec<&str> = if from_end {
-        words.iter().rev().copied().collect()
-    } else {
-        words.to_vec()
-    };
-    for w in ordered {
-        if want == 0 {
-            break;
-        }
-        let word = clean(w);
-        // A hyphenated word gives an initial per part ("Just-In-Time").
-        let parts: Vec<&str> = word.split('-').filter(|p| !p.is_empty()).collect();
-        let initials: Vec<char> = parts
-            .iter()
-            .filter_map(|p| p.chars().next())
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        let needed: Vec<char> = if from_end {
-            letters[want.saturating_sub(initials.len())..want].to_vec()
-        } else {
-            let done = letters.len() - want;
-            letters[done..(done + initials.len()).min(letters.len())].to_vec()
-        };
-        if !initials.is_empty() && initials == needed {
-            want -= initials.len();
-            taken.push(word);
-        } else if !taken.is_empty() && ACRONYM_FILLERS.contains(&word.to_lowercase().as_str()) {
-            taken.push(word);
-        } else {
-            return None;
-        }
-    }
-    if want != 0 {
-        return None;
-    }
-    if from_end {
-        taken.reverse();
-    }
-    Some(taken.join(" "))
-}
-
-/// Whether `name` is shaped like an acronym: two to eight characters, all
-/// upper case letters or digits, at least two letters (`LSP`, `DAP`,
-/// `HTTP2`; not `A`, `V2`, `MAX_LEN`). The shape alone makes no term: it is
-/// only an acronym where the docs spell it out ([`acronyms_in`]).
-pub(crate) fn is_acronym(name: &str) -> bool {
-    let n = name.chars().count();
-    (2..=8).contains(&n)
-        && name
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        && name.chars().filter(char::is_ascii_uppercase).count() >= 2
+    let flat = doc.split_whitespace().collect::<Vec<_>>().join(" ");
+    clew_core::acronyms::spelled_in(&strip_inline_markup(&flat))
 }
 
 /// The one-line definition in `doc` (markdown: a doc comment or an
@@ -527,24 +555,27 @@ pub(crate) fn definition_of(doc: &str) -> Option<String> {
     if first.is_empty() {
         return None;
     }
-    let n = first.chars().count();
-    Some(if n > MAX_DEFINITION_CHARS {
-        let cut: String = first.chars().take(MAX_DEFINITION_CHARS - 1).collect();
-        // At the end of a word, where its last half has one: cut where the
-        // count fell, "and, thro…" read as a word of the author's.
-        let whole = first
-            .chars()
-            .take(MAX_DEFINITION_CHARS)
-            .collect::<String>()
-            .rfind(char::is_whitespace)
-            .filter(|&at| at >= cut.len() / 2)
-            .map_or(cut.as_str(), |at| &cut[..at]);
-        // Nor on a mark that only led to what was cut.
-        let whole = whole.trim_end_matches(|c: char| c.is_whitespace() || ",;:—–-(".contains(c));
-        format!("{whole}…")
-    } else {
-        first.to_string()
-    })
+    Some(capped(first, MAX_DEFINITION_CHARS))
+}
+
+/// `said`, in `most` letters at most.
+fn capped(said: &str, most: usize) -> String {
+    if said.chars().count() <= most {
+        return said.to_string();
+    }
+    let cut: String = said.chars().take(most - 1).collect();
+    // At the end of a word, where its last half has one: cut where the
+    // count fell, "and, thro…" read as a word of the author's.
+    let whole = said
+        .chars()
+        .take(most)
+        .collect::<String>()
+        .rfind(char::is_whitespace)
+        .filter(|&at| at >= cut.len() / 2)
+        .map_or(cut.as_str(), |at| &cut[..at]);
+    // Nor on a mark that only led to what was cut.
+    let whole = whole.trim_end_matches(|c: char| c.is_whitespace() || ",;:—–-(".contains(c));
+    format!("{whole}…")
 }
 
 /// The text up to the first sentence end — a `.`, `!` or `?` followed by a
@@ -824,14 +855,108 @@ mod glossary_tests {
         );
     }
 
+    /// What a text defines stands under its name with the sentence that says
+    /// it, and is found where the text uses the word; a chapter and a folder
+    /// of them are no modules.
     #[test]
-    fn acronyms_are_short_all_caps_names() {
-        for yes in ["LSP", "DAP", "HTTP2", "IO", "UUID"] {
-            assert!(is_acronym(yes), "{yes}");
+    fn a_texts_definitions_are_terms_of_it() {
+        let root = PathBuf::from("/p");
+        let term = |name: &str, said: &str, line: usize, acronym: bool| clew_protocol::DocTerm {
+            name: name.into(),
+            said: said.into(),
+            line,
+            acronym,
+        };
+        let text = |rel: &str, terms: Vec<clew_protocol::DocTerm>| DocFile {
+            rel: rel.into(),
+            items: Vec::new(),
+            doc: String::new(),
+            terms,
+        };
+        let long = format!("A norm is {}", "a map of vectors ".repeat(30));
+        let files = vec![
+            text(
+                "chapters/one.tex",
+                vec![
+                    term("Set", "A set is what has elements", 3, false),
+                    term(
+                        "set of sets",
+                        "A set of sets is one whose elements are sets",
+                        5,
+                        false,
+                    ),
+                    term("norm", &long, 7, false),
+                    term("GCD", "Greatest Common Divisor", 9, true),
+                ],
+            ),
+            text(
+                "chapters/two.tex",
+                vec![term("norm", "A norm is a number", 2, false)],
+            ),
+        ];
+        let mut cache = explain::Cache::new();
+        let cached = || explain::Cached {
+            calls: Vec::new(),
+            summary: "It says what a set is.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+            language: None,
+        };
+        cache.insert(explain::Node::File(root.join("chapters/one.tex")), cached());
+        cache.insert(explain::Node::Folder(root.join("chapters")), cached());
+        cache.insert(explain::Node::File(root.join("plots/draw.py")), cached());
+        cache.insert(explain::Node::Folder(root.join("plots")), cached());
+        let g = Glossary::build(&files, &cache, Some(&root));
+        let names: Vec<(&str, TermKind)> = g
+            .terms()
+            .iter()
+            .map(|t| (t.name.as_str(), t.kind))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("GCD", TermKind::Acronym),
+                ("norm", TermKind::Definition),
+                ("norm", TermKind::Definition),
+                ("plots", TermKind::Module),
+                ("plots.draw", TermKind::Module),
+                ("Set", TermKind::Definition),
+                ("set of sets", TermKind::Definition),
+            ]
+        );
+        let norm = &g.terms()[1].definition;
+        assert!(
+            norm.ends_with('…') && norm.len() > MAX_DEFINITION_CHARS,
+            "{norm}"
+        );
+        assert!(norm.chars().count() <= MAX_STATED_CHARS);
+
+        // Where a text has the word: the longest there is, in the plural
+        // too, and not a part of another word or a command.
+        let at = |marked: &str, rel: &str| {
+            let at = marked.find('‸').expect("a place");
+            let line = marked.replace('‸', "");
+            let (place, term) = g.written_at(&line, at, rel)?;
+            Some((line[place].to_string(), term.line))
+        };
+        let here = "chapters/two.tex";
+        assert_eq!(at("All se‸ts are", here), Some(("sets".into(), 3)));
+        assert_eq!(at("a set ‸of sets.", here), Some(("set of sets".into(), 5)));
+        assert_eq!(at("the gcd or G‸CD", here), Some(("GCD".into(), 9)));
+        assert_eq!(at("the g‸cd", here), None);
+        for word in [
+            "it re‸sets",
+            r"\s‸et{a}",
+            r"\begin{s‸et}",
+            "s‸etup",
+            "a ‸word",
+        ] {
+            assert_eq!(at(word, here), None, "{word}");
         }
-        for no in ["A", "V2", "MAX_LEN", "Lsp", "TOOLONGNAME", "42"] {
-            assert!(!is_acronym(no), "{no}");
-        }
+        // Defined twice: as this text does.
+        assert_eq!(at("the no‸rm", here), Some(("norm".into(), 2)));
+        assert_eq!(at("the no‸rm", "three.tex"), None);
     }
 
     #[test]
@@ -868,6 +993,7 @@ mod glossary_tests {
                         outer
                     },
                 ],
+                terms: Vec::new(),
             },
             DocFile {
                 doc: String::new(),
@@ -882,6 +1008,7 @@ mod glossary_tests {
                         9,
                     ),
                 ],
+                terms: Vec::new(),
             },
         ];
         let mut cache = explain::Cache::new();
@@ -990,11 +1117,13 @@ mod glossary_tests {
                 rel: "src/dap/mod.rs".into(),
                 items: Vec::new(),
                 doc: "Debug Adapter Protocol (DAP) support: clew drives an adapter.".into(),
+                terms: Vec::new(),
             },
             DocFile {
                 rel: "shop/catalog.py".into(),
                 items: Vec::new(),
                 doc: "The product catalog.".into(),
+                terms: Vec::new(),
             },
         ];
         let mut cache = explain::Cache::new();

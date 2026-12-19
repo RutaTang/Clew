@@ -356,12 +356,15 @@ pub fn remove(list: &mut Vec<Note>, rel: &str, symbol: &str) {
 /// Whether a symbol of `kind` is one a reader works through and ticks off
 /// as understood: not a class's field, a constant or a module's variable,
 /// read at a glance — each had a circle, and a file of models counted its
-/// fields as most of what was left to understand.
-pub fn is_read_through(kind: &str) -> bool {
-    !matches!(
-        kind,
-        "field" | "constant" | "static" | "variant" | "variable"
-    )
+/// fields as most of what was left to understand. Nor a LaTeX command of
+/// one line, which is short for what it stands for, or a work a text cites.
+pub fn is_read_through(kind: &str, name: &str) -> bool {
+    match kind {
+        "field" | "constant" | "static" | "variant" | "variable" => false,
+        clew_core::passages::kind::WORK => false,
+        "macro" => !name.starts_with('\\'),
+        _ => true,
+    }
 }
 
 /// The symbol a reader on 1-based `line` is reading through: the innermost
@@ -371,7 +374,7 @@ pub fn read_through_at(symbols: &[clew_protocol::Symbol], line: usize) -> Option
     symbols
         .iter()
         .enumerate()
-        .filter(|(_, s)| is_read_through(&s.kind) && s.line <= line && line <= s.end_line)
+        .filter(|(_, s)| is_read_through(&s.kind, &s.name) && s.line <= line && line <= s.end_line)
         .min_by_key(|(_, s)| s.end_line - s.line)
         .map(|(index, _)| index)
 }
@@ -397,6 +400,30 @@ pub fn coverage(list: &[Note], rel: &str, symbols: &[String]) -> (usize, usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a reader ticks off is what takes reading: a function, a
+    /// section, a command with a body — not a field, a command that is
+    /// short for one line, or a work that is cited.
+    #[test]
+    fn what_is_read_at_a_glance_is_not_ticked_off() {
+        for (kind, name) in [
+            ("function", "load"),
+            ("macro", "vec!"),
+            ("heading", "Sets"),
+            ("theorem", "Main"),
+            ("function", "\\coverpage"),
+        ] {
+            assert!(is_read_through(kind, name), "{kind} {name}");
+        }
+        for (kind, name) in [
+            ("field", "x"),
+            ("constant", "LIMIT"),
+            ("macro", "\\R"),
+            ("reference", "knuth84"),
+        ] {
+            assert!(!is_read_through(kind, name), "{kind} {name}");
+        }
+    }
 
     fn sym(name: &str, kind: &str, line: usize, end_line: usize) -> clew_protocol::Symbol {
         clew_protocol::Symbol {

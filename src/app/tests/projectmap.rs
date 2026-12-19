@@ -655,6 +655,7 @@ fn project_graphs_know_the_projects_types_unasked() {
         doc: String::new(),
         rel: "src/cart.rs".into(),
         items: vec![item("Cart")],
+        terms: Vec::new(),
     }]);
     assert_eq!(app.proj.type_graph.node_count(), 1, "and as its docs came");
 }

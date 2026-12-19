@@ -382,6 +382,7 @@ fn to_cached_calls(calls: &FileCalls) -> CachedCalls {
         extension_receivers: calls.context.extension_receivers.clone(),
         namespaces: calls.context.namespaces.clone(),
         primaries: calls.context.primaries.clone(),
+        labels: calls.context.labels.clone(),
     }
 }
 
@@ -532,6 +533,7 @@ fn from_cached_calls(abs: &Path, cached: &CachedCalls) -> Option<FileCalls> {
             extension_receivers: cached.extension_receivers.clone(),
             namespaces: cached.namespaces.clone(),
             primaries: cached.primaries.clone(),
+            labels: cached.labels.clone(),
         },
     })
 }
@@ -573,15 +575,15 @@ fn read_capped(f: &std::fs::File, max: u64) -> Option<Vec<u8>> {
 }
 
 /// Whether the file open at `f` shows, in its first KiB, that a tool wrote
-/// it ([`clew_core::fs_scan::is_machine_written_head`]: a generated file's
+/// it ([`clew_core::fs_scan::is_machine_written`]: a generated file's
 /// banner, a minifier's lines) — read through a small cap, from where the
 /// handle stands (the start, just opened).
-fn machine_written_head(f: &std::fs::File) -> bool {
+fn machine_written_head(path: &Path, f: &std::fs::File) -> bool {
     let mut head = Vec::new();
     if f.take(8 * 1024).read_to_end(&mut head).is_err() {
         return false;
     }
-    clew_core::fs_scan::is_machine_written_head(&String::from_utf8_lossy(&head))
+    clew_core::fs_scan::is_machine_written(path, &String::from_utf8_lossy(&head))
 }
 
 /// Cold index build (no cache): read + parse every supported file. Blocking.
@@ -663,7 +665,7 @@ fn build_core_capped(
         };
         if meta.len() > MAX_INDEX_FILE_BYTES {
             // Named, unless its first lines say a tool wrote it.
-            if !machine_written_head(&f) {
+            if !machine_written_head(&file.abs, &f) {
                 indexed.too_large.push((file.rel.clone(), meta.len()));
             }
             continue;
@@ -711,7 +713,7 @@ fn build_core_capped(
                 }
                 let facts = match String::from_utf8(bytes) {
                     // One parse for all three (see `analyze_file`).
-                    Ok(content) if !clew_core::fs_scan::is_minified_source(&content) => {
+                    Ok(content) if !clew_core::fs_scan::is_minified(&file.abs, &content) => {
                         analyze_file(&file.abs, &file.rel, &content, lang)
                     }
                     // Binary, or a minifier's output (a vendored webpack

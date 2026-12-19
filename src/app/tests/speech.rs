@@ -447,6 +447,38 @@ fn a_steps_text_is_said_as_it_is_written() {
     assert_eq!(voice.texts().last().map(String::as_str), Some("And"));
 }
 
+/// A formula is said in words, in the language of its sentence, and half of
+/// one is waited for: a step's remark that ends in one is said as far as it,
+/// and reading goes on from the answer after it.
+#[test]
+fn an_answers_formulas_are_said_in_words() {
+    let (mut app, voice, _output) = speech_app("speech-formulas");
+    asked(&mut app, 1, true);
+    let draft = |app: &mut App, text: &str| {
+        let task = app.on_ask_draft(1, text.into());
+        settle(app, task);
+    };
+    draft(&mut app, "Let $x_i$ be the $0.5$. Look at $$\\frac{a.");
+    assert_eq!(voice.texts(), ["Let X sub I be the 0.5."]);
+    let task = app.on_ask_draft_end(1, false, false);
+    settle(&mut app, task);
+    assert_eq!(voice.texts()[1..], ["Look at"], "no half of one is said");
+    draft(&mut app, "The sum is $\\sum_i x_i$. It costs $5. Et");
+    assert_eq!(
+        voice.texts()[2..],
+        ["The sum is the sum over I of X sub I.", "It costs $5."]
+    );
+    draft(&mut app, " la somme est $x^2$ dans les deux cas.");
+    let task = app.on_ask_draft_end(1, true, false);
+    settle(&mut app, task);
+    ended(&mut app, 1, StreamOutcome::Done);
+    let last = voice.said.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        (last.lang.as_str(), last.text.as_str()),
+        ("fr", "Et la somme est X au carré dans les deux cas.")
+    );
+}
+
 /// A step cut at its length is asked again, and writes the same text anew:
 /// what the first try said is not said again, nor its unfinished sentence
 /// said through — reading goes on from where the first try had come to.

@@ -6,7 +6,10 @@
 //! walked are in the accent, and the stop to read next wears its mark.
 //! Where the model planned a route across the level, the map is drawn
 //! along it: a stage of the route after another, each under its name, the
-//! stops it turns on and those a glance is enough for labelled so.
+//! stops it turns on and those a glance is enough for labelled so. A text's
+//! map runs as the text does, line after line from left to right: a card
+//! for each of its files under its part's name, and inside a file a line
+//! for each section, its statements after it.
 //! Clicked, a stop is picked: lit with its roads, and said in the panel
 //! beside. Clicked again — a double click is both — it is gone into, its
 //! own level drawn the same way, or its code opened.
@@ -18,7 +21,7 @@ use iced::widget::{column, row};
 
 use super::*;
 use crate::RoadMsg;
-use crate::roadmap::{Kind, Map, Reading, State, Stop, Weight};
+use crate::roadmap::{Drawn, Kind, Map, Reading, Stage, State, Stop, Weight};
 
 /// A stop's card.
 const CARD_W: f32 = 224.0;
@@ -29,6 +32,8 @@ const SYMBOL_H: f32 = 62.0;
 const CARD_GAP: f32 = 34.0;
 /// Between two rows: room for the roads.
 const CARD_ROW_GAP: f32 = 56.0;
+/// Between two lines of one section of a text.
+const SECTION_LINE_GAP: f32 = 30.0;
 /// The least room between a road and the map's side.
 const ROAD_EDGE: f32 = 10.0;
 /// From this many roads a level is drawn by its main roads — one into
@@ -198,9 +203,19 @@ fn count_words(done: usize, total: usize) -> String {
     )
 }
 
+/// Whether a stop is called by a name of the code: a symbol, unless it is a
+/// document's section or statement, whose name is its heading's words.
+fn is_code(stop: &Stop) -> bool {
+    let symbol = stop.symbol.as_ref();
+    stop.kind == Kind::Symbol
+        && symbol.is_none_or(|s| {
+            super::super::panes::named_in_code(std::path::Path::new(&stop.rel), &s.kind)
+        })
+}
+
 /// The face a stop's name is in: the code's, for a symbol.
 fn name_font(stop: &Stop) -> iced::Font {
-    if stop.kind == Kind::Symbol {
+    if is_code(stop) {
         crate::fonts::CODE_SEMIBOLD
     } else {
         crate::fonts::UI_SEMIBOLD
@@ -211,8 +226,9 @@ fn name_font(stop: &Stop) -> iced::Font {
 /// symbol's kind, what a file holds by name, else where it is.
 fn place_words(stop: &Stop) -> String {
     match &stop.symbol {
-        Some(symbol) => symbol.kind.clone(),
+        Some(symbol) => kind_words(symbol),
         None if !stop.holds.is_empty() => stop.holds.join(", "),
+        None if stop.rel == stop.name => String::new(),
         None => stop.rel.clone(),
     }
 }
@@ -221,7 +237,8 @@ fn place_words(stop: &Stop) -> String {
 /// the code's face.
 fn line_names_code(stop: &Stop) -> bool {
     let said = stop.about.as_deref().is_some_and(|a| !a.trim().is_empty());
-    !said && stop.symbol.is_none() && !stop.holds.is_empty()
+    let document = clew_core::highlight::is_document(std::path::Path::new(&stop.rel));
+    !said && stop.symbol.is_none() && !stop.holds.is_empty() && !document
 }
 
 /// The face a stop's line is in.
@@ -230,6 +247,16 @@ fn line_font(stop: &Stop) -> iced::Font {
         crate::fonts::CODE
     } else {
         crate::fonts::UI
+    }
+}
+
+/// What kind of thing a symbol is: a code's in its own word, and a text's
+/// in the window's.
+fn kind_words(symbol: &crate::roadmap::Symbol) -> String {
+    if clew_core::passages::is_passage(&symbol.kind) {
+        super::super::panes::kind_in_words(None, &symbol.kind).to_string()
+    } else {
+        symbol.kind.clone()
     }
 }
 
@@ -288,6 +315,14 @@ fn stage_of(map: &Map) -> Vec<usize> {
 /// bent round it.
 fn lines(map: &Map, fits: usize) -> Vec<Vec<usize>> {
     let fits = fits.max(1);
+    match map.drawn {
+        Drawn::ByRoads => {}
+        Drawn::BySections => return section_lines(map, fits),
+        Drawn::InOrder => {
+            let lines = map.stages.iter().flat_map(|stage| stage.stops.chunks(fits));
+            return lines.map(<[usize]>::to_vec).collect();
+        }
+    }
     let mut leads: Vec<Vec<usize>> = vec![Vec::new(); map.stops.len()];
     for e in &map.roads {
         leads[e.to].push(e.from);
@@ -308,17 +343,73 @@ fn lines(map: &Map, fits: usize) -> Vec<Vec<usize>> {
     out
 }
 
+/// The lines of a map read by its sections ([`Map::by_sections`]): each
+/// section's own card begins one, and what it holds stands beside it, and
+/// under that where it is more than `fits`.
+fn section_lines(map: &Map, fits: usize) -> Vec<Vec<usize>> {
+    let beside = fits.max(2) - 1;
+    let mut out = Vec::new();
+    for stage in &map.stages {
+        let (first, rest) = stage.stops.split_at(stage.stops.len().min(beside + 1));
+        out.push(first.to_vec());
+        out.extend(rest.chunks(beside).map(<[usize]>::to_vec));
+    }
+    out
+}
+
+/// Whether `line` of a text's map goes on with the stage of the one before
+/// it.
+fn goes_on(map: &Map, line: &[usize]) -> bool {
+    let begins = |stage: &Stage| stage.stops.first() == line.first();
+    map.drawn != Drawn::ByRoads && !map.stages.iter().any(begins)
+}
+
+/// How many cards' room is left free before `line`: one, under the card of
+/// the section it goes on with.
+fn inset_of(map: &Map, line: &[usize]) -> usize {
+    usize::from(map.drawn == Drawn::BySections && goes_on(map, line))
+}
+
+/// The room over `line` of `map`, under the one before it: little, where
+/// it goes on with that one's stage.
+fn gap_over(map: &Map, line: &[usize]) -> f32 {
+    if goes_on(map, line) {
+        SECTION_LINE_GAP
+    } else {
+        CARD_ROW_GAP
+    }
+}
+
+/// The room over `stage` of `map` for its name: none, where a text's has
+/// none.
+fn stage_head(map: &Map, stage: &Stage) -> f32 {
+    match map.drawn {
+        Drawn::ByRoads => STAGE_HEAD,
+        _ if stage.name.is_empty() => 0.0,
+        _ => STAGE_HEAD,
+    }
+}
+
 /// How large `map` is laid out, `fits` stops to a line, its cards `h`
 /// tall ([`card_height`]).
 fn laid_size(map: &Map, fits: usize, h: f32) -> Size {
     let lines = lines(map, fits);
-    let widest = lines.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let wide = |line: &Vec<usize>| line.len() + inset_of(map, line);
+    let widest = lines.iter().map(wide).max().unwrap_or(1).max(1);
     let down = lines.len().max(1);
     Size::new(
         widest as f32 * CARD_W + (widest - 1) as f32 * CARD_GAP + 2.0 * MARGIN,
         down as f32 * h
-            + (down - 1) as f32 * CARD_ROW_GAP
-            + map.stages.len() as f32 * STAGE_HEAD
+            + lines
+                .iter()
+                .skip(1)
+                .map(|line| gap_over(map, line))
+                .sum::<f32>()
+            + map
+                .stages
+                .iter()
+                .map(|stage| stage_head(map, stage))
+                .sum::<f32>()
             + 2.0 * MARGIN,
     )
 }
@@ -365,7 +456,10 @@ fn lay_out_road(map: &Map, room: Size) -> Laid {
     let stage = stage_of(map);
     let mut labels: Vec<(Point, String)> = Vec::new();
     let mut headed = None;
-    for line in lines(map, fits) {
+    for (k, line) in lines(map, fits).into_iter().enumerate() {
+        if k > 0 {
+            y += gap_over(map, &line);
+        }
         let of = line.first().map(|&n| stage[n]).filter(|&k| k != usize::MAX);
         if let Some(k) = of.filter(|k| headed != Some(*k)) {
             headed = Some(k);
@@ -373,15 +467,19 @@ fn lay_out_road(map: &Map, room: Size) -> Laid {
             if !name.is_empty() {
                 labels.push((Point::new(MARGIN, y + 8.0), name.clone()));
             }
-            y += STAGE_HEAD;
+            y += stage_head(map, &map.stages[k]);
         }
         let total = line.len() as f32 * CARD_W + (line.len() - 1) as f32 * CARD_GAP;
-        let mut x = MARGIN + (inner - total).max(0.0) / 2.0;
+        let mut x = if map.drawn == Drawn::ByRoads {
+            MARGIN + (inner - total).max(0.0) / 2.0
+        } else {
+            MARGIN + inset_of(map, &line) as f32 * (CARD_W + CARD_GAP)
+        };
         for n in line {
             rects[n] = Rectangle::new(Point::new(x, y), Size::new(CARD_W, h));
             x += CARD_W + CARD_GAP;
         }
-        y += h + CARD_ROW_GAP;
+        y += h;
     }
     let boxes: Vec<Boxed> = map
         .stops
@@ -415,9 +513,12 @@ fn lay_out_road(map: &Map, room: Size) -> Laid {
             b
         })
         .collect();
-    let mut wires = wires(&map.roads, &reached);
+    let mut wires = wires_apart(&map.roads, |roads| {
+        let mut drawn = super::wires(roads, &reached);
+        straighten(&mut drawn, roads, &reached);
+        drawn
+    });
     let main = main_roads(map, &reached);
-    straighten(&mut wires, &map.roads, &reached);
     // Room at the sides for the roads that go round a line's end: past
     // the fourth round one end they left the map, where no drag reaches.
     let mut boxes = boxes;
@@ -462,6 +563,15 @@ fn lay_out_road(map: &Map, room: Size) -> Laid {
 /// what leads to it that stands nearest over it. The rest are drawn as a
 /// stop at either end is lit, as the architecture's lesser arrows are.
 fn main_roads(map: &Map, boxes: &[Boxed]) -> Vec<bool> {
+    if map.drawn != Drawn::ByRoads {
+        // From a card to the one beside it or under it: the end of a line
+        // is read on from at the next, as any text is.
+        let straight = |e: &Edge| {
+            let (a, b) = (boxes[e.from].rect, boxes[e.to].rect);
+            !e.aside && ((a.y - b.y).abs() < 1.0 || (a.x - b.x).abs() < 1.0)
+        };
+        return map.roads.iter().map(straight).collect();
+    }
     if map.roads.len() < MAIN_ROADS_FROM {
         return vec![true; map.roads.len()];
     }
@@ -901,7 +1011,8 @@ impl canvas::Program<Message> for RoadCanvas<'_> {
                 road_head(frame, w, colour, width);
             }
             if let Some(l) = lit {
-                draw_edge_words(frame, &self.map.roads, laid, l);
+                let texts = self.map.stops.iter().all(is_text);
+                draw_edge_words(frame, &self.map.roads, laid, l, texts);
             }
             if let Some(b) = self.reading.next.and_then(|n| laid.boxes.get(n)) {
                 draw_next(frame, b.rect);
@@ -1078,6 +1189,9 @@ fn draw_stop(
         return;
     }
     let foot_y = r.y + r.height - PAD - 3.0;
+    if stop.total == 0 && stop.kind == Kind::File {
+        return;
+    }
     if stop.total == 0 {
         // Nothing in it to tick: how much there is of it.
         say(
@@ -1257,8 +1371,6 @@ fn state_dot<'a>(reading: &Reading, n: usize) -> Element<'a, Message> {
     state_mark(reading, n, 12.0)
 }
 
-/// The room a panel's line has, inside the panel's own and a row's.
-const LINE_ROOM: f32 = PANEL_W - 2.0 - 2.0 * PANEL_PAD_X - 2.0 * ROW_PAD as f32;
 /// Between a line's bar and its count, at the least.
 const LINE_GAP: f32 = 10.0;
 
@@ -1354,7 +1466,8 @@ fn order_heading<'a>(app: &'a App, map: &Map) -> Element<'a, Message> {
     if !can && !too_many {
         return heading;
     }
-    let (glyph, colour, name, tip) = if map.stages.is_empty() {
+    // (A text is read in its author's order till one is planned.)
+    let (glyph, colour, name, tip) = if map.stages.is_empty() || !page.planned_here() {
         (
             Glyph::Sparkle,
             theme::accent(),
@@ -1393,7 +1506,7 @@ fn stop_row<'a>(map: &Map, reading: &Reading, n: usize) -> Element<'a, Message> 
     } else {
         count_words(reading.done.get(n).copied().unwrap_or(0), stop.total)
     };
-    let face = if stop.kind == Kind::Symbol {
+    let face = if is_code(stop) {
         crate::fonts::CODE
     } else {
         crate::fonts::UI
@@ -1438,6 +1551,16 @@ fn stop_row<'a>(map: &Map, reading: &Reading, n: usize) -> Element<'a, Message> 
     )
 }
 
+/// The file a stop's code opens at.
+fn way_in(stop: &Stop) -> &str {
+    stop.open.as_deref().unwrap_or_default()
+}
+
+/// Whether what a stop opens is a text, and no code.
+fn is_text(stop: &Stop) -> bool {
+    clew_core::highlight::is_document(std::path::Path::new(way_in(stop)))
+}
+
 /// A way on from the panel, as a button the panel's width shares: the
 /// app's primary one where it is the way reading goes on, else its
 /// secondary one.
@@ -1465,7 +1588,10 @@ fn road_way<'a>(label: &'static str, message: Message, primary: bool) -> Element
 /// What the stops of `map` are, counted, as a label says it.
 fn stops_said(map: &Map) -> String {
     let n = map.stops.len();
-    if map.stops.iter().all(|s| s.kind == Kind::Symbol) {
+    let symbols = || map.stops.iter().filter_map(|stop| stop.symbol.as_ref());
+    if symbols().count() == n && symbols().any(|s| clew_core::passages::is_passage(&s.kind)) {
+        trn!("1 passage", "{n} passages", n)
+    } else if symbols().count() == n {
         trn!("1 symbol", "{n} symbols", n)
     } else if map.stops.iter().all(|s| s.kind == Kind::File) {
         files_said(n)
@@ -1539,9 +1665,13 @@ fn level_panel<'a>(
         order = order.push(stages);
     }
     col = col.push(order);
-    let foot = reading
-        .next
-        .map(|next| road_way(tr!("Open Code"), Message::Road(RoadMsg::Open(next)), true));
+    let foot = reading.next.map(|next| {
+        road_way(
+            open_words(way_in(&map.stops[next])),
+            Message::Road(RoadMsg::Open(next)),
+            true,
+        )
+    });
     panel_frame(col, foot, false)
 }
 
@@ -1575,7 +1705,7 @@ fn stop_panel<'a>(
     ));
     let done = reading.done.get(n).copied().unwrap_or(0);
     let facts: Vec<Fact> = match &stop.symbol {
-        Some(symbol) => vec![(symbol.kind.clone(), None)],
+        Some(symbol) => vec![(kind_words(symbol), None)],
         None if stop.kind == Kind::Part => vec![(files_said(stop.sources), None)],
         None => Vec::new(),
     };
@@ -1586,7 +1716,7 @@ fn stop_panel<'a>(
     let head = panel_head_marked(
         Some(state_mark(reading, n, 14.0)),
         stop.name.clone(),
-        stop.kind == Kind::Symbol,
+        is_code(stop),
         facts,
         weight,
         None,
@@ -1647,7 +1777,7 @@ fn stop_panel<'a>(
     let mut ways = row![].spacing(6);
     if stop.open.is_some() {
         ways = ways.push(road_way(
-            tr!("Open Code"),
+            open_words(way_in(stop)),
             Message::Road(RoadMsg::Open(n)),
             unread,
         ));
@@ -1921,6 +2051,58 @@ mod tests {
         // shown smaller, since two rows of one row read as two.
         let deep = map(8, &[(0, 1), (0, 2), (0, 3), (1, 4), (4, 5), (5, 6), (6, 7)]);
         assert_eq!(across(&deep, Size::new(600.0, 600.0)), 3);
+    }
+
+    /// A text's map runs as a text does: line after line from the map's
+    /// edge, an arrow from a card to the one beside it, and none back from
+    /// the end of a line.
+    #[test]
+    fn a_texts_map_runs_line_after_line() {
+        let names = |n: usize| crate::roadmap::Planned {
+            stop: stop(&format!("f{n}.py")).ident(),
+            ..Default::default()
+        };
+        let part =
+            |name: &str, of: std::ops::Range<usize>| (name.to_string(), of.map(names).collect());
+        let map =
+            map(8, &[(0, 1), (0, 6)]).by_order(&[part("", 0..5), part("Appendix", 5..7)], &[]);
+        assert_eq!(
+            lines(&map, 3),
+            [vec![0, 1, 2], vec![3, 4], vec![5, 6], vec![7]]
+        );
+        let laid = lay_out_road(&map, Size::new(900.0, 900.0));
+        cards_stand_apart(&laid);
+        let firsts = [0, 3, 5, 7].map(|n| laid.boxes[n].rect.x);
+        assert_eq!(firsts, [MARGIN; 4], "each line from the edge");
+        // The lines of one part stand nearer than the parts do.
+        let over = |above: usize, n: usize| {
+            laid.boxes[n].rect.y - laid.boxes[above].rect.y - laid.boxes[above].rect.height
+        };
+        assert_eq!(over(0, 3), SECTION_LINE_GAP);
+        assert_eq!(over(3, 5), CARD_ROW_GAP + STAGE_HEAD, "its name over it");
+        assert_eq!(
+            laid.labels
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["Appendix"]
+        );
+        let drawn: Vec<(usize, usize)> = map
+            .roads
+            .iter()
+            .zip(&laid.backbone)
+            .filter_map(|(e, drawn)| drawn.then_some((e.from, e.to)))
+            .collect();
+        assert_eq!(drawn, [(0, 1), (1, 2), (3, 4), (5, 6)]);
+    }
+
+    /// A file at the project's own folder says no path: it is its name.
+    #[test]
+    fn a_card_does_not_say_its_name_twice() {
+        let mut file = stop("main.tex");
+        file.rel = "main.tex".into();
+        assert_eq!(place_words(&file), "");
+        assert_eq!(place_words(&stop("main.tex")), "src/main.tex");
     }
 
     /// Under its name a card says what its stop is for; where nothing

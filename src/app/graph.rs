@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::app::documents::PassageGraph;
 use crate::app::prelude::*;
 use crate::app::state::PerFile;
 use crate::*;
@@ -52,6 +53,11 @@ fn graph_language_name(lang: &str) -> bool {
             | "vue"
             | "svelte"
             | "astro"
+            // Documents: their sections and statements, and what refers to
+            // what (`clew_core::passages`).
+            | "latex"
+            | "bibtex"
+            | "typst"
     )
 }
 
@@ -252,7 +258,9 @@ fn function_languages(
 ) -> Vec<&'static str> {
     let mut languages = BTreeSet::new();
     for (path, symbols) in index.iter() {
-        let Some(lang) = highlight::detect(path).filter(|lang| graph_language_name(lang)) else {
+        let Some(lang) = highlight::detect(path)
+            .filter(|lang| graph_language_name(lang) && !highlight::is_document(path))
+        else {
             continue;
         };
         if !languages.contains(lang) && symbols.iter().any(|s| outline::is_callable(&s.kind)) {
@@ -456,7 +464,8 @@ pub(super) fn calls_graph_layout(
 
 /// Whether the language servers of `ready` cover enough of the call graph
 /// `g` for it to be checked with them unasked: nine in ten of its
-/// functions are in their languages.
+/// functions are in their languages. (A document's passages count on
+/// neither side: no server is asked of them, and they stay as they are.)
 ///
 /// A checked graph holds the functions of the languages checked and no
 /// others (`ProjectCallsState::refined_langs`). Checked with the one server
@@ -464,10 +473,14 @@ pub(super) fn calls_graph_layout(
 /// had opened a file of yet; a project with a build script in another
 /// language loses the script's, and is told so.
 fn covers_enough(g: &projectcalls::ProjectCallGraph, ready: &BTreeSet<String>) -> bool {
-    let count = g.node_count();
-    let covered = (0..count)
-        .filter(|&i| highlight::detect(&g.node(i).file).is_some_and(|lang| ready.contains(lang)))
-        .count();
+    let functions = (0..g.node_count())
+        .map(|i| g.node(i).file.as_path())
+        .filter(|file| !highlight::is_document(file));
+    let (mut count, mut covered) = (0, 0);
+    for file in functions {
+        count += 1;
+        covered += usize::from(highlight::detect(file).is_some_and(|lang| ready.contains(lang)));
+    }
     covered > 0 && covered * 10 >= count * 9
 }
 
@@ -1921,12 +1934,14 @@ impl App {
     /// that owns the call graph to fold in (`fold_refine_pending`): whether
     /// or not anything draws from the graph right now, and during its first
     /// pass too (a file deleted while that pass ran used to land as a node).
-    /// Only a file of a language the refinement covers is noted: no other
-    /// holds any of its functions, and a JSON or TOML edit started a pass
-    /// that queried nothing.
+    /// Only a file of a language the refinement covers is noted, and a
+    /// document, whose passages are read with the pass: no other holds
+    /// any of its nodes, and a JSON or TOML edit started a pass that
+    /// queried nothing.
     pub(crate) fn note_refine_change(&mut self, path: &Path) {
         let langs = &self.proj.project_calls.refined_langs;
-        let covered = highlight::detect(path).is_some_and(|lang| langs.contains(lang));
+        let covered = highlight::detect(path).is_some_and(|lang| langs.contains(lang))
+            || highlight::is_document(path);
         if covered && self.refine_owns_call_graph() {
             self.proj
                 .project_calls
@@ -2049,12 +2064,13 @@ impl App {
 
     /// The languages of the files the refinement holds (`precise_pending`),
     /// each once: what their servers can do is read per language, not per
-    /// file.
+    /// file. Not a document's: it waits for no server.
     fn held_languages(&self) -> BTreeSet<&'static str> {
         self.proj
             .project_calls
             .precise_pending
             .iter()
+            .filter(|p| !highlight::is_document(p))
             .filter_map(|p| highlight::detect(p))
             .collect()
     }
@@ -2354,10 +2370,12 @@ impl App {
         self.refresh_call_graph_in_use()
     }
 
-    /// Whether something on screen draws from the call graph: its overlay, or
-    /// the Explain panel's call-flow strip for a function.
+    /// Whether something on screen draws from the call graph: its overlay,
+    /// the Explain panel's call-flow strip for a function, or the Calls view
+    /// of a document.
     pub(crate) fn call_graph_in_use(&self) -> bool {
         self.proj.overlay == Some(Overlay::ProjectCalls)
+            || self.calls_of_a_document()
             || (self.show_right_panel
                 && matches!(self.proj.explain.view, Some(explain::Node::Function { .. })))
     }
@@ -2456,13 +2474,17 @@ impl App {
 
     /// Ready, call-hierarchy-capable servers keyed by language — alive: a
     /// server that died after startup stays `Ready` until something restarts
-    /// it, and every query to it fails.
+    /// it, and every query to it fails. Not a document's: what its passages
+    /// refer to, the graph knows with no server ([`documents::PassageGraph`]).
+    ///
+    /// [`documents::PassageGraph`]: crate::app::documents::PassageGraph
     pub(crate) fn call_hierarchy_clients(&self) -> HashMap<String, lsp::client::LspClient> {
         let mut clients = HashMap::new();
         for (lang, slot) in self.proj.link.lsp.iter() {
             if let LspSlot::Ready(c) = slot
                 && c.call_hierarchy
                 && c.alive()
+                && !highlight::Lang::from_key(lang).is_some_and(|l| l.is_document())
             {
                 clients.insert(lang.clone(), c.clone());
             }
@@ -2520,7 +2542,9 @@ impl App {
     /// their functions are not in its graph. Those of the index as it is —
     /// a language whose first function came after the refine began is left
     /// out too — and only those with a function: a language of the project
-    /// with none, a config file or a script, loses nothing.
+    /// with none, a config file or a script, loses nothing. Nor does a
+    /// document, whose passages stay ([`crate::app::documents::
+    /// PassageGraph`]).
     fn languages_left_out(&self) -> Vec<&'static str> {
         let covered = &self.proj.project_calls.refined_langs;
         let languages = self
@@ -2713,9 +2737,20 @@ impl App {
         // A remote project's files live on the other host; the pass fetches
         // their text over the protocol rather than reading this machine's disk.
         let remote = (!self.local_project_state()).then(|| self.ai_client());
+        // The documents' part of the graph, which no server is asked about.
+        let documents = match &remote {
+            None => PassageGraph::read(
+                &self.proj.symbol_index_by_file,
+                &self.proj.calls_by_file,
+                &self.proj.import_graph,
+            ),
+            Some(_) => PassageGraph::Linked(self.proj.project_calls.graph.clone()),
+        };
         let stamp = self.stamp();
         let stream = iced::stream::channel(256, move |output| {
-            refine_stream(output, pass, clients, root, stamp, generation, remote)
+            refine_stream(
+                output, pass, documents, clients, root, stamp, generation, remote,
+            )
         });
         // Abortable so leaving the project actually stops the pass: it holds
         // clones of this project's language-server clients, so dropping

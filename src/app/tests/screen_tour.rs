@@ -303,7 +303,7 @@ pub(super) fn api_docs(root: &Path, files: &[fs_scan::FileEntry]) -> Vec<clew_pr
         let Some(source) = fs_scan::read_confined_capped(root, &f.abs, cap) else {
             continue;
         };
-        if fs_scan::is_generated_source(&source) || fs_scan::is_minified_source(&source) {
+        if fs_scan::is_generated(&f.abs, &source) || fs_scan::is_minified(&f.abs, &source) {
             continue;
         }
         let items = clew_core::apidoc::build_file(&source, lang);
@@ -322,10 +322,12 @@ pub(super) fn api_docs(root: &Path, files: &[fs_scan::FileEntry]) -> Vec<clew_pr
             rel: f.rel.clone(),
             items,
             doc,
+            terms: Vec::new(),
         });
     }
     docs.sort_by(|a, b| a.rel.cmp(&b.rel));
     clew_core::rustapi::link_crates(&mut docs, &facts);
+    clew_core::passages::terms::add(&mut docs, root, files);
     docs
 }
 
@@ -333,6 +335,9 @@ pub(super) fn api_docs(root: &Path, files: &[fs_scan::FileEntry]) -> Vec<clew_pr
 /// one, else its first file with an outline.
 fn file_to_read(app: &App) -> Option<String> {
     let files = &app.proj.project.as_ref()?.files;
+    if let Ok(asked) = std::env::var("TOUR_FILE") {
+        return Some(asked);
+    }
     if files.iter().any(|f| f.rel == "src/main.rs") {
         return Some("src/main.rs".into());
     }

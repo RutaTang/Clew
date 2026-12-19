@@ -19,7 +19,7 @@ use crate::{App, Message, SidebarTab, TimeScope, TimeTravel, theme};
 use crate::{
     AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg,
     GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, LspMsg, NavMsg, OverviewMsg, ProjectMsg,
-    ReadingMsg, SemanticMsg, SettingsMsg, TimeTravelMsg, TutorialMsg, UpdaterMsg, WalkMsg,
+    ReadingMsg, SemanticMsg, SettingsMsg, SyncMsg, TimeTravelMsg, TutorialMsg, UpdaterMsg, WalkMsg,
     WindowMsg,
 };
 use crate::{tr, tr_noop, trn};
@@ -27,6 +27,9 @@ mod anchored;
 // A line of text on the design's baseline wherever it lands (`ts::set_in`).
 mod baseline;
 mod clipped;
+// The blocks of a page, where they are in the view.
+mod spots;
+pub(crate) use spots::{OVER, Scroll, scroll_page, scroll_page_to};
 mod mathflow;
 mod mathtext;
 // A canvas drawn as layers: a tip over a diagram covers its words.
@@ -35,6 +38,7 @@ mod drawing;
 mod dropdown;
 mod escape_clears;
 mod layered;
+mod magnified;
 pub(crate) mod picker;
 mod right_press;
 pub(crate) use right_press::{MenuBackdrop, RightPress};
@@ -59,7 +63,7 @@ pub(crate) use press::{Press, button};
 mod proof;
 mod weakspots;
 pub(crate) use fakerun::*;
-pub(crate) use weakspots::{only_notes, reason_words, spot_name};
+pub(crate) use weakspots::{of_a_document, only_notes, reason_words, spot_name};
 mod slide;
 mod tutorial;
 pub(crate) use tutorial::*;
@@ -311,6 +315,15 @@ pub fn code_scroll_id(pane: usize) -> iced::widget::Id {
     })
 }
 
+/// A pane's file, read as its page.
+pub fn doc_scroll_id(pane: usize) -> iced::widget::Id {
+    iced::widget::Id::new(if pane == 0 {
+        "page-view-0"
+    } else {
+        "page-view-1"
+    })
+}
+
 pub fn finder_input_id() -> iced::widget::Id {
     iced::widget::Id::new("finder-input")
 }
@@ -533,6 +546,7 @@ pub(crate) enum ActiveOverlay<'a> {
     ContextMenu(&'a crate::ContextMenu),
     TreeMenu(&'a crate::app::state::TreeMenu),
     DataMenu(&'a crate::app::data::DataMenu),
+    PageMenu(&'a crate::app::documents::sync::PageMenu),
     Hover(&'a crate::HoverState),
 }
 
@@ -540,6 +554,27 @@ pub(crate) enum ActiveOverlay<'a> {
 /// under the sheet's header, over the bottom panel.
 pub(crate) fn panes_rect(app: &App) -> Option<iced::Rectangle> {
     tutorial::region_rect(app, crate::app::tutorial::Anchor::Main)
+}
+
+/// Where the lines of `pane`'s code are in the window: of the panes, what
+/// its tab (in a split), the find bar and the room over its first line
+/// leave.
+pub(crate) fn code_rect(app: &App, pane: usize) -> Option<iced::Rectangle> {
+    let all = panes_rect(app)?;
+    let left = if pane == 1 && app.proj.split {
+        panes::pane_width(app) + 1.0
+    } else {
+        0.0
+    };
+    // The sheet's own edge, a point round what is on it.
+    let edge = 1.0;
+    let over = edge + panes::over_the_code(app, pane);
+    Some(iced::Rectangle {
+        x: sheet::sheet_content_left(app) + left,
+        y: all.y + over,
+        width: panes::pane_width(app),
+        height: (all.height - over - edge).max(0.0),
+    })
 }
 
 /// The overlay on top right now, if any (see [`ActiveOverlay`]).
@@ -617,6 +652,8 @@ pub(crate) fn active_overlay(app: &App) -> Option<ActiveOverlay<'_>> {
         O::TreeMenu(menu)
     } else if let Some(menu) = &app.proj.data_menu {
         O::DataMenu(menu)
+    } else if let Some(menu) = &app.proj.sync.menu {
+        O::PageMenu(menu)
     } else if let Some(hover) = app
         .proj
         .hover
@@ -739,6 +776,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::ContextMenu(_) => "context-menu",
             Self::TreeMenu(_) => "tree-menu",
             Self::DataMenu(_) => "data-menu",
+            Self::PageMenu(_) => "page-menu",
             Self::BpCondition(_)
             | Self::FakeRun(_)
             | Self::RunConfig(_)
@@ -816,6 +854,7 @@ impl<'a> ActiveOverlay<'a> {
                 | Self::ContextMenu(_)
                 | Self::TreeMenu(_)
                 | Self::DataMenu(_)
+                | Self::PageMenu(_)
         )
     }
 
@@ -872,6 +911,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::ContextMenu(menu) => context_menu(app, menu),
             Self::TreeMenu(menu) => overlays::tree_menu(app, menu),
             Self::DataMenu(menu) => data::data_menu(app, menu),
+            Self::PageMenu(menu) => media::page_menu(app, menu),
             Self::Hover(hover) => hover_tooltip(app, hover, code_floor(app)),
         }
     }
@@ -936,6 +976,7 @@ impl<'a> ActiveOverlay<'a> {
                 menu.pane,
                 crate::app::data::DataMsg::MenuClosed,
             )),
+            Self::PageMenu(_) => Message::Editor(EditorMsg::Sync(SyncMsg::MenuClosed)),
             // Not `HoverMsg::Cleared`: that one keeps a peek the pointer rests in.
             // Unpinning drops the peek wherever the pointer is.
             Self::Hover(_) => Message::Hover(HoverMsg::Pin(false)),

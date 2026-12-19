@@ -764,10 +764,8 @@ fn mermaid_drawn(app: &mut App) {
     let src = v.source.to_string();
     let batch = crate::app::tasks::generate_svgs(
         vec![crate::richmd::Renderable {
-            kind: "mermaid",
             key: crate::richmd::mermaid_key(&src),
             src,
-            display: false,
         }],
         None,
     );
@@ -800,6 +798,101 @@ fn by_hand_every_mermaid_drawn_to_pictures() {
             frame_at_2x(&app, &out, &format!("m-{kind}-{tone}"), size);
         }
     }
+}
+
+/// By hand: every file at the top of the folder `CLEW_TEST_DATA_ROOT` names,
+/// opened and turned each way it can be, for the tools its header has, as
+/// `.png`s in the folder `CLEW_TEST_DATA_PICTURES` names: light and dark.
+#[test]
+#[ignore = "by hand: writes pictures to CLEW_TEST_DATA_PICTURES"]
+fn by_hand_the_header_over_every_kind_of_file() {
+    let (Some(out), Some(root)) = (
+        std::env::var_os("CLEW_TEST_DATA_PICTURES").map(PathBuf::from),
+        std::env::var_os("CLEW_TEST_DATA_ROOT").map(PathBuf::from),
+    ) else {
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    let root = root.canonicalize().unwrap();
+    let mut app = readme_opened(root.clone());
+    let wide = std::env::var("CLEW_TEST_HEADER_WIDTH").map_or(1280.0, |w| w.parse().unwrap());
+    let size = Size::new(wide, 420.0);
+    let _ = app.on_window_resized(size);
+    let shoot = |app: &App, name: &str| {
+        for light in [true, false] {
+            crate::theme::set_light(light);
+            let tone = if light { "light" } else { "dark" };
+            frame_at_2x(app, &out, &format!("{name}-{tone}"), size);
+        }
+    };
+    let mut names: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    for name in names {
+        crate::app::tests::open_synchronously(&mut app, &name, None);
+        crate::app::tests::dismiss_overlays(&mut app);
+        if name.ends_with(".ipynb") {
+            take_notebook(&mut app, &name);
+        }
+        settle_data(&mut app);
+        let name = name.replace('.', "_");
+        shoot(&app, &name);
+        let turned = Message::Editor(EditorMsg::ToggleMarkdownSource(0));
+        let v = app.active_viewer().unwrap();
+        if v.md.is_some() || v.notebook.is_some() || v.has_page_made() {
+            let _ = app.update(turned);
+            app.settle_page(0);
+            // (A page is turned to once its formulas are there.)
+            let _ = app.sync_pages();
+            shoot(&app, &format!("{name}-turned"));
+        }
+    }
+}
+
+/// The notebook `rel` in the first pane as the server's answer brings it,
+/// with the text of its outputs.
+fn take_notebook(app: &mut App, rel: &str) {
+    use clew_core::notebook::{CellKind, Output, parse};
+    let abs = app.proj.project.as_ref().unwrap().root.join(rel);
+    let read = parse(&std::fs::read_to_string(abs).unwrap()).expect("a notebook");
+    let said = |output: &Output| match output {
+        Output::Text { spans, stderr } => Some(clew_protocol::NotebookOutput::Text {
+            spans: spans.clone(),
+            stderr: *stderr,
+        }),
+        _ => None,
+    };
+    let cells = read
+        .cells
+        .iter()
+        .map(|cell| clew_protocol::NotebookCell {
+            kind: match cell.kind {
+                CellKind::Code => "code".into(),
+                _ => "markdown".into(),
+            },
+            lines: crate::highlight::plain_lines(&cell.source),
+            source: cell.source.clone(),
+            proj_line: cell.proj_line,
+            outputs: cell.outputs.iter().filter_map(said).collect(),
+            execution_count: cell.execution_count,
+        })
+        .collect();
+    let (language, projection) = (read.language, read.projection);
+    let none = Vec::new();
+    let _ = app.apply_notebook_content(
+        &[0],
+        None,
+        rel.into(),
+        language,
+        cells,
+        none,
+        projection,
+        false,
+    );
 }
 
 /// By hand, as `by_hand_data_files_drawn_to_pictures`: a file of each other

@@ -75,21 +75,7 @@ impl Running {
 
 /// The window as the app draws it, to `name` in `shots`.
 fn shoot(app: &App, shots: &Path, name: &str) {
-    crate::fonts::load();
-    let theme = app.theme();
-    let settings = iced::Settings {
-        default_font: crate::fonts::UI,
-        ..Default::default()
-    };
-    for old in std::fs::read_dir(shots).unwrap().flatten() {
-        if old.file_name().to_string_lossy().starts_with(name) {
-            let _ = std::fs::remove_file(old.path());
-        }
-    }
-    let size = super::archpage::probe_size();
-    let mut sim = iced_test::Simulator::with_size(settings, size, crate::ui::view(app));
-    let shot = sim.snapshot(&theme).expect("a snapshot");
-    assert!(shot.matches_image(shots.join(name)).expect("saved"));
+    crate::ui::tests::frame_at_2x(app, shots, name, super::archpage::probe_size());
 }
 
 /// [`shoot`], after a press at `at`: what the press gives the keyboard to
@@ -169,7 +155,8 @@ fn named(message: &Message) -> Option<String> {
 /// `RD_STEPS` (`over,in,out,continue`; `continue` once they are used up).
 /// What the status line said, each stop with its stack and variables, how
 /// the run ended and the end of what it printed go to stderr; the window
-/// at each stop and at the end to PNGs in `RD_SHOT`.
+/// at each stop and at the end to PNGs in `RD_SHOT`. With `RD_INDEX` set
+/// the project is read first: what a chapter is a part of is known by it.
 #[test]
 #[ignore = "needs RD_ROOT and RD_FILE"]
 fn probe_a_real_run_or_debug() {
@@ -202,6 +189,14 @@ fn probe_a_real_run_or_debug() {
     app.window_width = size.width;
     app.window_height = size.height;
     scan_synchronously(&mut app, root.clone());
+    if var("RD_INDEX").is_some() {
+        let files = app.proj.project.as_ref().unwrap().files.clone();
+        let indexed = app.update(Message::Watch(WatchMsg::SymbolIndexDone {
+            stamp: app.stamp(),
+            indexed: index::build_indexed(&root, files),
+        }));
+        settle_imports(&mut app, indexed);
+    }
     open_synchronously(&mut app, &file, None);
     super::archpage::probe_light();
     let abs = root.join(&file);
@@ -406,6 +401,8 @@ fn probe_a_real_run_or_debug() {
             }
         }
     }
+    // What the run made, drawn for the pane it is in.
+    crate::ui::tests::settle_media(&mut app, size);
     shot(&app, "end");
     // Whatever still runs goes with the window.
     running.send(&mut app, Message::Debug(DebugMsg::Stop));
@@ -668,6 +665,7 @@ fn probe_the_run_menu() {
                 y: 40.0,
                 insight: None,
                 served: true,
+                document: None,
                 by_pointer: true,
                 line_top: None,
                 test: None,

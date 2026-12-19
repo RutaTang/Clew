@@ -3,6 +3,7 @@
 //! embedding jobs, and the small file/config helpers. Re-exported from the
 //! crate root.
 
+use crate::app::documents;
 use crate::app::prelude::*;
 use crate::*;
 
@@ -416,9 +417,12 @@ const REFINE_QUERY_LIMIT: std::time::Duration = std::time::Duration::from_secs(1
 /// iced runs this stream as one future, the channel's receiving end with it,
 /// so a pass that unwound took every message it had left along — a drop
 /// guard's too.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn refine_stream(
     mut output: iced::futures::channel::mpsc::Sender<Message>,
     pass: RefinePass,
+    // The part of the graph the servers are not asked about.
+    documents: documents::PassageGraph,
     clients: HashMap<String, lsp::client::LspClient>,
     root: PathBuf,
     // The project instance the pass runs for; every message carries it.
@@ -430,7 +434,16 @@ pub(crate) async fn refine_stream(
 ) {
     use iced::futures::{FutureExt, SinkExt};
 
-    let run = refine_pass(&mut output, pass, clients, root, &stamp, generation, remote);
+    let run = refine_pass(
+        &mut output,
+        pass,
+        documents,
+        clients,
+        root,
+        &stamp,
+        generation,
+        remote,
+    );
     // Nothing the pass holds is used after it unwinds: only `output`, whose
     // channel a panic cannot leave half-written.
     let result = std::panic::AssertUnwindSafe(run)
@@ -448,9 +461,11 @@ pub(crate) async fn refine_stream(
 
 /// The pass [`refine_stream`] runs: its progress sent to `output`, its
 /// result returned.
+#[allow(clippy::too_many_arguments)]
 async fn refine_pass(
     output: &mut iced::futures::channel::mpsc::Sender<Message>,
     pass: RefinePass,
+    documents: documents::PassageGraph,
     clients: HashMap<String, lsp::client::LspClient>,
     root: PathBuf,
     stamp: &Stamp,
@@ -767,9 +782,17 @@ async fn refine_pass(
         .map(|(lang, _)| lang.to_string())
         .collect();
 
-    // The display graph, over the whole node set: on the blocking pool too.
+    // The display graph, over the whole node set, the documents' passages
+    // beside the functions: on the blocking pool too. (The edges handed
+    // back are the servers' alone: a passage's are read with each pass.)
     tokio::task::spawn_blocking(move || {
-        let graph = projectcalls::ProjectCallGraph::graph_from_sym_edges(defs, &edges);
+        let (passages, references) = documents.part();
+        let mut defs = defs;
+        defs.extend(passages);
+        let graph = projectcalls::ProjectCallGraph::graph_from_sym_edges(
+            defs,
+            edges.iter().chain(&references),
+        );
         RefineDone {
             edges,
             graph,
@@ -932,7 +955,8 @@ mod refine_tests {
 /// System prompt for the explain pass.
 pub(crate) const EXPLAIN_SYSTEM: &str = concat!(
     "You are an expert code explainer. You are given a \
-function, type, file, or folder, plus concise summaries of what it depends on. \
+function, type, file, or folder, plus concise summaries of what it depends on — or a \
+passage, a file or a folder of a document written in LaTeX or Typst. \
 Reply with a plain-prose explanation of what it does and why it exists — 2 to 4 \
 sentences, no preamble, no bullet points, no restating the code. Where the \
 request asks for a `CALLS:`, an `IMPORTS:` or a `USES:` line after the \
@@ -958,7 +982,8 @@ pub(crate) fn written_in(system: &str, language: &str) -> String {
 pub(crate) const EXPLAIN_BLOCKS_SYSTEM: &str = concat!(
     "You are an expert code explainer. Walk \
 through the given function block by block, in the order the code executes — or the \
-given theorem, what it states and then its proof, step by step. For \
+given theorem, what it states and then its proof, step by step — or the given \
+passage of a document, part by part, as it is read. For \
 each logical block write a short bold Markdown heading naming what it does, then \
 one or two sentences on how and why, quoting key lines with inline code. Be \
 precise and concise; do not restate every line. Output GitHub-flavored Markdown.",
@@ -1344,16 +1369,12 @@ pub(crate) fn gather_explain_inputs(
     ))
 }
 
-/// The project files (and package nodes) each analyzed file imports with a
-/// statement of its own, as `resolver` resolves them — the Import Graph's
-/// resolution, over the same imports and Rust items — each with the
-/// statements that bring it in, as the code wrote them.
-fn explain_imports(
+/// The imports of the analyzed files as the Import Graph has them, from the
+/// same imports and Rust items, as `resolver` resolves them.
+fn import_graph_of(
     analyzed: &[(PathBuf, String, outline::Analysis)],
     resolver: &imports::Resolver,
-) -> HashMap<PathBuf, Vec<explain::FileImport>> {
-    /// Most statements quoted for one imported file.
-    const WRITTEN_MOST: usize = 6;
+) -> imports::ImportGraph {
     let mut batch = imports::ImportBatch::default();
     for (path, _, analysis) in analyzed {
         let symbols: Vec<index::SymbolEntry> = analysis
@@ -1381,6 +1402,19 @@ fn explain_imports(
     }
     let mut graph = imports::ImportGraph::default();
     graph.apply(&batch, resolver, highlight::detect);
+    graph
+}
+
+/// The project files (and package nodes) each analyzed file imports with a
+/// statement of its own, as `graph` ([`import_graph_of`]) resolves them — the Import Graph's
+/// resolution, over the same imports and Rust items — each with the
+/// statements that bring it in, as the code wrote them.
+fn explain_imports(
+    analyzed: &[(PathBuf, String, outline::Analysis)],
+    graph: &imports::ImportGraph,
+) -> HashMap<PathBuf, Vec<explain::FileImport>> {
+    /// Most statements quoted for one imported file.
+    const WRITTEN_MOST: usize = 6;
     analyzed
         .iter()
         .filter_map(|(path, _, analysis)| {
@@ -1558,6 +1592,7 @@ pub(crate) fn explain_types(
             rel: rel.clone(),
             doc: String::new(),
             items,
+            terms: Vec::new(),
         })
         .collect();
     let graph = TypeGraph::build(root, &files, &Default::default());
@@ -1877,15 +1912,18 @@ pub(crate) fn gather_explain_inputs_with(
             .with_context(analysis.context.clone()),
         );
     }
-    let mut imported = explain_imports(&analyzed, resolver);
+    let import_graph = import_graph_of(&analyzed, resolver);
+    let mut imported = explain_imports(&analyzed, &import_graph);
     let types = explain_types(&analyzed, &root, &maps);
     let (stand_in_defs, stand_in_calls) = unread_stand_ins(&unread, recorded);
     all_defs.extend(stand_in_defs);
     file_calls.extend(stand_in_calls);
     let callable = projectcalls::ProjectCallGraph::callable(&all_defs);
-    let calls =
-        projectcalls::ProjectCallGraph::build_from_calls(callable, &file_calls, &HashMap::new());
+    let loaded = documents::loads(&analyzed, &import_graph);
+    let calls = projectcalls::ProjectCallGraph::build_from_calls(callable, &file_calls, &loaded);
     let callee_map = calls.callee_keys();
+    let mut passages =
+        documents::passages_read(&analyzed, &import_graph, &calls, &file_calls, &loaded);
 
     let mut functions = Vec::new();
     let mut file_inputs = Vec::new();
@@ -1919,7 +1957,9 @@ pub(crate) fn gather_explain_inputs_with(
         }
     };
 
-    for (f, content, analysis) in &analyzed {
+    for file in &analyzed {
+        let (f, content, analysis) = file;
+        let document = analysis.lang.is_document();
         let lines: Vec<&str> = content.lines().collect();
         let mut fn_keys = Vec::new();
         let mut types = Vec::new();
@@ -1932,6 +1972,24 @@ pub(crate) fn gather_explain_inputs_with(
             let s = &item.symbol;
             if !outline::is_callable(&s.kind) {
                 types.push(format!("{} {}", s.kind, s.name));
+                continue;
+            }
+            // A document's passage: its own text, after what it builds on.
+            let key = (f.clone(), s.name.clone(), ordinal);
+            if let Some(passage) = passages.remove(&key) {
+                functions.push(explain::FnInput {
+                    file: f.clone(),
+                    name: s.name.clone(),
+                    ordinal,
+                    signature: s.name.clone(),
+                    body: passage.text,
+                    asked: documents::asked_as(item, analysis.lang),
+                    callees: passage.after,
+                });
+                // What another of the file's holds is that one's.
+                if !passage.inner {
+                    fn_keys.push(key);
+                }
                 continue;
             }
             let Some((start, end)) = body_span(item, lines.len()) else {
@@ -1949,7 +2007,6 @@ pub(crate) fn gather_explain_inputs_with(
                 .get(s.line.saturating_sub(1))
                 .map(|l| l.trim().to_string())
                 .unwrap_or_default();
-            let key = (f.clone(), s.name.clone(), ordinal);
             let mut callees = callee_map.get(&key).cloned().unwrap_or_default();
             callees.sort();
             functions.push(explain::FnInput {
@@ -1958,7 +2015,7 @@ pub(crate) fn gather_explain_inputs_with(
                 ordinal,
                 signature,
                 body,
-                theorem: s.kind == "theorem",
+                asked: explain::AskedAs::of(&s.kind, analysis.lang),
                 callees,
             });
             fn_keys.push(key);
@@ -1972,13 +2029,19 @@ pub(crate) fn gather_explain_inputs_with(
             // own, nor is a module Erlang or Elixir code names: the
             // resolver's.)
             .filter(|r| {
-                !r.module.starts_with(clew_core::imports::JVM_DECLARES)
+                // (A name a command of a paper's own is given: a file's, or
+                // not.)
+                let perhaps = document && r.module.starts_with(clew_core::latex::PERHAPS);
+                !perhaps
+                    && !r.module.starts_with(clew_core::imports::JVM_DECLARES)
                     && !r.module.starts_with(clew_core::imports::MENTION)
             })
             .map(|r| clew_core::imports::statement_of(r, analysis.lang))
             .collect();
         let mut structure = String::new();
-        if !types.is_empty() {
+        if document {
+            structure.push_str(&documents::rest_of(file, fn_keys.len()));
+        } else if !types.is_empty() {
             structure.push_str(&format!("Types: {}\n", types.join(", ")));
         }
         if !imports.is_empty() {
@@ -2159,6 +2222,12 @@ pub(crate) fn gather_fn_detail_from(
         .map(|l| l.trim().to_string())
         .unwrap_or_default();
 
+    let asked = documents::asked_as(item, analysis.lang);
+    if analysis.lang.is_document() {
+        let referred = documents::referred_summaries(&analysis, item, summaries);
+        return Some((asked, signature, body, referred));
+    }
+
     // Callees THIS function's body names (not those of another same-name
     // function in the file — a second `new` used to list the first's), with
     // their summaries for context.
@@ -2173,7 +2242,7 @@ pub(crate) fn gather_fn_detail_from(
         }
     }
     callees.sort();
-    Some((item.symbol.kind == "theorem", signature, body, callees))
+    Some((asked, signature, body, callees))
 }
 
 /// The `ordinal`th callable named `name` in `analysis` (of the file split into
@@ -3064,7 +3133,7 @@ pub struct SvgBatch {
     pub failed: Vec<SvgFailure>,
 }
 
-/// One math/mermaid block that could not be rendered.
+/// One mermaid block that could not be rendered.
 #[derive(Debug, Clone)]
 pub struct SvgFailure {
     pub key: u64,
@@ -3072,9 +3141,9 @@ pub struct SvgFailure {
     pub reason: String,
 }
 
-/// Generate the missing math/mermaid SVGs off-thread, rendering each in-process
-/// — RaTeX for math, `mermaid-rs-renderer` for diagrams — with no webview and no
-/// helper binary. Each result is recolored/sized and its raw SVG cached on disk.
+/// Generate the missing mermaid SVGs off-thread, rendering each in-process
+/// (`mermaid-rs-renderer`) with no webview and no helper binary. Each result
+/// is recolored/sized and its raw SVG cached on disk.
 /// Blocking. (The module map is drawn on a native canvas, not mermaid, so the
 /// diagrams reaching here are the smaller ones LLM explanations emit.)
 ///
@@ -3094,7 +3163,7 @@ pub(crate) fn generate_svgs(
     // in memory for the session.
     store: Option<PathBuf>,
 ) -> SvgBatch {
-    generate_svgs_with(missing, store, |r| render::render_guarded(r.kind, &r.src))
+    generate_svgs_with(missing, store, |r| render::render_guarded(&r.src))
 }
 
 /// [`generate_svgs`] with the (guarded) renderer supplied, so every way a
@@ -3106,29 +3175,18 @@ fn generate_svgs_with(
 ) -> SvgBatch {
     let mut batch = SvgBatch::default();
     for r in missing {
-        let is_math = r.kind == "math";
         let reason = match render(&r) {
             render::Guarded::Done(Some(svg)) => {
                 if let Some(store) = &store {
                     richmd::store_raw(store, r.key, &svg);
                 }
-                batch
-                    .rendered
-                    .insert(r.key, richmd::prepare_svg(&svg, is_math));
+                batch.rendered.insert(r.key, richmd::prepare_svg(&svg));
                 continue;
             }
-            render::Guarded::Done(None) if is_math => tr!("could not parse this equation").into(),
             render::Guarded::Done(None) => tr!("could not parse this diagram").into(),
-            render::Guarded::Crashed(what) if is_math => {
-                tr!("the equation renderer crashed: {error}", error = what)
-            }
             render::Guarded::Crashed(what) => {
                 tr!("the diagram renderer crashed: {error}", error = what)
             }
-            render::Guarded::TimedOut if is_math => tr!(
-                "the equation renderer timed out after {seconds} seconds",
-                seconds = render::RENDER_DEADLINE.as_secs()
-            ),
             render::Guarded::TimedOut => tr!(
                 "the diagram renderer timed out after {seconds} seconds",
                 seconds = render::RENDER_DEADLINE.as_secs()
@@ -4444,13 +4502,10 @@ pub(crate) fn flatten_doc(
 ) {
     // A comment with mathematics in it is set as an explanation is, its
     // formulas typeset; the others stay with the markdown widget alone.
-    let math = item.doc.contains('$')
-        && crate::richmd::segment(&item.doc).iter().any(|s| {
-            matches!(
-                s,
-                crate::richmd::Segment::DisplayMath(_) | crate::richmd::Segment::InlineLine(_)
-            )
-        });
+    let math = item.doc.contains(['$', '\\'])
+        && crate::richmd::segment(&item.doc)
+            .iter()
+            .any(|s| !s.formulas().is_empty());
     out.push(DocEntryView {
         name: item.name.clone(),
         kind: item.kind.clone(),
@@ -6304,19 +6359,17 @@ mod pass_tests {
     /// a deadline) — and every failure is named.
     #[test]
     fn a_panicking_or_runaway_renderer_fails_its_item_only() {
-        let item = |key: u64, kind: &'static str, src: &str| richmd::Renderable {
+        let item = |key: u64, src: &str| richmd::Renderable {
             key,
-            kind,
             src: src.into(),
-            display: true,
         };
         let batch = generate_svgs_with(
             vec![
-                item(1, "mermaid", "good"),
-                item(2, "mermaid", "boom"),
-                item(3, "math", "bad"),
-                item(4, "math", "fine"),
-                item(5, "mermaid", "forever"),
+                item(1, "good"),
+                item(2, "boom"),
+                item(3, "bad"),
+                item(4, "fine"),
+                item(5, "forever"),
             ],
             None,
             |r| {

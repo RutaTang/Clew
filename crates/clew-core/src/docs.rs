@@ -122,6 +122,7 @@ fn extract_with(
         | DocStyle::DashDash
         | DocStyle::Hash
         | DocStyle::Percent
+        | DocStyle::Document(_)
         | DocStyle::Haddock
         | DocStyle::Lua => doc_ends(&lines, lang),
         DocStyle::PyDocstring | DocStyle::ElixirAttr | DocStyle::None => Vec::new(),
@@ -355,6 +356,8 @@ fn has_overloading(lang: Lang) -> bool {
         Lang::Lua => false,
         // Swift overloads by labels and types: `add(_:)`, `add(_:at:)`.
         Lang::Swift => true,
+        // A second definition replaces the first.
+        Lang::Latex | Lang::Bibtex | Lang::Typst => false,
         Lang::Rust
         | Lang::JavaScript
         | Lang::Go
@@ -432,6 +435,9 @@ enum DocStyle {
     Hash,
     /// Erlang's EDoc: the run of `%` lines above (`%% @doc …`).
     Percent,
+    /// LaTeX and Typst: the comment above a command
+    /// ([`crate::passages::comment::above`]).
+    Document(Lang),
     /// Haskell's Haddock: a run of `--` lines above whose first is `-- |`.
     Haddock,
     /// JSDoc / Doxygen (`/** … */`), Lean (`/-- … -/`): a block above.
@@ -478,6 +484,8 @@ impl DocStyle {
             // NatSpec: `///` lines or a `/** … */` block.
             Lang::Solidity => DocStyle::RustLike,
             Lang::Lua => DocStyle::Lua,
+            Lang::Typst | Lang::Latex => DocStyle::Document(lang),
+            Lang::Bibtex => DocStyle::None,
             // `///` lines or a `/** … */` block, as Rust's, past the
             // attributes (`@MainActor`) between it and the declaration.
             Lang::Swift => DocStyle::RustLike,
@@ -560,6 +568,10 @@ impl DocStyle {
             DocStyle::Hash => collect_line_docs(lines, end, &["#"])
                 .filter(|d| !d.starts_with('!') && !d.contains("frozen_string_literal:")),
             DocStyle::Percent => collect_line_docs(lines, end, &["%%%", "%%", "%"]),
+            DocStyle::Document(lang) => {
+                work::add(1);
+                crate::passages::comment::above(lines, end, *lang)
+            }
             DocStyle::Haddock => {
                 let doc = collect_line_docs(lines, end, &["--"])?;
                 let doc = doc.strip_prefix('|')?;
@@ -1109,6 +1121,8 @@ fn language_glue(lang: Lang, line: &str, continued: &mut bool) -> Option<bool> {
         // `@IsolateAssertions`) stand between it and its doc; a one-line
         // `/* … */` is a doc there, not a pragma.
         Lang::Dafny => Some(t.starts_with('@') && !t.starts_with("@\"")),
+        // (Nothing there is said of a command before it is defined.)
+        Lang::Latex | Lang::Typst => Some(false),
         // `set_option maxHeartbeats 400000 in`, `open Function in`: a
         // command that scopes the declaration under it stands between the
         // declaration and its doc, as it does for Lean.
@@ -1454,6 +1468,7 @@ fn clean_doc_text(s: &str, lang: Lang) -> String {
         // LDoc's and LuaLS's tags, read as JSDoc's ([`crate::lua::doc_above`]).
         Lang::Lua => jsdoc_markdown(s, "lua"),
         Lang::Swift => crate::swift::doc_markdown(s),
+        Lang::Latex | Lang::Bibtex | Lang::Typst => s.to_string(),
         Lang::Rust
         | Lang::Go
         | Lang::Json

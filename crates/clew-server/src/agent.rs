@@ -1081,9 +1081,13 @@ fn system_prompt(ctx: &Ctx) -> String {
          When you answer:\n\
          - Cite locations as `path:line` (e.g. `src/app/update.rs:62`) — they become links.\n\
          - Use concise markdown; lead with the direct answer, then the supporting detail.\n\
-         - Answer in the language the question was asked in.{}",
+         - Answer in the language the question was asked in.{}{}",
         ctx.files.len(),
         top_level_listing(&ctx.files),
+        match clew_core::passages::mostly_documents(ctx.files.iter().map(|f| f.abs.as_path())) {
+            true => clew_core::passages::PROJECT_NOTE,
+            false => "",
+        },
         project_notes(ctx),
     )
 }
@@ -3680,6 +3684,21 @@ mod tests {
         // Not in the project's list: not read.
         let unlisted = ctx_for(&dir, &["a.rs"]);
         assert!(!system_prompt(&unlisted).contains("From `"));
+    }
+
+    /// A paper's sources are told of as the text they are; a program with a
+    /// manual beside it is a program.
+    #[test]
+    fn the_model_is_told_where_the_project_is_a_text() {
+        let dir = project("text");
+        for name in ["main.tex", "refs.bib", "plots.py"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let said = |files: &[&str]| {
+            system_prompt(&ctx_for(&dir, files)).contains(clew_core::passages::PROJECT_NOTE)
+        };
+        assert!(said(&["main.tex", "refs.bib", "plots.py"]));
+        assert!(!said(&["a.rs", "b.rs", "main.tex"]));
     }
 
     // -- C3: the system prompt stays small -------------------------------------

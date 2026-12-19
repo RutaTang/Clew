@@ -1,5 +1,6 @@
 //! Rich content and the reading context: preparing LLM markdown for display
-//! (math and mermaid rendered to SVG, citation links), the session SVG cache,
+//! (formulas typeset, mermaid rendered to SVG, citation links), the session
+//! SVG cache,
 //! opening links, and keeping the side panels in step with the caret.
 //!
 //! Its messages, [`ContentMsg`], arrive through `App::update_content`.
@@ -26,9 +27,10 @@ impl App {
         self.proj.citation_index.as_ref()
     }
 
-    /// Segment `content` (LLM markdown) for display: parse markdown, key the
-    /// math/mermaid, load cached SVGs, and return a background task to render the
-    /// rest. Shared by the explanation panel and the architecture overview.
+    /// Segment `content` (LLM markdown) for display: parse its markdown, have
+    /// its formulas typeset, key its diagrams, load cached SVGs, and return a
+    /// background task for what is not there yet. Shared by everything that
+    /// shows such text: explanations, answers, the overview, notebooks.
     pub(crate) fn prepare_segments(&mut self, content: &str) -> (Vec<PreparedSeg>, Task<Message>) {
         // `path:line` citations become clickable jumps — but only for paths
         // that resolve to a real project file (an exact rel, or a bare file
@@ -61,21 +63,25 @@ impl App {
                 .as_deref()
                 .and_then(|store| richmd::load_raw(store, r.key));
             if let Some(raw) = cached {
-                self.insert_svg(r.key, richmd::prepare_svg(&raw, r.kind == "math"));
+                self.insert_svg(r.key, richmd::prepare_svg(&raw));
             } else {
                 missing.push(r);
             }
         }
 
+        let formulas: Vec<crate::formula::Formula> = segments
+            .iter()
+            .flat_map(|s| s.formulas())
+            .cloned()
+            .collect();
+        let typesetting = self.typeset(&formulas);
+
         // Prepare segments for display (parse markdown once).
         let prepared = segments
             .into_iter()
             .map(|s| match s {
-                richmd::Segment::Markdown(md) => {
-                    PreparedSeg::Markdown(iced::widget::markdown::parse(&md).collect())
-                }
-                richmd::Segment::DisplayMath(tex) => {
-                    PreparedSeg::DisplayMath(richmd::math_key(&tex, true), tex)
+                richmd::Segment::Markdown { text, .. } => {
+                    PreparedSeg::Markdown(iced::widget::markdown::parse(&text).collect())
                 }
                 richmd::Segment::Mermaid(src) => {
                     PreparedSeg::Mermaid(richmd::mermaid_key(&src), src)
@@ -86,34 +92,21 @@ impl App {
                     let lines = highlight::highlight_lines(&code, highlight::lang_for_fence(&lang));
                     PreparedSeg::Code(lines)
                 }
-                richmd::Segment::InlineLine(parts) => PreparedSeg::InlineLine(
-                    parts
-                        .into_iter()
-                        .map(|p| match p {
-                            richmd::Inline::Text(t) => {
-                                PreparedInline::Text(richmd::InlinePiece::parse(&t))
-                            }
-                            richmd::Inline::Math(tex) => {
-                                PreparedInline::Math(richmd::math_key(&tex, false), tex)
-                            }
-                        })
-                        .collect(),
-                ),
             })
             .collect();
 
-        // Render any missing diagrams/equations in the background.
+        // Render any missing diagrams in the background.
         let store = self.proj.derived_dir.clone();
         let task = match root {
             Some(_) if !missing.is_empty() => {
                 self.proj.explain.svg_gen += 1;
                 let generation = self.proj.explain.svg_gen;
-                self.status = tr!("Rendering math & diagrams…").into();
+                self.status = tr!("Rendering diagrams…").into();
                 let stamp = self.stamp();
                 // Kept to report the batch if its task itself fails: an empty
-                // batch (`unwrap_or_default`) read as "Rendered math &
-                // diagrams" while none were, and nothing marked them failed,
-                // so the next draw ran the same renders again.
+                // batch (`unwrap_or_default`) read as "Rendered diagrams"
+                // while none were, and nothing marked them failed, so the
+                // next draw ran the same renders again.
                 let keys: Vec<u64> = missing.iter().map(|r| r.key).collect();
                 Task::perform(
                     run_render_batch(keys, move || generate_svgs(missing, store)),
@@ -127,6 +120,10 @@ impl App {
                 )
             }
             _ => Task::none(),
+        };
+        let task = match typesetting {
+            Some(typesetting) => Task::batch([typesetting, task]),
+            None => task,
         };
         (prepared, task)
     }
@@ -144,10 +141,10 @@ impl App {
         );
     }
 
-    /// Re-color every cached math/mermaid SVG for the current theme. Their raw
-    /// sources are theme-independent (math paints `currentColor`, mermaid keeps
-    /// its slate palette), so reloading and re-preparing each is enough to make
-    /// an already-open explanation follow a light/dark switch.
+    /// Re-color every cached mermaid SVG for the current theme. Their raw
+    /// sources are theme-independent (mermaid keeps its slate palette), so
+    /// reloading and re-preparing each is enough to make an already-open
+    /// explanation follow a light/dark switch.
     pub(crate) fn restyle_svgs(&mut self) {
         // No store means the SVGs were only ever in memory; they keep their
         // colors until re-rendered.
@@ -157,9 +154,7 @@ impl App {
         let keys: Vec<u64> = self.proj.explain.svgs.keys().copied().collect();
         for key in keys {
             if let Some(raw) = richmd::load_raw(&store, key) {
-                // The renderer stamps its kind on the SVG's root element.
-                let is_math = richmd::svg_kind(&raw).is_math();
-                self.insert_svg(key, richmd::prepare_svg(&raw, is_math));
+                self.insert_svg(key, richmd::prepare_svg(&raw));
             }
         }
     }
@@ -188,13 +183,11 @@ impl App {
                 .as_deref()
                 .and_then(|store| richmd::load_raw(store, key));
             if let Some(raw) = cached {
-                self.insert_svg(key, richmd::prepare_svg(&raw, false));
+                self.insert_svg(key, richmd::prepare_svg(&raw));
             } else if self.proj.explain.svg_drawing.insert(key) {
                 missing.push(richmd::Renderable {
-                    kind: "mermaid",
                     key,
                     src: src.to_string(),
-                    display: false,
                 });
             }
         }
@@ -262,10 +255,10 @@ impl App {
         }
         if generation == self.proj.explain.svg_gen {
             self.status = match first_reason {
-                None => tr!("Rendered math & diagrams").into(),
+                None => tr!("Rendered diagrams").into(),
                 Some(reason) if rendered == 0 => trn!(
-                    "Could not render the math or diagram ({reason})",
-                    "Could not render any of the {n} math and diagram blocks ({reason})",
+                    "Could not render the diagram ({reason})",
+                    "Could not render any of the {n} diagrams ({reason})",
                     failed,
                     reason = reason
                 ),
@@ -349,6 +342,12 @@ impl App {
             self.proj.arch.showing = false;
             self.proj.road.showing = false;
             self.proj.glossary.showing = false;
+            // A heading of it, gone to by its name once it is open.
+            let name = url
+                .rsplit_once('#')
+                .map(|(_, name)| name.trim().to_string());
+            let name = name.filter(|name| line.is_none() && !name.is_empty());
+            self.proj.heading_next = name.map(|name| (abs.clone(), name));
             return self.open_file(abs, line, true);
         }
         self.status = tr!("Couldn't resolve link: {url}", url = url);
@@ -450,6 +449,38 @@ impl App {
         Task::batch([show, self.outline_scroll_task()])
     }
 
+    /// What the caret is in that a document's text refers to and that says
+    /// nothing by itself — a figure, a table, a formula, a cited work
+    /// ([`clew_core::passages::is_item`]): the margin's Calls is of it.
+    pub(crate) fn caret_item_node(&self) -> Option<explain::Node> {
+        let v = self.active_viewer()?;
+        let line1 = v.caret?.0 + 1;
+        let item = v
+            .symbols
+            .iter()
+            .filter(|s| clew_core::passages::is_item(&s.kind))
+            .filter(|s| s.line <= line1 && line1 <= s.end_line)
+            .min_by_key(|s| s.end_line.saturating_sub(s.line))?;
+        Some(explain::Node::Function {
+            file: v.abs.clone(),
+            name: item.name.clone(),
+            ordinal: outline::fn_ordinal(&v.symbols, item),
+        })
+    }
+
+    /// What Time Travel's way through the commits of what the caret is in
+    /// is named, in English.
+    pub(crate) fn travel_scope_name(&self) -> &'static str {
+        let document = self
+            .active_viewer()
+            .is_some_and(|v| highlight::is_document(&v.abs));
+        if document {
+            tr_noop!("Travel Section")
+        } else {
+            tr_noop!("Travel Function")
+        }
+    }
+
     /// The function the caret of the code on screen is in: the innermost
     /// function, method or theorem whose lines hold it.
     pub(crate) fn caret_fn_node(&self) -> Option<explain::Node> {
@@ -458,7 +489,7 @@ impl App {
         let line1 = line0 + 1;
         v.symbols
             .iter()
-            .filter(|s| outline::is_callable(&s.kind))
+            .filter(|s| outline::is_callable(&s.kind) && !clew_core::passages::is_item(&s.kind))
             .filter(|s| s.line <= line1 && line1 <= s.end_line)
             .min_by_key(|s| s.end_line.saturating_sub(s.line))
             .map(|s| explain::Node::Function {
@@ -622,8 +653,8 @@ impl App {
             ContentMsg::SvgsGenerated {
                 generation, map, ..
             } => self.on_svgs_generated(generation, map),
-            ContentMsg::FormulasDrawn { drawn } => {
-                self.on_formulas_drawn(drawn);
+            ContentMsg::FormulasDrawn { pieces } => {
+                self.on_formulas_drawn(pieces);
                 Task::none()
             }
             ContentMsg::OpenLink(url) => self.on_open_link(url),
@@ -894,8 +925,8 @@ pub(crate) fn spawn_reaped(mut cmd: std::process::Command) -> std::io::Result<u3
 
 /// Run a render batch on the blocking pool. When the batch's task itself fails
 /// (it panicked), EVERY item it was rendering is reported failed, with why —
-/// `keys` are those items. An empty batch in its place read as "Rendered math
-/// & diagrams" while none were, and nothing marked them failed, so the next
+/// `keys` are those items. An empty batch in its place read as "Rendered
+/// diagrams" while none were, and nothing marked them failed, so the next
 /// draw ran the same renders again.
 pub(crate) async fn run_render_batch(
     keys: Vec<u64>,

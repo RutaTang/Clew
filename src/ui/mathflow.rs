@@ -6,12 +6,11 @@
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse;
 use iced::advanced::renderer;
-use iced::advanced::svg::{Renderer as _, Svg};
 use iced::advanced::widget::{Tree, Widget};
-use iced::{Color, Element, Length, Radians, Rectangle, Size};
+use iced::{Color, Element, Length, Point, Rectangle, Size};
 
-use crate::ai::render::PIECE_PAD_EM;
 use crate::app::leanmath::Drawn;
+use crate::formula::MARGIN_EM;
 
 /// How far above and below the baseline a line reaches at the least, in
 /// ems: lines of small letters are spaced as lines of tall ones.
@@ -85,7 +84,10 @@ impl MathFlow {
         starts: &mut [bool],
     ) -> f32 {
         let wide = |a: usize, b: usize| -> f32 {
-            self.pieces[a..b].iter().map(|p| p.width * self.em).sum()
+            self.pieces[a..b]
+                .iter()
+                .map(|p| p.set.width * self.em)
+                .sum()
         };
         let fits = |x: f32, w: f32| x + w <= width + 0.5;
         if to - from <= 1 || fits(x, wide(from, to)) {
@@ -128,8 +130,8 @@ impl MathFlow {
         let (mut ascent, mut descent) = (STRUT.0 * em, STRUT.1 * em);
         let mut x = self.mark_slot * em;
         if let Some(mark) = &self.mark {
-            ascent = ascent.max(mark.height * em);
-            descent = descent.max(mark.depth * em);
+            ascent = ascent.max(mark.set.height * em);
+            descent = descent.max(mark.set.depth * em);
             placed.push(Placed {
                 piece: mark,
                 x: 0.0,
@@ -138,15 +140,15 @@ impl MathFlow {
             });
         }
         if let Some(lead) = &self.lead {
-            ascent = ascent.max(lead.height * em);
-            descent = descent.max(lead.depth * em);
+            ascent = ascent.max(lead.set.height * em);
+            descent = descent.max(lead.set.depth * em);
             placed.push(Placed {
                 piece: lead,
                 x,
                 baseline: 0.0,
                 scale: 1.0,
             });
-            x += (lead.width + LEAD_GAP) * em;
+            x += (lead.set.width + LEAD_GAP) * em;
         }
         let hang = x.min((self.mark_slot + HANG) * em);
         let mut starts = vec![false; self.pieces.len()];
@@ -158,7 +160,7 @@ impl MathFlow {
             }
         };
         for (piece, starts) in self.pieces.iter().zip(starts) {
-            let wide = piece.width * em;
+            let wide = piece.set.width * em;
             if starts {
                 close(&mut placed, from, top, ascent);
                 top += ascent + descent + LINE_GAP * em;
@@ -173,8 +175,8 @@ impl MathFlow {
             } else {
                 1.0
             };
-            ascent = ascent.max(piece.height * em * scale);
-            descent = descent.max(piece.depth * em * scale);
+            ascent = ascent.max(piece.set.height * em * scale);
+            descent = descent.max(piece.set.depth * em * scale);
             placed.push(Placed {
                 piece,
                 x,
@@ -215,7 +217,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for MathFlow {
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        let pad = PIECE_PAD_EM * self.em;
+        let pad = MARGIN_EM * self.em;
         // What a glyph draws past its box is the row's too.
         let reach = Rectangle {
             x: bounds.x - pad,
@@ -227,31 +229,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for MathFlow {
             return;
         };
         let (placed, _) = self.place(bounds.width);
-        // Whole device pixels on a doubled screen: a picture set between
-        // two is drawn soft.
-        let snap = |v: f32| (v * 2.0).round() / 2.0;
         for p in placed {
-            let em = self.em * p.scale;
-            let piece = p.piece;
-            let at = Rectangle {
-                x: snap(bounds.x + p.x - PIECE_PAD_EM * em),
-                y: snap(bounds.y + p.baseline - (piece.height + PIECE_PAD_EM) * em),
-                width: (piece.width + 2.0 * PIECE_PAD_EM) * em,
-                height: (piece.height + piece.depth + 2.0 * PIECE_PAD_EM) * em,
-            };
-            if at.intersection(&clip).is_none() {
-                continue;
-            }
-            renderer.draw_svg(
-                Svg {
-                    handle: piece.handle.clone(),
-                    color: Some(self.color),
-                    rotation: Radians(0.0),
-                    opacity: 1.0,
-                },
-                at,
-                clip,
-            );
+            let picture = p.piece.set.picture(self.em, self.color);
+            let at = Point::new(bounds.x + p.x, bounds.y + p.baseline);
+            super::mathtext::draw(renderer, &picture, p.scale, at, &clip);
         }
     }
 }
@@ -265,14 +246,18 @@ impl<'a, Message: 'a> From<MathFlow> for Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iced::widget::svg;
+    use crate::render::MathPiece;
 
     fn piece(width: f32, height: f32, depth: f32) -> Drawn {
-        Drawn {
-            handle: svg::Handle::from_memory(&b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..]),
+        let set = MathPiece {
+            ink: String::new(),
             width,
             height,
             depth,
+            number: None,
+        };
+        Drawn {
+            set: set.into(),
             rank: 0,
         }
     }

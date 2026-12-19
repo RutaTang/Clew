@@ -2662,20 +2662,21 @@ pub fn test_end(lang: &str, said: &str) -> Option<i64> {
 
 /// The languages whose programs [`main_command`] runs: Kotlin's, Scala's
 /// and Elixir's, which no debugger of Clew's runs — and a shell script,
-/// which has none.
+/// which has none. A LaTeX or a Typst document is compiled
+/// ([`crate::typeset`]).
 pub fn handles_main(lang: &str) -> bool {
     matches!(
         lang,
         "kotlin" | "scala" | "elixir" | "csharp" | "zig" | "bash" | "dafny" | "lua" | "swift"
-    )
+    ) || crate::typeset::compiles(lang)
 }
 
 /// The languages whose programs [`debug_main`] debugs with no launch file:
 /// [`handles_main`]'s, and C's and C++'s (built by their CMake build, or a
 /// file alone by the compiler, then run under lldb — or, for Run, with the
-/// debugger off).
+/// debugger off). Not a document, which is compiled and never runs.
 pub fn debugs_main(lang: &str) -> bool {
-    handles_main(lang) || matches!(lang, "c" | "cpp")
+    matches!(lang, "c" | "cpp") || (handles_main(lang) && !crate::typeset::compiles(lang))
 }
 
 /// The CMake executable target `file` is a source of, by the

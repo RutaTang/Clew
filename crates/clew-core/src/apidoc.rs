@@ -527,6 +527,14 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
         Some(tree) => crate::outline::located_in(tree, source, lang),
         None => crate::outline::extract_located(source, lang.key()),
     };
+    // A document's sections and theorems are read, not used: what it gives
+    // others is the commands, environments and functions it defines.
+    if lang.is_document() {
+        located.retain(|l| {
+            let kind = l.symbol.kind.as_str();
+            !crate::passages::is_passage(kind) && kind != crate::passages::kind::THEOREM
+        });
+    }
     // A Rust module's `pub use`s are its API too: a crate root of nothing
     // but re-exports lists them ([`crate::rustapi::link_crates`] fills in
     // what they name).
@@ -580,6 +588,7 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
                         .unwrap_or_default();
                     match lang {
                         Lang::Go => go_signature(text),
+                        Lang::Latex | Lang::Typst => definition_line(source, l),
                         _ => text
                             .trim_end_matches([';', ','])
                             .split_whitespace()
@@ -1569,6 +1578,24 @@ fn kind_takes_members(kind: &str) -> bool {
     )
 }
 
+/// How a command or a function of a document is defined, in one line: all of
+/// it where that is a line — what it stands for says the most of it — else
+/// its name and what it takes, and not how what it stands for begins.
+fn definition_line(source: &str, item: &crate::outline::Located) -> String {
+    let (start, end) = item.declaration;
+    let in_a_line = item.symbol.line == item.symbol.end_line && end - start <= MOST_IN_A_LINE;
+    let shown = if in_a_line { end } else { item.signature_end };
+    let text = source.get(start..shown).unwrap_or_default();
+    let text = match in_a_line {
+        true => text,
+        false => text.trim_end_matches(['{', '=', '%', ' ', '\n']),
+    };
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The longest definition shown whole, in bytes.
+const MOST_IN_A_LINE: usize = 160;
+
 /// `decl` without a leading `template <…>` clause (balanced angle brackets).
 fn without_template_clause(decl: &str) -> &str {
     let d = decl.trim_start();
@@ -2436,6 +2463,11 @@ fn is_public(decl: &str, name: &str, lang: Lang, is_member: bool) -> bool {
         Lang::Elixir => !["defp ", "defmacrop ", "defguardp ", "defnp "]
             .iter()
             .any(|p| d.starts_with(p)),
+        // LaTeX writes the names of a package's own insides with an `@`,
+        // and expl3's with two underscores: neither is typed in a document.
+        Lang::Latex => !name.contains('@') && !name.starts_with("\\__"),
+        Lang::Bibtex => true,
+        Lang::Typst => !name.starts_with('_'),
         // No outline, so no items to judge; the benefit of the doubt keeps a
         // Docs view from coming up empty if one ever appears.
         Lang::Json
@@ -2762,6 +2794,59 @@ mod tests {
         );
     }
 
+    /// The commands of a package and the functions of a template: each with
+    /// what its comment says, how it is defined — whole in a line, else up
+    /// to its body — and whether documents are to use it.
+    #[test]
+    fn a_packages_commands_and_functions_are_its_api() {
+        let of = |source: &str, lang: &str| -> Vec<(String, String, String, bool)> {
+            let items = build_file(source, lang).into_iter();
+            items
+                .map(|i| (i.name, i.signature, i.doc, i.public))
+                .collect()
+        };
+        let row = |name: &str, signature: &str, doc: &str, public: bool| {
+            (
+                name.to_string(),
+                signature.to_string(),
+                doc.to_string(),
+                public,
+            )
+        };
+        let latex = "% The length of a vector.\n\\newcommand{\\norm}[1]{\\lVert #1 \\rVert}\n\n\
+                     %\\usepackage{layout}\n\\newcommand{\\coverpage}[1]{%\n  \\vfill\n  #1\n}\n\
+                     \\def\\own@width{2pt}\n";
+        assert_eq!(
+            of(latex, "latex"),
+            [
+                row(
+                    "\\norm",
+                    "\\newcommand{\\norm}[1]{\\lVert #1 \\rVert}",
+                    "The length of a vector.",
+                    true
+                ),
+                row("\\coverpage", "\\newcommand{\\coverpage}[1]", "", true),
+                row("\\own@width", "\\def\\own@width{2pt}", "", false),
+            ]
+        );
+        let typst = "#let accent = rgb(\"#1e90ff\")\n\n/// A note.\n/// - body (content): What it says\n\
+                     #let note(\n  body,\n  fill: accent,\n) = {\n  block(body)\n}\n\
+                     #let _inner(x) = {\n  x\n}\n";
+        assert_eq!(
+            of(typst, "typst"),
+            [
+                row("accent", "#let accent = rgb(\"#1e90ff\")", "", true),
+                row(
+                    "note",
+                    "#let note( body, fill: accent, )",
+                    "A note.\n\n**Parameters**\n\n- `body` (content): What it says",
+                    true
+                ),
+                row("_inner", "#let _inner(x)", "", false),
+            ]
+        );
+    }
+
     /// A SQL table's `refs` are the tables its foreign keys reference — in a
     /// column, in a table constraint, and in the file's `ALTER TABLE`s — and
     /// a view's the tables it selects from; quotes are no part of a name.
@@ -2970,6 +3055,7 @@ mod depth_tests {
                     rel: "deep.rs".to_string(),
                     items,
                     doc: String::new(),
+                    terms: Vec::new(),
                 }],
             },
         };

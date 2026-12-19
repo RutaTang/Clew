@@ -67,6 +67,7 @@ impl ParkedDebug {
             lifted_bp: None,
             said: None,
             ran_for: None,
+            ran_over: None,
             trail_fns: Default::default(),
             hover_safe: false,
             child_started: None,
@@ -111,6 +112,7 @@ impl App {
         swap(&mut self.debug.lifted_bp, &mut p.lifted_bp);
         swap(&mut self.debug.said, &mut p.said);
         swap(&mut self.debug.ran_for, &mut p.ran_for);
+        swap(&mut self.debug.ran_over, &mut p.ran_over);
         swap(&mut self.debug.trail_fns, &mut p.trail_fns);
         swap(&mut self.debug.hover_safe, &mut p.hover_safe);
         swap(&mut self.debug.child_started, &mut p.child_started);

@@ -134,6 +134,7 @@ fn a_window_follows_what_is_chosen_for_every_window() {
     let _ = one.update(Message::Editor(EditorMsg::FontSizeDelta(-2.0)));
     let _ = one.update(Message::Proof(ProofMsg::ToggleMath));
     let _ = one.update(Message::Usage(UsageMsg::KeepFresh(false)));
+    let _ = one.update(Message::Editor(EditorMsg::Sync(SyncMsg::Keep(false))));
     let shared = one.shared();
     assert_ne!(shared, other.shared());
     for message in other.follow(&shared) {

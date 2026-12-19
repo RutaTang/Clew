@@ -110,6 +110,12 @@ impl Shaping {
 
 const NUM_SHAPE_PLANS: usize = 6;
 
+/// clew patch: how many visual lines are kept for the next text laid out.
+/// Every one kept is gone through whenever any text is laid out, and the
+/// release kept as many as one paragraph was ever broken into: a long one,
+/// measured once in next to no width, then made every label slow.
+const MOST_VISUAL_LINES: usize = 64;
+
 /// A set of buffers containing allocations for shaped text.
 #[derive(Default)]
 pub struct ShapeBuffer {
@@ -699,8 +705,13 @@ impl ShapeWord {
         let span_rtl = level.is_rtl();
 
         // Fast path optimization: For simple ASCII words, skip expensive grapheme iteration
-        let is_simple_ascii =
-            word.is_ascii() && !word.chars().any(|c| c.is_ascii_control() && c != '\t');
+        //
+        // clew patch: where one face is asked for throughout. A word in two
+        // (code in brackets, a full stop after it) was set whole in the face
+        // its first letter asks for.
+        let is_simple_ascii = word.is_ascii()
+            && !word.chars().any(|c| c.is_ascii_control() && c != '\t')
+            && attrs_list.is_in_one_face(&word_range);
 
         if is_simple_ascii && !word.is_empty() {
             let _attrs = attrs_list.defaults();
@@ -1737,6 +1748,20 @@ impl ShapeLine {
                 }
             }
 
+            // clew patch: on a line made taller by others on it, the hitbox
+            // of a glyph is where the glyph is, in the middle of the line. It
+            // was at the line's top, and what is drawn by it — the chip behind
+            // code, the line under a link or through words struck out — above
+            // the words. `LayoutGlyph::physical` draws the glyph itself where
+            // it was.
+            if let Some(line_height) = line_height_opt {
+                for glyph in &mut glyphs {
+                    if let Some(own) = glyph.line_height_opt {
+                        glyph.y += (line_height - own) / 2.0;
+                    }
+                }
+            }
+
             layout_lines.push(LayoutLine {
                 w: if align != Align::Justified {
                     visual_line.w
@@ -1766,6 +1791,12 @@ impl ShapeLine {
         // Restore the buffer to the scratch set to prevent reallocations.
         scratch.visual_lines = visual_lines;
         scratch.visual_lines.append(&mut cached_visual_lines);
+        // clew patch: no more of them than a paragraph is likely to need.
+        if scratch.visual_lines.len() > MOST_VISUAL_LINES {
+            scratch.visual_lines.truncate(MOST_VISUAL_LINES);
+            scratch.visual_lines.shrink_to(MOST_VISUAL_LINES);
+            cached_visual_lines.shrink_to(MOST_VISUAL_LINES);
+        }
         scratch.cached_visual_lines = cached_visual_lines;
         scratch.glyph_sets = cached_glyph_sets;
     }

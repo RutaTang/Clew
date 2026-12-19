@@ -206,7 +206,9 @@ pub use table::{Cell, CellKind, Holds, Sheets, Table, TableColumn};
 /// Parquet file or a file of rows too long to read as text with the rows
 /// read of it ([`FileBody::Tables`]), and JSON too long for that with its
 /// text ([`FileBody::Json`]).
-pub const PROTOCOL_VERSION: u32 = 42;
+///
+/// v43: the terms a text defines, for the glossary: [`DocFile::terms`].
+pub const PROTOCOL_VERSION: u32 = 43;
 
 /// A hash of this crate's source as a token stream — comments and whitespace
 /// removed — computed at build time (see `build.rs`). Carried in `Hello` /
@@ -422,6 +424,19 @@ pub struct DocFile {
     /// module docstring, Go's package comment; empty when it has none. What
     /// the glossary defines a module by, and where acronyms are spelled out.
     pub doc: String,
+    /// What a text — a LaTeX or a Typst file — defines, in its own words.
+    pub terms: Vec<DocTerm>,
+}
+
+/// A term a text defines (a piece of [`DocFile`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocTerm {
+    pub name: String,
+    /// What it is: the sentence that defines it, what an acronym stands for.
+    pub said: String,
+    /// The 1-based line it is defined on.
+    pub line: usize,
+    pub acronym: bool,
 }
 
 /// One highlighted source line: a list of `(text, style index)` spans.

@@ -837,7 +837,8 @@ impl LspClient {
         // `./node_modules/.bin`) resolves against the project, the server's
         // working directory, where the repository could plant the `node`
         // a `#!/usr/bin/env node` server runs (or rust-analyzer's `cargo`).
-        command.env("PATH", crate::linerpc::child_path());
+        let path = crate::linerpc::path_for(exe, crate::linerpc::child_path());
+        command.env("PATH", path);
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command
@@ -1149,6 +1150,20 @@ impl LspClient {
             "textDocument/didClose",
             json!({ "textDocument": { "uri": path_to_uri(path) } }),
         );
+    }
+
+    /// Tell Typst's server (tinymist) which file the project's others are
+    /// parts of, whichever of them is read: by itself it takes each for a
+    /// document of its own, and a chapter's reference to the one before it
+    /// for an error.
+    pub async fn pin_main(&self, main: &Path) -> Result<(), String> {
+        let pinned = json!({
+            "command": "tinymist.pinMain",
+            "arguments": [main.to_string_lossy()],
+        });
+        self.call("workspace/executeCommand", pinned)
+            .await
+            .map(drop)
     }
 
     /// Request the definition(s) at a 0-based (line, character) position.
@@ -4137,6 +4152,116 @@ module Shop {
             diags.is_empty()
         })
         .await;
+        client.shutdown().await;
+    }
+
+    /// A real tinymist (the one `CLEW_TEST_TINYMIST` names), as Clew runs it
+    /// and tells it: a name a chapter imports goes to where it is defined,
+    /// and the chapter's reference to the one before it, an error while the
+    /// chapter is taken for a document of its own, is none once the main
+    /// file is told. Ignored by default: it needs the server.
+    #[tokio::test]
+    #[ignore = "needs tinymist (CLEW_TEST_TINYMIST=path); run explicitly"]
+    async fn live_typst_of_a_main_file_against_tinymist() {
+        let exe = std::path::PathBuf::from(
+            std::env::var("CLEW_TEST_TINYMIST").expect("CLEW_TEST_TINYMIST names the server"),
+        );
+        let root = crate::testutil::TempDir::new("tinymist-live");
+        std::fs::create_dir_all(root.join("chapters")).unwrap();
+        let main = root.join("main.typ");
+        std::fs::write(
+            &main,
+            "#set heading(numbering: \"1.\")\n#include \"chapters/one.typ\"\n#include \"chapters/two.typ\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("chapters/one.typ"), "= One <one>\nWords.\n").unwrap();
+        std::fs::write(
+            root.join("lib.typ"),
+            "/// The length of a vector.\n#let norm(x) = $lr(|| #x ||)$\n",
+        )
+        .unwrap();
+        let src = "#import \"../lib.typ\": norm\n\n= Two\nAfter @one, $norm(x)$.\n";
+        let two = root.join("chapters/two.typ");
+        std::fs::write(&two, src).unwrap();
+        let spec = crate::lsp::registry::default_for_language("typst").unwrap();
+        let setup: Vec<String> = spec.args.iter().map(|arg| arg.to_string()).collect();
+        let client = LspClient::start(&exe, &setup, &root, None).await.unwrap();
+        client.did_open(&two, "typst", 1, src);
+        // By itself: no label called `one`.
+        let alone = wait_for(&client, &two, |found| !found.is_empty()).await;
+        eprintln!("alone: {alone:?}");
+        assert!(alone.iter().any(|d| d.message.contains("one")), "{alone:?}");
+        client.pin_main(&main).await.unwrap();
+        let told = wait_for(&client, &two, |found| found.is_empty()).await;
+        assert!(told.is_empty(), "{told:?}");
+        // `norm` in `$norm(x)$`, line 3 (0-based).
+        let targets = client.definition(&two, 3, 13).await.unwrap_or_default();
+        eprintln!("norm: {targets:?}");
+        let lib = targets.iter().find(|t| t.path.ends_with("lib.typ"));
+        assert_eq!(lib.map(|t| t.line), Some(1), "{targets:?}");
+        let one = client.definition(&two, 3, 8).await.unwrap_or_default();
+        eprintln!("one: {one:?}");
+        assert!(one.iter().any(|t| t.path.ends_with("one.typ")), "{one:?}");
+        client.shutdown().await;
+    }
+
+    /// What `client` says of `file`, once `as_meant` of it: as it is then, or
+    /// after some half a minute.
+    async fn wait_for(
+        client: &LspClient,
+        file: &Path,
+        as_meant: impl Fn(&[Diag]) -> bool,
+    ) -> Vec<Diag> {
+        for _ in 0..120 {
+            let found = client.diagnostics(file);
+            if as_meant(&found) {
+                return found;
+            }
+            assert!(client.alive(), "the server stopped");
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        client.diagnostics(file)
+    }
+
+    /// A real texlab (the one `CLEW_TEST_TEXLAB` names), as Clew runs it: a
+    /// reference goes to its label in another file of the document, and what
+    /// refers to the label is found from there. Ignored by default: it needs
+    /// the server.
+    #[tokio::test]
+    #[ignore = "needs texlab (CLEW_TEST_TEXLAB=path); run explicitly"]
+    async fn live_latex_references_against_texlab() {
+        let exe = std::path::PathBuf::from(
+            std::env::var("CLEW_TEST_TEXLAB").expect("CLEW_TEST_TEXLAB names the server"),
+        );
+        let root = crate::testutil::TempDir::new("texlab-live");
+        let src = "\\documentclass{article}\n\\begin{document}\n\\input{proofs}\nBy \\ref{thm:main}.\n\\end{document}\n";
+        let main = root.join("main.tex");
+        std::fs::write(&main, src).unwrap();
+        std::fs::write(
+            root.join("proofs.tex"),
+            "\\begin{theorem}\\label{thm:main}\nSo it is.\n\\end{theorem}\n",
+        )
+        .unwrap();
+        let spec = crate::lsp::registry::default_for_language("latex").unwrap();
+        let setup: Vec<String> = spec.args.iter().map(|arg| arg.to_string()).collect();
+        let client = LspClient::start(&exe, &setup, &root, None).await.unwrap();
+        client.did_open(&main, "latex", 1, src);
+        let mut targets = Vec::new();
+        for _ in 0..120 {
+            targets = client.definition(&main, 3, 10).await.unwrap_or_default();
+            if !targets.is_empty() {
+                break;
+            }
+            assert!(client.alive(), "the server stopped");
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        eprintln!("thm:main: {targets:?}");
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.path.ends_with("proofs.tex") && t.line == 0),
+            "{targets:?}"
+        );
         client.shutdown().await;
     }
 

@@ -30,6 +30,8 @@ pub(crate) const MESSAGES: &[&str] = &[
     ),
     tr_noop!("{other} wasn't found here."),
     tr_noop!("{pm} wasn't found here. Install Node.js, then run again."),
+    tr_noop!("LaTeX wasn't found here. Install TeX Live, MiKTeX or Tectonic."),
+    tr_noop!("Typst wasn't found here. Install it from typst.app."),
     tr_noop!("{rel} could not be read"),
     tr_noop!("{rel} has no tests to run"),
     tr_noop!("{rel} has no program to run"),

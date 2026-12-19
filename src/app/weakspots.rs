@@ -1,4 +1,5 @@
-//! Weak spots: the project's functions that ask for attention first (see
+//! Weak spots: the project's functions, and its documents' passages, that
+//! ask for attention first (see
 //! [`clew_core::weakspots`]) — measured here for a local project, on the
 //! files read from its host for a remote one — ranked with how often each
 //! file changes, and shown as a page over the code: each spot a way to its
@@ -44,27 +45,51 @@ pub struct WeakSpots {
 
 /// The largest SQL file read: a large application's schema dump.
 const MAX_SQL_BYTES: u64 = 16 << 20;
+/// The largest file of a document read: the works a group cites.
+const MAX_DOCUMENT_BYTES: u64 = 8 << 20;
 
 /// The files of `files` worth measuring: code, not tests, not data, not a
 /// vendored dependency — each with its language — the first [`MAX_FILES`]
 /// of them; and the project's SQL, whose schema and migrations have weak
-/// spots of their own.
+/// spots of their own. Its documents, all of them: what one refers to may
+/// be any other's.
 pub(super) fn code_files(
     files: &[clew_core::fs_scan::FileEntry],
 ) -> Vec<(String, std::path::PathBuf, &'static str)> {
     files
         .iter()
-        .filter(|f| !weakspots::is_test_path(&f.rel) && !weakspots::is_vendored_path(&f.rel))
         .filter_map(|f| {
             let lang = highlight::detect(Path::new(&f.rel))?;
-            (!matches!(
-                lang,
-                "markdown" | "json" | "toml" | "yaml" | "css" | "html" | "text" | "xml"
-            ))
-            .then(|| (f.rel.clone(), f.abs.clone(), lang))
+            let measured = match lang {
+                "markdown" | "json" | "toml" | "yaml" | "css" | "html" | "text" | "xml" => false,
+                lang if is_document(lang) => true,
+                _ => !weakspots::is_test_path(&f.rel) && !weakspots::is_vendored_path(&f.rel),
+            };
+            measured.then(|| (f.rel.clone(), f.abs.clone(), lang))
         })
         .take(MAX_FILES)
         .collect()
+}
+
+fn is_document(lang: &str) -> bool {
+    highlight::Lang::from_key(lang).is_some_and(|lang| lang.is_document())
+}
+
+/// How many of a project's files are of its documents; `None` where not all
+/// of its files are known.
+pub(super) fn documents_of(project: &Project) -> Option<usize> {
+    let files = project.files.iter();
+    let documents = files.filter(|f| highlight::is_document(&f.abs)).count();
+    (!project.truncated).then_some(documents)
+}
+
+/// `bytes` of a file of `lang` as text. A document that is not in UTF-8 (an
+/// old paper's accents) is read for its names, which are.
+pub(super) fn text_of(bytes: Vec<u8>, lang: &str) -> Option<String> {
+    match is_document(lang) {
+        true => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        false => String::from_utf8(bytes).ok(),
+    }
 }
 
 /// Whether a file feeds the schema's weak spots: SQL, and Rails' `db/`.
@@ -73,18 +98,26 @@ fn schema_file(rel: &str, lang: &str) -> bool {
 }
 
 /// Measure each `(rel, text, lang)` on a few threads: code by its
-/// functions, the project's databases by their schemas and migrations.
-pub(super) fn measure_all(files: Vec<(String, String, &'static str)>) -> Vec<Spot> {
+/// functions, the project's databases by their schemas and migrations, its
+/// documents together — with `documents`, how many it has ([`documents_of`]).
+pub(super) fn measure_all(
+    files: Vec<(String, String, &'static str)>,
+    documents: Option<usize>,
+) -> Vec<Spot> {
     let schema: Vec<(String, String)> = files
         .iter()
         .filter(|(rel, _, lang)| schema_file(rel, lang))
         .map(|(rel, text, _)| (rel.clone(), text.clone()))
         .collect();
-    let code: Vec<(String, String, &'static str)> = files
+    let (texts, code): (Vec<_>, Vec<_>) = files
         .into_iter()
         .filter(|(_, _, lang)| *lang != "sql")
-        .collect();
+        .partition(|(_, _, lang)| is_document(lang));
     let mut spots = measure_code(code);
+    if !texts.is_empty() {
+        let whole = documents == Some(texts.len());
+        spots.extend(weakspots::document_spots(&texts, whole));
+    }
     if !schema.is_empty() {
         spots.extend(weakspots::schema_spots(&schema));
     }
@@ -152,6 +185,7 @@ impl App {
         };
         let root = project.root.clone();
         let files = code_files(&project.files);
+        let documents = documents_of(project);
         let rev = self.proj.registry.revision();
         self.proj.weak.building = true;
         self.proj.weak.failed = None;
@@ -221,7 +255,7 @@ impl App {
                             Some((rel, text, lang))
                         })
                         .collect();
-                    tokio::task::spawn_blocking(move || rank(measure_all(texts)))
+                    tokio::task::spawn_blocking(move || rank(measure_all(texts, documents)))
                         .await
                         .map_err(|_| tr!("the weak spots pass failed unexpectedly").to_string())
                 },
@@ -236,14 +270,15 @@ impl App {
                         .filter_map(|(rel, abs, lang)| {
                             let cap = match lang {
                                 "sql" => MAX_SQL_BYTES,
+                                lang if is_document(lang) => MAX_DOCUMENT_BYTES,
                                 _ => MAX_FILE_BYTES,
                             };
                             let bytes =
                                 clew_core::fs_scan::read_confined_bytes_capped(&root, &abs, cap)?;
-                            Some((rel, String::from_utf8(bytes).ok()?, lang))
+                            Some((rel, text_of(bytes, lang)?, lang))
                         })
                         .collect();
-                    rank(measure_all(texts))
+                    rank(measure_all(texts, documents))
                 })
                 .await
                 .map_err(|_| tr!("the weak spots pass failed unexpectedly").to_string())
@@ -334,6 +369,13 @@ impl App {
                         place = place,
                         reasons = reasons.join(", ")
                     )
+                } else if crate::ui::of_a_document(&spot) && spot.kind != "function" {
+                    tr!(
+                        "Review “{name}” at {place} ({reasons}). What is wrong there, and how could it be put right?",
+                        name = crate::ui::spot_name(&spot),
+                        place = place,
+                        reasons = reasons.join(", ")
+                    )
                 } else {
                     tr!(
                         "Review {name} at {place} ({reasons}). Is it risky, what could go wrong, and how could it be made safer or simpler?",
@@ -382,7 +424,7 @@ mod schema_tests {
                 "rust",
             ),
         ];
-        let spots = measure_all(files);
+        let spots = measure_all(files, Some(0));
         let named: Vec<(&str, &str)> = spots
             .iter()
             .map(|s| (s.rel.as_str(), s.name.as_str()))

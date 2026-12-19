@@ -32,9 +32,9 @@ Many files open as what they hold, in place of their text:
 | A table | CSV, TSV, Excel (`.xlsx`), Parquet, SQLite databases, logs, `.env` files, lock files, and AI models (`.onnx`, `.safetensors`, `.gguf`, `.pt`, `.npy`) |
 | A tree | JSON, YAML, TOML, and the files in a `.zip`, `.tar.gz` or other archive |
 | A diagram | The tables a `.sql` script creates, the jobs of a CI workflow, the services of a Docker Compose file, the steps of an ONNX model, and Mermaid (`.mmd`) |
-| A page | Markdown, as GitHub shows it, with its formulas typeset: `$…$` in a line of text, `$$…$$` and a block fenced as `math` on a line of their own |
+| A page | Markdown, as GitHub shows it, with its formulas typeset: `$…$` in a line of text, `$$…$$`, a block fenced as `math` and an environment such as `\begin{align}` on a line of their own |
 
-The switch beside the file's name shows the file another way, or as its text, and the next file of that kind opens the way you left this one. JSON Lines opens as a table where its records are alike, and as a tree otherwise.
+The switch among the buttons at the top right shows the file another way, or as its text, and the next file of that kind opens the way you left this one. JSON Lines opens as a table where its records are alike, and as a tree otherwise. A LaTeX or a Typst file opens as its text, and the switch shows it as a page.
 
 | Keys | What they do |
 | --- | --- |
@@ -51,7 +51,24 @@ In a `.env` file the values that may be secret are hidden: click one to show it,
 
 In a diagram, drag to move about and scroll to zoom. Click a card to see what it is joined to, and click it again to go to it: in the text, in the tree, or in the rows of its table. The arrow keys pick the card beside it.
 
+A page scrolls with the arrow keys, **Space** and **⇧Space**, Page Up and Page Down, Home and End, and so does a PDF, where **30G** goes to page 30. **⌘F** goes to the paragraph of a page that has the match. A press on a paragraph is where you are in the file: the margin follows it, and the text opens there.
+
 A log opens at its end, and follows what is written to it while the end is in view.
+
+## A Document and Its PDF
+
+On a Mac, the PDF that **Run** makes of a LaTeX or a Typst document opens beside its source, and the two go together. **Sync Code and PDF**, the two arrows among the buttons at the top right, turns that off and on again, and Clew remembers which.
+
+| What you do | What happens |
+| --- | --- |
+| Click in the code, move there with the keys, or click a paragraph of its page | The PDF goes to where it is printed, with the word marked |
+| Click a word of the PDF | The code goes to where it is written, with the word marked. You stay in the PDF |
+| **⌘**-click a word of the PDF, or right-click it and choose **Go to Source** | You are taken to the code, at that word |
+| Right-click in the code and choose **Go to PDF** | The PDF opens beside it, at that place |
+
+The last two work with Sync off too.
+
+A place is found by the words around it, so there is nothing to set up: no SyncTeX file, and a PDF made elsewhere, or before your last changes, is followed as well. What is printed nowhere, such as a package's settings, leaves the PDF where it is. On Linux and Windows the PDF opens in your PDF app, and the two are not kept together.
 
 ## Windows
 

@@ -759,6 +759,7 @@ mod tests {
             rel: rel.into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(source, lang),
+            terms: Vec::new(),
         };
         let graph = TypeGraph::build(
             Path::new("/p"),
@@ -805,6 +806,7 @@ mod tests {
             rel: rel.into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(source, "solidity"),
+            terms: Vec::new(),
         };
         let graph = TypeGraph::build(
             Path::new("/p"),
@@ -854,6 +856,7 @@ mod tests {
             rel: rel.into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(source, lang),
+            terms: Vec::new(),
         };
         let graph = TypeGraph::build(
             Path::new("/p"),
@@ -912,6 +915,7 @@ mod tests {
             rel: rel.into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(source, lang),
+            terms: Vec::new(),
         };
         let graph = TypeGraph::build(
             Path::new("/p"),
@@ -1144,6 +1148,7 @@ mod tests {
             rel: rel.into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(source, lang),
+            terms: Vec::new(),
         };
         let graph = TypeGraph::build(
             Path::new("/p"),
@@ -1208,6 +1213,7 @@ mod tests {
             rel: rel.into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(source, "dafny"),
+            terms: Vec::new(),
         };
         let graph = TypeGraph::build(
             Path::new("/p"),
@@ -1267,6 +1273,7 @@ mod tests {
                 rel: "src/lib.rs".into(),
                 doc: String::new(),
                 items,
+                terms: Vec::new(),
             }],
             &StructureIndex::default(),
         );
@@ -1328,11 +1335,13 @@ mod tests {
                     item("Priced", "trait", 30, "pub trait Priced {", &["Money"]),
                     item("total", "function", 40, "pub fn total()", &["Order"]),
                 ],
+                terms: Vec::new(),
             },
             DocFile {
                 doc: String::new(),
                 rel: "src/money.rs".into(),
                 items: vec![item("Money", "struct", 1, "pub struct Money(u64);", &[])],
+                terms: Vec::new(),
             },
         ];
         let mut structure = StructureIndex::default();
@@ -1412,6 +1421,7 @@ mod tests {
             doc: String::new(),
             rel: rel.into(),
             items,
+            terms: Vec::new(),
         };
         let mut read_config = item("read_config", "function", 3, "fn read_config()", &[]);
         read_config.children = vec![item("Read", "type", 4, "type Read = u8;", &[])];
@@ -1545,6 +1555,7 @@ mod tests {
             doc: String::new(),
             rel: rel.into(),
             items,
+            terms: Vec::new(),
         };
         let files = vec![
             file(
@@ -1607,6 +1618,7 @@ mod tests {
             rel: rel.into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(source, "swift"),
+            terms: Vec::new(),
         };
         let files = [
             file(
@@ -1662,6 +1674,7 @@ mod tests {
             rel: rel.into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(source, lang),
+            terms: Vec::new(),
         };
         let files = [
             file(
@@ -1787,6 +1800,7 @@ mod tests {
             rel: rel.into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(source, "lua"),
+            terms: Vec::new(),
         };
         let files = [
             file(

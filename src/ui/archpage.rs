@@ -44,6 +44,8 @@ const BOUND_PAD: f32 = 24.0;
 /// The boundary's title, over its boxes.
 const BOUND_HEAD: f32 = 58.0;
 const BOUND_FOOT: f32 = 26.0;
+/// How near its line an arrow inside it comes.
+const BOUND_EDGE: f32 = 10.0;
 const BOUND_RADIUS: f32 = 18.0;
 /// The narrowest and the widest a box inside is.
 const IN_MIN_W: f32 = 190.0;
@@ -100,6 +102,8 @@ const PANEL_BAR_INSET: f32 = 3.0;
 const PANEL_BAR_END: f32 = 6.0;
 /// The dot at a panel's title, and what parts it from the title.
 pub(super) const PANEL_DOT: f32 = 8.0;
+/// The room a panel's line has, inside the panel's own and a row's.
+const LINE_ROOM: f32 = PANEL_W - 2.0 - 2.0 * PANEL_PAD_X - 2.0 * ROW_PAD as f32;
 pub(super) const PANEL_DOT_GAP: f32 = 8.0;
 /// The page header's height: its title, the way in, the zoom and ×.
 const HEADER_H: f32 = 28.0;
@@ -417,7 +421,7 @@ fn node_facts(level: &Level, node: &Node) -> Vec<Fact> {
             None,
         ));
     }
-    if node.files > 0 {
+    if node.files > 0 && !is_file(node) {
         out.push((files_said(node.files), None));
     }
     out
@@ -436,9 +440,18 @@ fn dots_of(node: &Node) -> Vec<Color> {
     node.roles.iter().take(4).map(|r| role_color(*r)).collect()
 }
 
-/// What a box says of its size: its files.
+/// Whether a box is a file itself, and not a folder of one.
+fn is_file(node: &Node) -> bool {
+    node.files == 1 && node.open.as_deref() == Some(node.rel.as_str())
+}
+
+/// What a box says of its size: its files, where it is no file itself.
 fn size_words(node: &Node) -> String {
-    files_said(node.files)
+    if is_file(node) {
+        String::new()
+    } else {
+        files_said(node.files)
+    }
 }
 
 /// The names of the boxes `n` has arrows to, as a line.
@@ -452,12 +465,13 @@ fn names_used(level: &Level, n: usize) -> String {
         .join(", ")
 }
 
-/// What an actor is called.
-fn actor_title(program: bool) -> &'static str {
-    if program {
-        tr!("People Who Run It")
-    } else {
-        tr!("Code That Uses It")
+/// What an actor of `level` is called.
+fn actor_title(level: &Level, program: bool) -> &'static str {
+    match (level.is_of_texts(), program) {
+        (false, true) => tr!("People Who Run It"),
+        (false, false) => tr!("Code That Uses It"),
+        (true, true) => tr!("People Who Read It"),
+        (true, false) => tr!("Documents That Use It"),
     }
 }
 
@@ -543,14 +557,14 @@ fn boxed(level: &Level, n: usize, said: &Said, w: f32) -> Boxed {
         ),
         What::Outside { program } => {
             let names = names_used(level, n);
-            let line = if *program {
-                tr!("Runs {names}", names = names)
-            } else {
-                tr!("Uses {names}", names = names)
+            let line = match program {
+                true if level.is_of_texts() => tr!("Reads {names}", names = names),
+                true => tr!("Runs {names}", names = names),
+                false => tr!("Uses {names}", names = names),
             };
             (
                 Look::Actor { program: *program },
-                actor_title(*program).to_string(),
+                actor_title(level, *program).to_string(),
                 vec![fit(&line, NOTE, crate::fonts::UI, inner - 22.0)],
                 String::new(),
                 String::new(),
@@ -601,7 +615,8 @@ fn forward(level: &Level, inside: &[usize]) -> HashSet<(usize, usize)> {
     let set: HashSet<usize> = inside.iter().copied().collect();
     let mut uses: HashMap<(usize, usize), usize> = HashMap::new();
     for e in &level.edges {
-        if e.from != e.to && set.contains(&e.from) && set.contains(&e.to) && !e.dev_only {
+        let inside = set.contains(&e.from) && set.contains(&e.to);
+        if e.from != e.to && inside && !e.dev_only && !e.aside {
             *uses.entry((e.from, e.to)).or_default() += weight(e);
         }
     }
@@ -739,6 +754,28 @@ fn layers(
     rows
 }
 
+/// `rows` of a text's level: what nothing loads and that is no text of its
+/// own — a folder of scripts, the rest — at the foot, and not beside the
+/// documents.
+fn with_texts_first(level: &Level, rows: &mut Vec<Vec<usize>>) {
+    let Some(first) = rows.first_mut() else {
+        return;
+    };
+    let read = |n: &usize| matches!(level.nodes[*n].role(), Some(Role::App | Role::Feature));
+    let loads = |n: &usize| level.edges.iter().any(|e| e.from == *n && !e.aside);
+    let (top, mut foot): (Vec<usize>, Vec<usize>) =
+        first.iter().copied().partition(|n| read(n) || loads(n));
+    if top.is_empty() || foot.is_empty() {
+        return;
+    }
+    foot.sort_by_key(|n| level.nodes[*n].role() == Some(Role::Other));
+    *first = top;
+    match rows.last_mut() {
+        Some(last) => last.extend(foot),
+        None => rows.push(foot),
+    }
+}
+
 /// The arrows drawn while no box is lit: inside, only the uses the rows
 /// are laid by (so every one points down), and of all, only those no
 /// other way round says already — a → c goes where a → b → c is drawn.
@@ -750,6 +787,7 @@ fn backbone(level: &Level, inside: &[usize], forward: &HashSet<(usize, usize)>) 
         .iter()
         .map(|e| {
             e.from != e.to
+                && !e.aside
                 && (!(set.contains(&e.from) && set.contains(&e.to))
                     || forward.contains(&(e.from, e.to)))
         })
@@ -958,7 +996,11 @@ fn lay_out(level: &Level, said: &Said, width: f32) -> Laid {
             said.path.iter().position(|p| p == name).map(|k| (n, k))
         })
         .collect();
-    let (rows, cols) = packed(layers(&inside, &forward, &steps), fits);
+    let mut rows = layers(&inside, &forward, &steps);
+    if level.is_of_texts() {
+        with_texts_first(level, &mut rows);
+    }
+    let (rows, cols) = packed(rows, fits);
     let box_w = ((inner_room - IN_GAP * (cols - 1) as f32) / cols as f32).clamp(IN_MIN_W, IN_MAX_W);
     let lines = inside
         .iter()
@@ -1077,7 +1119,7 @@ fn lay_out(level: &Level, said: &Said, width: f32) -> Laid {
         }
     }
     let height = y + MARGIN;
-    let boxes: Vec<Boxed> = boxes
+    let mut boxes: Vec<Boxed> = boxes
         .into_iter()
         .map(|b| {
             b.unwrap_or_else(|| Boxed {
@@ -1094,7 +1136,7 @@ fn lay_out(level: &Level, said: &Said, width: f32) -> Laid {
             })
         })
         .collect();
-    let wires = wires(&level.edges, &boxes);
+    let mut wires = wires_apart(&level.edges, |edges| wires(edges, &boxes));
     let mut backbone = backbone(level, &inside, &forward);
     // An arrow down to the band below that runs behind another box of
     // that band waits for its own box to be lit, when it is drawn in the
@@ -1114,6 +1156,34 @@ fn lay_out(level: &Level, said: &Said, width: f32) -> Laid {
         });
         if behind {
             backbone[w.edge] = false;
+        }
+    }
+    // Room in the boundary for the arrows that go down beside its rows: the
+    // third of them ran along its line, and the fourth outside it.
+    let mut boundary = boundary;
+    let within = |w: &&Wire| {
+        let e = &level.edges[w.edge];
+        let inside = |n: usize| level.nodes[n].band == Band::Inside;
+        backbone[w.edge] && inside(e.from) && inside(e.to)
+    };
+    let past = wires
+        .iter()
+        .filter(within)
+        .flat_map(|w| w.path.iter().flatten());
+    let past = past
+        .map(|p| (boundary.x - p.x).max(p.x - boundary.x - boundary.width) + BOUND_EDGE)
+        .fold(0.0, f32::max);
+    if past > 0.0 {
+        boundary.x -= past;
+        boundary.width += 2.0 * past;
+        let aside = (boundary.width - widest).max(0.0) / 2.0;
+        widest += 2.0 * aside;
+        boundary.x += aside;
+        for b in &mut boxes {
+            b.rect.x += aside;
+        }
+        for p in wires.iter_mut().flat_map(|w| w.path.iter_mut().flatten()) {
+            p.x += aside;
         }
     }
     Laid {
@@ -1150,6 +1220,23 @@ fn sides(a: Rectangle, b: Rectangle) -> (Side, Side) {
     } else {
         (Side::Left, Side::Right)
     }
+}
+
+/// The arrows of `edges` as `lay` lays them, those drawn only as a box is
+/// lit ([`Edge::aside`]) by themselves: they take no room of the rest's.
+fn wires_apart(edges: &[Edge], lay: impl Fn(&[Edge]) -> Vec<Wire>) -> Vec<Wire> {
+    let mut out = Vec::with_capacity(edges.len());
+    for aside in [false, true] {
+        let of: Vec<usize> = (0..edges.len())
+            .filter(|&k| edges[k].aside == aside)
+            .collect();
+        let some: Vec<Edge> = of.iter().map(|&k| edges[k].clone()).collect();
+        out.extend(lay(&some).into_iter().map(|mut wire| {
+            wire.edge = of[wire.edge];
+            wire
+        }));
+    }
+    out
 }
 
 /// The arrows ending on each side of each box: the edge, whether it
@@ -1866,7 +1953,7 @@ impl canvas::Program<Message> for LevelCanvas<'_> {
             placing(frame);
             draw_heads(frame, self.level, laid, lit);
             if let Some(l) = lit {
-                draw_edge_words(frame, &self.level.edges, laid, l);
+                draw_edge_words(frame, &self.level.edges, laid, l, self.level.is_of_texts());
             }
             for b in &laid.boxes {
                 if let Some(k) = b.step {
@@ -2059,8 +2146,14 @@ fn fill_head(frame: &mut Frame, w: &Wire, colour: Color, width: f32) {
 }
 
 /// The words on the lit box's arrows: what one calls of the other, else
-/// how many imports.
-fn draw_edge_words(frame: &mut Frame, edges: &[Edge], laid: &Laid, lit: usize) {
+/// how many imports. Names in the code are in the code's face, and those of
+/// `texts` in the window's.
+fn draw_edge_words(frame: &mut Frame, edges: &[Edge], laid: &Laid, lit: usize, texts: bool) {
+    let face = if texts {
+        crate::fonts::UI
+    } else {
+        crate::fonts::CODE
+    };
     let mut placed: Vec<Rectangle> = Vec::new();
     for w in &laid.wires {
         let e = &edges[w.edge];
@@ -2080,8 +2173,8 @@ fn draw_edge_words(frame: &mut Frame, edges: &[Edge], laid: &Laid, lit: usize) {
         } else {
             continue;
         };
-        let words = fit(&words, EDGE_WORDS, crate::fonts::CODE, 200.0);
-        let tw = super::steady::width_of(&words, EDGE_WORDS, crate::fonts::CODE);
+        let words = fit(&words, EDGE_WORDS, face, 200.0);
+        let tw = super::steady::width_of(&words, EDGE_WORDS, face);
         let at = |t: f32| {
             let p = w.at(t);
             Rectangle::new(
@@ -2126,7 +2219,7 @@ fn draw_edge_words(frame: &mut Frame, edges: &[Edge], laid: &Laid, lit: usize) {
             words,
             Point::new(r.x + 7.0, r.center_y()),
             EDGE_WORDS,
-            crate::fonts::CODE,
+            face,
             theme::fg(),
         );
     }
@@ -2888,6 +2981,15 @@ pub(super) fn panel_link<'a>(
     }
 }
 
+/// What the way into `file` is called: a text holds no code.
+pub(super) fn open_words(file: &str) -> &'static str {
+    if clew_core::highlight::is_document(std::path::Path::new(file)) {
+        tr!("Open File")
+    } else {
+        tr!("Open Code")
+    }
+}
+
 /// A way into what a panel is of, as a button: the app's secondary one,
 /// as wide as its row gives it, its word in the middle. With no `message`
 /// it leads nowhere now, and stays: faded as a control that can do nothing
@@ -2986,7 +3088,7 @@ fn outside_first(level: &Level, mut boxes: Vec<usize>) -> Vec<usize> {
 /// What box `m` is called in the panel.
 fn named(level: &Level, m: usize) -> String {
     match &level.nodes[m].what {
-        What::Outside { program } => actor_title(*program).to_string(),
+        What::Outside { program } => actor_title(level, *program).to_string(),
         What::More(k) => trn!("1 more", "{n} more", *k),
         _ => level.nodes[m].name.clone(),
     }
@@ -3003,11 +3105,18 @@ fn marked_box_row<'a>(level: &Level, m: usize, right: String, key: bool) -> Elem
     let node = &level.nodes[m];
     let more = matches!(node.what, What::More(_));
     let mut line = row![].spacing(8).align_y(iced::Center);
+    // The room its name has: the row's edge cut a long one mid-letter, and
+    // its count with it.
+    let mut room = LINE_ROOM - super::steady::width_of(&right, ts::SMALL, crate::fonts::UI) - 18.0;
     if let Some(r) = node.role().filter(|_| !more) {
         line = line.push(role_dot(role_color(r), 6.0));
+        room -= 6.0 + 8.0;
+    }
+    if key {
+        room -= road::chip_width(tr!("Key")) + 8.0;
     }
     line = line.push(
-        text(named(level, m))
+        text(fit(&named(level, m), ts::BASE, crate::fonts::UI, room))
             .size(ts::BASE)
             .color(if more { theme::dim() } else { theme::fg() })
             .wrapping(Wrapping::None),
@@ -3187,7 +3296,7 @@ fn how_block<'a>(app: &'a App, level: &'a Level) -> Option<Element<'a, Message>>
             .enumerate()
             .map(|(k, (name, does))| {
                 let mut words = column![
-                    text(name.clone())
+                    text(fit(name, ts::BASE, crate::fonts::UI, LINE_ROOM - 24.0))
                         .size(ts::BASE)
                         .color(theme::fg())
                         .wrapping(Wrapping::None)
@@ -3336,9 +3445,10 @@ fn parts_block<'a>(
     let parts: Vec<Element<'a, Message>> = reading
         .into_iter()
         .map(|m| {
-            let right = match level.nodes[m].files {
+            let node = &level.nodes[m];
+            let right = match node.files {
                 0 => String::new(),
-                k => trn!("1 file", "{n} files", k),
+                _ => size_words(node),
             };
             marked_box_row(level, m, right, key.contains(&level.nodes[m].name))
         })
@@ -3424,6 +3534,7 @@ fn node_panel<'a>(app: &'a App, level: &'a Level, n: usize) -> Element<'a, Messa
         .map(str::to_string)
         .or_else(|| node.about.clone());
     let about = match (&node.what, about) {
+        (What::Outside { .. }, _) if level.is_of_texts() => None,
         (What::Outside { program: true }, _) => {
             Some(tr!("Every run starts with the people who run the program.").to_string())
         }
@@ -3444,7 +3555,11 @@ fn node_panel<'a>(app: &'a App, level: &'a Level, n: usize) -> Element<'a, Messa
     let interface = level.interface(n);
     if !interface.is_empty() {
         let shown: Vec<String> = interface.into_iter().take(12).collect();
-        col = col.push(section(tr!("Interface"), said_names(shown, true)));
+        col = col.push(if level.is_of_texts() {
+            section(tr!("Used Elsewhere"), said_names(shown, false))
+        } else {
+            section(tr!("Interface"), said_names(shown, true))
+        });
     }
     let (libs, uses): (Vec<usize>, Vec<usize>) = level
         .uses(n)
@@ -3454,14 +3569,16 @@ fn node_panel<'a>(app: &'a App, level: &'a Level, n: usize) -> Element<'a, Messa
         let rows_of: Vec<Element<'a, Message>> = uses
             .into_iter()
             .map(|m| {
-                let imports = level
-                    .edges
-                    .iter()
-                    .find(|e| e.from == n && e.to == m)
-                    .map_or(0, |e| e.imports);
+                let edge = level.edges.iter().find(|e| e.from == n && e.to == m);
+                let (imports, called) = edge.map_or((0, 0), |e| (e.imports, e.called));
                 // Each count says what it counts, as the parts' do. None
                 // counted is said as a count too, not left blank.
-                box_row(level, m, trn!("1 import", "{n} imports", imports))
+                let right = if level.is_of_texts() && called > 0 {
+                    trn!("1 reference", "{n} references", called)
+                } else {
+                    trn!("1 import", "{n} imports", imports)
+                };
+                box_row(level, m, right)
             })
             .collect();
         col = col.push(section(tr!("Uses"), rows(rows_of)));
@@ -3484,8 +3601,8 @@ fn node_panel<'a>(app: &'a App, level: &'a Level, n: usize) -> Element<'a, Messa
     if node.enter.is_some() {
         ways = ways.push(way(tr!("Go Inside"), Message::Arch(ArchMsg::Enter(n))));
     }
-    if node.open.is_some() {
-        ways = ways.push(way(tr!("Open Code"), Message::Arch(ArchMsg::Open(n))));
+    if let Some(file) = &node.open {
+        ways = ways.push(way(open_words(file), Message::Arch(ArchMsg::Open(n))));
     }
     if node.walk.is_some() && !app.no_code() {
         ways = ways.push(way(tr!("Walk Through"), Message::Arch(ArchMsg::Walk(n))));
@@ -3548,6 +3665,39 @@ mod tests {
                 node("serde", Band::Below, What::Library),
             ],
             edges: vec![edge(0, 1), edge(0, 2), edge(1, 2), edge(3, 0), edge(2, 4)],
+        }
+    }
+
+    /// Every arrow between the parts stays inside the boundary, with a
+    /// little room to its line: of a book's main file and its chapters, the
+    /// third down the side ran along the line and the fourth outside it.
+    #[test]
+    fn the_arrows_inside_stay_inside_the_boundary() {
+        let chapters = 17;
+        let mut nodes = vec![node("main.tex", Band::Inside, What::Part)];
+        nodes.extend((1..=chapters).map(|i| node(&format!("{i}.tex"), Band::Inside, What::Part)));
+        let level = Level {
+            nodes,
+            edges: (1..=chapters).map(|i| edge(0, i)).collect(),
+            ..level()
+        };
+        for width in [640.0, 900.0, 1400.0] {
+            let laid = lay_out(&level, &Said::default(), width);
+            let (left, right) = (laid.boundary.x, laid.boundary.x + laid.boundary.width);
+            let drawn = laid.wires.iter().filter(|w| laid.backbone[w.edge]);
+            for p in drawn.flat_map(|w| w.path.iter().flatten()) {
+                let room = (p.x - left).min(right - p.x);
+                assert!(
+                    room >= BOUND_EDGE - 0.5,
+                    "{p:?} in {left}..{right}, {width} wide"
+                );
+            }
+            assert!(left >= MARGIN - 0.5 && right <= laid.width - MARGIN + 0.5);
+            // The boxes in the middle of it still.
+            let inside = laid.boxes.iter().map(|b| b.rect);
+            let first = inside.clone().map(|r| r.x).fold(f32::MAX, f32::min);
+            let last = inside.map(|r| r.x + r.width).fold(f32::MIN, f32::max);
+            assert!((first - left - (right - last)).abs() < 1.0, "{width} wide");
         }
     }
 

@@ -83,8 +83,11 @@ impl LayoutGlyph {
                 (self.x + x_offset).mul_add(scale, offset.0),
                 // clew patch: rounded, not truncated, as a browser places
                 // a line: text at a part of a pixel landed a device pixel
-                // above the design's (its baseline is added rounded).
-                math::roundf((self.y - y_offset).mul_add(scale, offset.1)), // Hinting in Y axis
+                // above the design's (its baseline is added rounded). And
+                // not by `y`, the hitbox's alone: it is where the glyph's
+                // own line lies in a taller one, and its baseline is that
+                // of the taller one.
+                math::roundf((-y_offset).mul_add(scale, offset.1)), // Hinting in Y axis
             ),
             self.font_weight,
             self.cache_key_flags,

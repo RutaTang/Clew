@@ -250,7 +250,9 @@ pub struct Column {
 #[derive(Debug, Clone)]
 pub struct Row {
     /// The cells of the row.
-    cells: Vec<Vec<Item>>,
+    // clew patch: to be read, as a column's header is, by a viewer that
+    // draws the table itself.
+    pub cells: Vec<Vec<Item>>,
 }
 
 /// A bunch of parsed Markdown text.
@@ -740,9 +742,15 @@ fn parse_with<'a>(
 
                 prev
             }
-            pulldown_cmark::Tag::CodeBlock(
-                pulldown_cmark::CodeBlockKind::Fenced(language),
-            ) if !metadata => {
+            // clew patch: one written by its indent alone is code as well, in
+            // no language said. iced passed it by: its words were the next
+            // paragraph's, after a block of no code.
+            pulldown_cmark::Tag::CodeBlock(kind) if !metadata => {
+                let language = match kind {
+                    pulldown_cmark::CodeBlockKind::Fenced(language) => language,
+                    pulldown_cmark::CodeBlockKind::Indented => "".into(),
+                };
+
                 #[cfg(feature = "highlighter")]
                 {
                     highlighter = Some({

@@ -497,7 +497,7 @@ pub(crate) fn form_switch<'a>(app: &App, v: &'a Viewer) -> Option<Element<'a, Me
                 Form::Diagram => (Glyph::Diagram, tr!("Diagram")),
                 Form::Table => (Glyph::Table, tr!("Table")),
                 Form::Tree => (Glyph::Tree, tr!("Tree")),
-                Form::Source => (Glyph::Note, tr!("Source")),
+                Form::Source => (Glyph::Code, tr!("Source")),
             };
             super::sheet::GlyphSegment {
                 glyph,

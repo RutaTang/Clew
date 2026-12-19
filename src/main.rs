@@ -43,7 +43,9 @@ pub(crate) use graph::{
     projectcalls, roadmap, schemalayout, structure, typegraph,
 };
 mod ai;
-pub(crate) use ai::{archhow, fakerun, overview, render, richmd, roadplan, walkthrough};
+pub(crate) use ai::{
+    aloud, archhow, fakerun, formula, overview, render, richmd, roadplan, walkthrough,
+};
 mod session;
 pub(crate) use session::{bookmarks, cache, finder, history, notes, reading};
 mod backend;
@@ -53,6 +55,7 @@ pub(crate) use miscellaneous::{fonts, glyph, i18n, icons, keymap, resize, stats,
 
 mod app;
 mod shell;
+pub use app::documents::sync::{LookedUp, SyncMsg};
 pub use app::message::{
     ArchMsg, AskMsg, CallsMsg, ConnectMsg, ContentMsg, DebugMsg, DocsMsg, EditorMsg, ExplainMsg,
     FakeMsg, FlowMsg, GlossaryMsg, GraphMsg, HistoryMsg, HoverMsg, IntegrationsMsg, LangField,

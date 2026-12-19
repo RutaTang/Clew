@@ -8,8 +8,8 @@ use std::sync::Mutex;
 use clew_core::fs_scan::FileEntry;
 // The project-wide indexing caps, shared with the client's own indexer: one
 // definition, applied AFTER the language filter (see `indexable`).
-pub(crate) use clew_core::fs_scan::{MAX_INDEX_FILE_BYTES, MAX_INDEX_FILES, is_generated_source};
-use clew_core::{highlight, outline};
+pub(crate) use clew_core::fs_scan::{MAX_INDEX_FILE_BYTES, MAX_INDEX_FILES};
+use clew_core::{fs_scan, highlight, outline};
 use clew_protocol::{Event, Patch, ServerMessage, StructureIndex};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -164,7 +164,7 @@ fn analyze_indexable(root: &Path, abs: &Path, rel: &str) -> Option<Analyzed> {
     // A minifier's output is indexed empty, as the client's own index has it
     // (`clew_core::fs_scan::is_minified_source`): its one-letter names are
     // nothing a reader looks up.
-    let analysis = (!clew_core::fs_scan::is_minified_source(&content))
+    let analysis = (!clew_core::fs_scan::is_minified(abs, &content))
         .then(|| outline::analyze_scoped(&content, lang))
         .flatten()
         .map(|mut analysis| {
@@ -341,6 +341,8 @@ pub(crate) fn build_docs(root: &Path, files: &[FileEntry]) -> Vec<clew_protocol:
         .collect();
     let mut docs: Vec<clew_protocol::DocFile> = out.into_iter().map(|(doc, _)| doc).collect();
     clew_core::rustapi::link_crates(&mut docs, &facts);
+    // And LaTeX and Typst texts, by the commands they share.
+    clew_core::passages::terms::add(&mut docs, root, files);
     docs
 }
 
@@ -366,7 +368,7 @@ pub(crate) fn build_doc_one(
     // for, and codegen output (Dart freezed/`.g.dart`, protobuf, flutter_rust_
     // bridge's `frb_generated.*` — thousands of lines of boilerplate each) is the
     // main thing that made the extraction crawl on a big repo.
-    if is_generated_source(&source) || clew_core::fs_scan::is_minified_source(&source) {
+    if fs_scan::is_generated(&f.abs, &source) || fs_scan::is_minified(&f.abs, &source) {
         return None;
     }
     let items = clew_core::apidoc::build_file(&source, lang);
@@ -385,6 +387,7 @@ pub(crate) fn build_doc_one(
             rel: f.rel.clone(),
             items,
             doc,
+            terms: Vec::new(),
         };
         (file, facts)
     })
@@ -392,8 +395,7 @@ pub(crate) fn build_doc_one(
 
 #[cfg(test)]
 mod tests {
-    use super::is_generated_source;
-    use clew_core::fs_scan::FileEntry;
+    use clew_core::fs_scan::{FileEntry, is_generated_source};
 
     /// A remote client resolves the snapshot's imports as they arrive, so the
     /// server rescopes them exactly like the client's own index: a test
@@ -438,6 +440,47 @@ mod tests {
         assert_eq!(entry_of("boot"), None);
     }
 
+    /// A paper's passages are in what a host sends of it, and the graph it
+    /// builds links each to what it refers to — in another file too, and a
+    /// work of the bibliography — as the client's own does.
+    #[test]
+    fn a_documents_passages_and_references_are_sent() {
+        let root = crate::test_support::Scratch::new("server-documents");
+        let abs = root.join("main.tex");
+        std::fs::write(
+            root.join("refs.bib"),
+            "@book{knuth,\n  title = {The Art},\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &abs,
+            "\\documentclass{article}\n\\begin{document}\n\\section{One}\\label{one}\nSee \\ref{two}.\n\\section{Two}\\label{two}\nAs \\cite{knuth}.\n\\end{document}\n",
+        )
+        .unwrap();
+        let entry = super::file_symbols_for(&root, &abs, "main.tex").expect("indexable");
+        let names: Vec<(&str, &str)> = entry
+            .symbols
+            .iter()
+            .map(|s| (s.kind.as_str(), s.name.as_str()))
+            .collect();
+        assert_eq!(names, [("heading", "One"), ("heading", "Two")]);
+        let files: Vec<FileEntry> = ["main.tex", "refs.bib"]
+            .into_iter()
+            .map(|rel| FileEntry {
+                abs: root.join(rel),
+                rel: rel.into(),
+            })
+            .collect();
+        let graph = super::build_project_calls_graph(&root, &files, &[]);
+        let said: Vec<String> = graph
+            .nodes
+            .iter()
+            .flat_map(|from| from.callees.iter().map(move |to| (from, *to)))
+            .map(|(from, to)| format!("{} -> {}", from.name, graph.nodes[to].name))
+            .collect();
+        assert_eq!(said, ["One -> Two", "Two -> knuth"]);
+    }
+
     /// The docs are read as crates: the root lists what it re-exports from
     /// a private module, with its doc; the private module's own listing is
     /// no API; an implementation's method takes its trait's doc.
@@ -480,6 +523,58 @@ mod tests {
         let own = &file("src/shapes.rs").items[0];
         assert_eq!((own.name.as_str(), own.public), ("Circle", false));
         assert_eq!(own.children[0].doc, "What it is called.");
+    }
+
+    /// A text has its terms in the docs — also one that documents nothing,
+    /// and one that writes of what is "generated by" something —, each read
+    /// by the commands its project shares.
+    #[test]
+    fn a_texts_terms_are_in_the_docs() {
+        let root = crate::test_support::Scratch::new("server-terms");
+        let files = [
+            (
+                "main.tex",
+                "\\input{one}\nImages generated by a model.\n\n\
+                A \\emph{Generative Pre-trained Transformer} (GPT) is $\\R$.\n",
+            ),
+            ("names.sty", "\\newcommand{\\R}{\\mathbb{R}}\n"),
+            (
+                "one.tex",
+                "\\begin{definition}\nA \\emph{line} is $\\R$.\n\\end{definition}\n",
+            ),
+            (
+                "made.tex",
+                "% Generated by a tool.\nA \\define{tool} is a program.\n",
+            ),
+            (
+                "notes.typ",
+                "#let reals = $RR$\n#definition[A _plane_ is $reals^2$.]\n",
+            ),
+        ];
+        let entries: Vec<FileEntry> = files
+            .iter()
+            .map(|(rel, source)| {
+                std::fs::write(root.join(rel), source).unwrap();
+                FileEntry {
+                    abs: root.join(rel),
+                    rel: (*rel).into(),
+                }
+            })
+            .collect();
+        let docs = super::build_docs(&root, &entries);
+        let terms: Vec<String> = docs
+            .iter()
+            .flat_map(|doc| doc.terms.iter().map(move |term| (doc, term)))
+            .map(|(doc, term)| format!("{}:{} {}: {}", doc.rel, term.line, term.name, term.said))
+            .collect();
+        assert_eq!(
+            terms,
+            [
+                "main.tex:4 GPT: Generative Pre-trained Transformer",
+                "notes.typ:2 plane: A plane is ℝ²",
+                "one.tex:1 line: A line is ℝ",
+            ]
+        );
     }
 
     /// A crate whose doc is its README (`#![doc = include_str!(…)]`) has

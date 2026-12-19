@@ -312,7 +312,7 @@ use crate::incremental::Version;
 ///     file's imports; C unions and callback typedefs, Java records and
 ///     enums, Dart extension types and Elixir `defimpl`s in the outline.
 /// 113: the line each symbol ends on ([`CachedSymbol::end_line`]).
-pub(crate) const CACHE_VERSION: u32 = 113;
+pub(crate) const CACHE_VERSION: u32 = 114;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).
@@ -558,6 +558,10 @@ pub struct CachedCalls {
     /// parameter kinds (`clew_core::projectcalls::FileContext::primaries`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub primaries: Vec<(usize, String)>,
+    /// A document's labels, each with the line and the name of the passage
+    /// it names (`clew_core::projectcalls::FileContext::labels`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<(String, usize, String)>,
 }
 
 /// Everything cached about one file: how to confirm it is unchanged (mtime,
@@ -718,6 +722,7 @@ mod tests {
                 extension_receivers: vec![(4, "Column".into())],
                 namespaces: vec![(6, "spdlog::details::os".into())],
                 primaries: vec![(5, "TCollection".into())],
+                labels: vec![("thm:main".into(), 12, "Main Theorem".into())],
             }),
         }
     }

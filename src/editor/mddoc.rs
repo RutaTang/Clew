@@ -9,10 +9,18 @@
 //! lines are highlighted once, as the code view highlights them.
 //!
 //! Mathematics is read as GitHub reads it: `$…$` in a line, `$$…$$` and a
-//! fenced block named `math` on their own. iced's reader knows none of
-//! them, so each formula is handed to it as a link no file holds
-//! ([`math_link`]), carried through as any link is and found again where
-//! the words are drawn ([`formula_of`]).
+//! fenced block named `math` on their own. So is what GitHub leaves as it is
+//! written: LaTeX's environments with no dollars round them, as notebooks
+//! have them, and its brackets in a file that uses them
+//! (`richmd::brackets_read`). iced's reader knows none of it, so each formula
+//! is handed to it as the word that stands for it (`crate::formula`). One of
+//! lines of its own is read whole before markdown reads them
+//! ([`lines_of_a_formula`]): a `- b` in it was a list's item.
+//!
+//! Each of its blocks is known by the line it is written at ([`Spot`]), and
+//! each heading by the name a link in the page gives it: a page is opened at
+//! a line, and left for its source where it was read. So is the page of a
+//! LaTeX or a Typst file ([`laid`]), which is written as markdown first.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -23,12 +31,19 @@ use iced::widget::markdown::{self, Bullet, Item};
 use iced::widget::{image, svg};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use clew_core::passages::page::Place;
+
 use crate::editor::media::Film;
+use crate::formula::{self, Formula};
 use crate::highlight::HlLine;
+use crate::richmd;
 
 /// A markdown document, ready to draw.
 #[derive(Debug)]
 pub struct Doc {
+    /// The text it is of, by its hash: made again of the same, it is the
+    /// same page.
+    pub text: u64,
     /// Its runs of items, in order, each centred or not.
     pub blocks: Vec<Block>,
     /// Each code block's lines, highlighted, by the block's code.
@@ -45,15 +60,48 @@ pub struct Doc {
     /// Its pictures on the web, by address, each once: downloaded to be
     /// drawn (`app::webpics`).
     pub web: Vec<String>,
-    /// Its formulas, each once, in the order they are met: typeset off the
-    /// window's thread (`app::docmath`).
+    /// Its formulas, each once, in the order they are met, to be typeset
+    /// (`app::formulas`).
     pub math: Vec<Formula>,
     /// Every one of them has been typeset, or found not to be TeX: noted
     /// by what typesets them, so a document is looked through once.
     pub math_done: Cell<bool>,
+    /// Where its items are written: those that begin a block, in the page's
+    /// order.
+    pub spots: Vec<Spot>,
+    /// The item each of its headings and anchors is, by the name a link
+    /// gives it: `#getting-started`.
+    names: HashMap<String, usize>,
     /// Its pictures in the project, each read once it is drawn, and again
     /// once its file has changed.
     drawings: RefCell<HashMap<PathBuf, (Stamp, Option<Drawing>)>>,
+    /// How many pixels more are drawn for those that are PDFs.
+    room: Cell<usize>,
+}
+
+/// How many pixels are drawn for a document's pictures that are PDFs: some
+/// forty figures. One after them is named by its words.
+const MOST_DRAWN: usize = 48_000_000;
+
+/// Where one of a document's items is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    /// Which of all its items it is, from 0.
+    pub item: usize,
+    pub place: Place,
+}
+
+/// What is in view of a document, by its items.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Seen {
+    /// The item at the top, and how far down it the view begins: less than
+    /// nothing where the item begins below that.
+    pub top: usize,
+    pub into: f32,
+    /// The one a third of the way down the view, where it is read.
+    pub third: usize,
+    /// The last one that begins in the view.
+    pub foot: usize,
 }
 
 /// When a file was last written, and how long it is: another of either and
@@ -76,15 +124,19 @@ pub enum Drawing {
 
 impl Drawing {
     /// The picture in the file at `path`: `None` where there is none read
-    /// here.
-    fn read(path: &Path, stamp: Stamp) -> Option<Drawing> {
-        let svg = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-        if svg {
+    /// here. `room`: how many pixels more the document may have drawn for it.
+    fn read(path: &Path, stamp: Stamp, room: &Cell<usize>) -> Option<Drawing> {
+        let is = |kind: &str| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(kind))
+        };
+        if is("svg") {
             return Some(Drawing::Svg(svg::Handle::from_memory(
                 std::fs::read(path).ok()?,
             )));
+        }
+        if is("pdf") {
+            return Drawing::of_pdf(std::fs::read(path).ok()?, room);
         }
         let size = imagesize::size(path).ok()?;
         if size.width == 0 || size.height == 0 {
@@ -105,6 +157,33 @@ impl Drawing {
             height: size.height as f32,
         })
     }
+
+    /// The first page of a PDF, what a paper's figures are mostly in: as
+    /// large as it is in print, and drawn fine enough for the sharpest
+    /// screens. `None` where the system has nothing that draws one, and
+    /// for one `room` is not enough for.
+    fn of_pdf(bytes: Vec<u8>, room: &Cell<usize>) -> Option<Drawing> {
+        use crate::editor::pdf;
+        /// A screen's pixels to a point.
+        const POINT: f32 = 96.0 / 72.0;
+        const WIDEST: f32 = 1200.0;
+        let bytes = std::sync::Arc::new(bytes);
+        let page = *pdf::pages(&bytes)?.first()?;
+        if page.width < 1.0 || page.height < 1.0 {
+            return None;
+        }
+        let width = (page.width * POINT).min(WIDEST);
+        let takes = 4.0 * width * width * page.height / page.width;
+        let left = room.get().checked_sub(takes as usize)?;
+        let (w, h, pixels) = pdf::draw(&bytes, 0, (2.0 * width) as u32)?;
+        room.set(left);
+        Some(Drawing::Raster {
+            film: None,
+            handle: image::Handle::from_rgba(w, h, pixels),
+            width,
+            height: page.height * width / page.width,
+        })
+    }
 }
 
 /// The addresses a `<picture>`'s `<source>`s give for a light page and for a
@@ -115,67 +194,102 @@ struct Schemes {
     dark: Option<String>,
 }
 
-/// A formula of a document.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Formula {
-    /// What it is kept under once typeset: its TeX's, and how it is set.
-    pub key: u64,
-    pub tex: String,
-    /// In a line of text (`$…$`), not on its own (`$$…$$`).
-    pub inline: bool,
-}
-
-impl Formula {
-    fn new(tex: &str, inline: bool) -> Formula {
-        Formula {
-            key: crate::incremental::content_hash(format!("formula:{inline}:{tex}").as_bytes()),
-            tex: tex.to_string(),
-            inline,
-        }
-    }
-
-    /// As it is written in a file: what is shown of one that is not TeX.
-    pub fn written(&self) -> String {
-        let marks = if self.inline { "$" } else { "$$" };
-        [marks, self.tex.as_str(), marks].concat()
-    }
-}
-
-/// What the address of a formula's link begins with.
-const MATH_SCHEME: &str = "clew-math:";
-
-/// The markdown a formula is handed to iced's reader as: a link, its
-/// address the TeX in hex — letters and digits alone, so nothing in it is
-/// read as markdown, a table's `|` or a backtick — after how it is set.
-fn math_link(formula: &Formula) -> String {
-    use std::fmt::Write;
-    let how = if formula.inline { 'i' } else { 'd' };
-    let mut link = format!("[⋯](<{MATH_SCHEME}{how}:");
-    for byte in formula.tex.bytes() {
-        let _ = write!(link, "{byte:02x}");
-    }
-    link.push_str(">)");
-    link
-}
-
-/// The formula the link to `url` stands for ([`math_link`]): `None` for
-/// any other link.
-pub fn formula_of(url: &str) -> Option<Formula> {
-    let rest = url.strip_prefix(MATH_SCHEME)?;
-    let (how, hex) = rest.split_once(':')?;
-    let inline = match how {
-        "i" => true,
-        "d" => false,
-        _ => return None,
-    };
-    if hex.len() % 2 != 0 || !hex.is_ascii() {
+/// The TeX of what stands between a formula's dollars: `None` where it is no
+/// formula, and stays as it is written. `after` is what follows it.
+///
+/// In a line it is none where a dollar of it is a price's or a variable's
+/// ([`formula::may_end`], [`formula::is_a_prices`]), or it holds an end of a
+/// link's words; nor with a backtick between the two: a price before code
+/// with a dollar in it, the code read as the formula's end. But a pair of
+/// backticks just inside the dollars is how GitHub has TeX written that
+/// markdown would read, and goes. And in a table (`row`) a bar is written
+/// `\\|`, where in TeX that is a double one.
+fn formula_tex(tex: &str, inline: bool, beside: [&str; 2], row: bool) -> Option<String> {
+    let [before, after] = beside;
+    let begins = !formula::is_a_prices(before, tex);
+    if inline && !(begins && formula::may_end(tex, after) && !parts_a_link(tex, after)) {
         return None;
     }
-    let bytes: Option<Vec<u8>> = (0..hex.len() / 2)
-        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
-        .collect();
-    let tex = String::from_utf8(bytes?).ok()?;
-    Some(Formula::new(&tex, inline))
+    let quoted = tex.strip_prefix('`').and_then(|t| t.strip_suffix('`'));
+    let tex = quoted.filter(|_| inline).unwrap_or(tex);
+    let formula = !tex.contains('`') && !tex.trim().is_empty();
+    formula.then(|| match row {
+        true => tex.replace("\\|", "|"),
+        false => tex.to_string(),
+    })
+}
+
+/// How many characters of a link's words are looked through for their end.
+const LINK_WORDS: usize = 300;
+
+/// Whether `tex`, with `after` it, holds one end of a link's words and not
+/// the other: `$data, see [$data](#data)`, `[for $5](a.md), or 6$`. The link
+/// was lost.
+fn parts_a_link(tex: &str, after: &str) -> bool {
+    let mut open = 0;
+    for (at, c) in tex.char_indices() {
+        match c {
+            '[' => open += 1,
+            ']' if open > 0 => open -= 1,
+            ']' if tex[at + 1..].starts_with('(') => return true,
+            _ => {}
+        }
+    }
+    if open == 0 {
+        return false;
+    }
+    // Of those left open the last is the first to end.
+    let mut open = 1;
+    for (at, c) in after.char_indices().take(LINK_WORDS) {
+        match c {
+            '[' => open += 1,
+            ']' => open -= 1,
+            _ => {}
+        }
+        if open == 0 {
+            return after[at + 1..].starts_with(['(', '[']);
+        }
+    }
+    false
+}
+
+/// The TeX of the formula that begins at `at` in `source` and has lines of
+/// its own, and where it ends. Markdown takes one apart where a line of it
+/// begins as something of markdown's does, with a minus, a `>` or a `=`; and
+/// knows none where there are no dollars (`\begin{align}`).
+///
+/// `searched`: how far nothing was found to end one, so that it is not looked
+/// for again from each line on the way there.
+fn lines_of_a_formula(source: &str, at: usize, searched: &mut usize) -> Option<(String, usize)> {
+    let text = &source[at..];
+    let dollars = text.starts_with("$$");
+    if at < *searched || !(dollars || formula::begins_environment(text)) {
+        return None;
+    }
+    let before = &source[source[..at].rfind('\n').map_or(0, |n| n + 1)..at];
+    if !formula::may_begin(before) {
+        return None;
+    }
+    // A blank line ends it, as it ends all of markdown's.
+    let words = |line: &&str| {
+        !line
+            .trim_matches(|c: char| c.is_whitespace() || c == '>')
+            .is_empty()
+    };
+    let lines = text.split_inclusive('\n').take_while(words);
+    let text = &text[..lines.map(str::len).sum()];
+    let found = match dollars {
+        true => text[2..]
+            .find("$$")
+            .map(|long| (&text[2..2 + long], long + 4)),
+        false => formula::environment(text).map(|long| (&text[..long], long)),
+    };
+    let Some((tex, long)) = found.filter(|(tex, _)| !tex.trim().is_empty()) else {
+        *searched = at + text.len();
+        return None;
+    };
+    let (tex, marks) = formula::with_stops(&richmd::unquoted(tex, before), &text[long..]);
+    formula::ends_line(&text[long..]).then_some((tex, at + long + marks))
 }
 
 /// Whether a fence's info names mathematics: its first word, as GitHub
@@ -196,11 +310,70 @@ impl Doc {
         match drawings.get(path) {
             Some((read, drawing)) if *read == stamp => drawing.clone(),
             _ => {
-                let drawing = Drawing::read(path, stamp);
+                let drawing = Drawing::read(path, stamp, &self.room);
                 drawings.insert(path.to_path_buf(), (stamp, drawing.clone()));
                 drawing
             }
         }
+    }
+
+    /// Read the pictures it has from `root`, its project's folder: before it
+    /// is drawn, and off the window's thread.
+    pub fn read_pictures(&self, root: &Path) {
+        for block in &self.blocks {
+            every_picture(&block.items, &mut |url| {
+                for url in [true, false].map(|light| self.shown(url, light)) {
+                    if let Some(rel) = picture_in_project(&self.dir, url) {
+                        self.drawing(&root.join(rel));
+                    }
+                }
+            });
+        }
+    }
+
+    /// How many items it has.
+    pub fn items(&self) -> usize {
+        self.blocks.iter().map(|block| block.items.len()).sum()
+    }
+
+    /// The line of its own file item `item` is written at, or the last
+    /// before it that is: a file taken in is where it is taken in.
+    pub fn line_of(&self, item: usize) -> usize {
+        let before = self.spots.partition_point(|s| s.item <= item);
+        let own = self.spots[..before]
+            .iter()
+            .rev()
+            .find(|s| s.place.file.is_none());
+        own.map_or(1, |s| s.place.line)
+    }
+
+    /// The item that `line` of `file` is in — none: of the page's own file —
+    /// or the one before it, where nothing of the line is shown. `None` for a
+    /// file the page has nothing of.
+    pub fn item_at(&self, file: Option<&str>, line: usize) -> Option<usize> {
+        let of_it = || {
+            self.spots
+                .iter()
+                .filter(|s| s.place.file.as_deref() == file)
+        };
+        let nearest = of_it().map(|s| s.place.line).filter(|at| *at <= line).max();
+        let nearest = nearest.or_else(|| of_it().map(|s| s.place.line).min())?;
+        of_it().find(|s| s.place.line == nearest).map(|s| s.item)
+    }
+
+    /// Where item `item` is written, or the last before it that says.
+    pub fn place_of(&self, item: usize) -> Option<&Place> {
+        let before = self.spots.partition_point(|s| s.item <= item);
+        Some(&self.spots.get(before.checked_sub(1)?)?.place)
+    }
+
+    /// The item a link in the page calls `name`: `getting-started`.
+    pub fn named(&self, name: &str) -> Option<usize> {
+        let found = self
+            .names
+            .get(name)
+            .or_else(|| self.names.get(&name.to_lowercase()));
+        found.copied()
     }
 
     /// The address of the picture to show for the `<img>` at `url`, on a
@@ -224,11 +397,129 @@ pub struct Block {
     pub items: Vec<Item>,
 }
 
+/// A document is made off the window's thread, and given to it whole.
+const _: fn() = || {
+    fn is_sent<T: Send>() {}
+    is_sent::<Doc>();
+};
+
 /// Read `source`, the markdown file at `rel` in its project.
 pub fn parse(source: &str, rel: &str) -> Doc {
+    let ends: Vec<usize> = source.match_indices('\n').map(|(at, _)| at).collect();
+    read(source, rel, &|at| {
+        vec![Place {
+            file: None,
+            line: ends.partition_point(|end| *end < at) + 1,
+        }]
+    })
+}
+
+/// Read `text`, the page of the file at `rel` written as markdown, in which
+/// what is written at each of `places` begins at its byte.
+pub fn laid(text: &str, rel: &str, places: &[(usize, Place)]) -> Doc {
+    read(text, rel, &|at| {
+        let from = places.partition_point(|(begins, _)| *begins < at);
+        let here = places[from..]
+            .iter()
+            .take_while(|(begins, _)| *begins == at);
+        here.map(|(_, place)| place.clone()).collect()
+    })
+}
+
+/// The names of a document's headings and anchors, each the item it is.
+#[derive(Default)]
+struct Named {
+    names: HashMap<String, usize>,
+    /// How many headings there were of each name.
+    many: HashMap<String, usize>,
+}
+
+impl Named {
+    /// A heading of these words, named as GitHub names it: its letters and
+    /// numbers in lower case, with a hyphen for a space — and for the second
+    /// of two alike, a number after it.
+    fn heading(&mut self, words: &str, item: usize) {
+        let kept = |c: &char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+        let name: String = words.trim().to_lowercase().chars().filter(kept).collect();
+        let name = name.replace(' ', "-");
+        let many = self.many.entry(name.clone()).or_insert(0);
+        let called = match *many {
+            0 => name,
+            n => format!("{name}-{n}"),
+        };
+        *many += 1;
+        self.names.entry(called).or_insert(item);
+    }
+}
+
+/// The words of `text`, a formula in them as it is written.
+fn words_of(text: &markdown::Text) -> String {
+    let spans = text.spans(crate::theme::document_markdown_settings_at(16.0).style);
+    let words: String = spans.iter().map(|span| span.text.as_ref()).collect();
+    formula::as_written(&words).into_owned()
+}
+
+/// The link definitions a piece of a document may use: each run and block of
+/// it is read on its own, and a `[docs]: …` at the end is used all through
+/// it.
+struct Definitions(HashMap<String, String>);
+
+impl Definitions {
+    /// A label as it is looked up: its case and its spaces are nothing.
+    fn label(written: &str) -> String {
+        let words: Vec<&str> = written.split_whitespace().collect();
+        words.join(" ").to_lowercase()
+    }
+
+    /// `piece`, with the definitions of the labels in it before it: of two of
+    /// one label the file's first counts, wherever another is written.
+    fn with<'a>(&self, piece: &'a str) -> std::borrow::Cow<'a, str> {
+        // (What a file says of itself is read at its start alone.)
+        let of_itself = piece.starts_with("---") || piece.starts_with("+++");
+        if self.0.is_empty() || !piece.contains('[') || of_itself {
+            return piece.into();
+        }
+        let mut used = Vec::new();
+        for (end, _) in piece.match_indices(']') {
+            let Some(begin) = piece[..end].rfind('[') else {
+                continue;
+            };
+            let label = Definitions::label(&piece[begin + 1..end]);
+            if self.0.contains_key(&label) && !used.contains(&label) {
+                used.push(label);
+            }
+        }
+        if used.is_empty() {
+            return piece.into();
+        }
+        let mut out = String::new();
+        for label in used {
+            out.push_str(&format!("[{label}]: <{}>\n", self.0[&label]));
+        }
+        out.push('\n');
+        out.push_str(piece);
+        out.into()
+    }
+}
+
+/// Read `source`, of the file at `rel`; `places` says where what begins at a
+/// byte of it is written, where something does: where the file is taken in
+/// that it is the first of, and where it is in that.
+fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
     let dir = rel
         .rfind('/')
         .map_or(String::new(), |i| rel[..=i].to_string());
+    let hash = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        source.hash(&mut hasher);
+        hasher.finish()
+    };
+    let mut runs = Runs::default();
+    let mut in_brackets = formula::all_in(source);
+    let (read, moved) = richmd::brackets_read(source, &mut in_brackets);
+    let source = &*read;
+    runs.note(in_brackets);
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -236,46 +527,73 @@ pub fn parse(source: &str, rel: &str) -> Doc {
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
     let parser = Parser::new_ext(source, options);
-    // Each run is read on its own, so each is given the file's link
-    // definitions: a `[docs]: …` at the end is used all through it.
-    let definitions: String = parser
-        .reference_definitions()
-        .iter()
-        .filter(|(_, def)| !def.dest.contains(['<', '>', '\n']))
-        .map(|(label, def)| format!("[{label}]: <{}>\n", def.dest))
-        .collect();
-    let mut runs = Runs::default();
+    let definitions = Definitions(
+        parser
+            .reference_definitions()
+            .iter()
+            .filter(|(_, def)| !def.dest.contains(['<', '>', '\n']))
+            .map(|(label, def)| (Definitions::label(label), def.dest.to_string()))
+            .collect(),
+    );
     let mut at = 0;
     let mut depth = 0usize;
     // The fenced block of mathematics being read: where it stands in the
     // file, and its TeX so far.
     let mut fenced: Option<(std::ops::Range<usize>, String)> = None;
-    // How many links and pictures the words being read are the words of.
-    let mut linked = 0usize;
+    // Whether the words being read are a table's, or code.
+    let mut in_table = false;
+    let mut in_code = false;
+    let mut searched = 0;
     for (event, range) in parser.into_offset_iter() {
         match &event {
-            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => linked += 1,
-            Event::End(TagEnd::Link | TagEnd::Image) => linked = linked.saturating_sub(1),
+            Event::Start(Tag::Table(_)) => in_table = true,
+            Event::End(TagEnd::Table) => in_table = false,
+            Event::Start(Tag::CodeBlock(_)) => in_code = true,
+            Event::End(TagEnd::CodeBlock) => in_code = false,
             _ => {}
         }
+        // A block of the page begins, at the start of its line: one of code
+        // is told by how far in it is.
+        if depth == 0 && range.start >= at && matches!(event, Event::Start(_) | Event::Rule) {
+            let begins = source[..range.start]
+                .trim_end_matches([' ', '\t'])
+                .len()
+                .max(at);
+            runs.push(&source[at..begins]);
+            at = begins;
+            runs.block(places(moved.was(range.start)));
+        }
+        if matches!(event, Event::Text(_))
+            && range.start >= at
+            && !in_table
+            && !in_code
+            && let Some((tex, end)) = lines_of_a_formula(source, range.start, &mut searched)
+        {
+            runs.push(&source[at..range.start]);
+            runs.math(&tex, false);
+            at = end;
+            continue;
+        }
         match event {
-            // A formula, in a line or on its own: in its place, the link
-            // that stands for it. What has a backtick in it is none — a
-            // price before code with a dollar in it, the code read as the
-            // formula's end — and stays as it is written, code and all.
-            // So does a formula in the words of a link or of a picture:
-            // a link in a link is no link, and the outer one was lost.
-            Event::InlineMath(tex) | Event::DisplayMath(tex) if tex.contains('`') || linked > 0 => {
-            }
-            Event::InlineMath(tex) if range.start >= at => {
+            // A formula, in a line or on its own: in its place, the word
+            // that stands for it.
+            Event::InlineMath(ref tex) | Event::DisplayMath(ref tex) if range.start >= at => {
+                let inline = matches!(event, Event::InlineMath(_));
+                let beside = [&source[..range.start], &source[range.end..]];
+                let Some(tex) = formula_tex(tex, inline, beside, in_table) else {
+                    continue;
+                };
                 runs.push(&source[at..range.start]);
-                runs.math(&tex, true);
                 at = range.end;
-            }
-            Event::DisplayMath(tex) if range.start >= at => {
-                runs.push(&source[at..range.start]);
-                runs.math(&tex, false);
-                at = range.end;
+                // A table's row has no line to give one that asks for its
+                // own.
+                if inline || in_table {
+                    runs.math(&tex, true);
+                } else {
+                    let (tex, long) = formula::with_stops(&tex, &source[at..]);
+                    runs.math(&tex, false);
+                    at += long;
+                }
             }
             // A fenced block named `math` is a formula on its own.
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
@@ -326,19 +644,50 @@ pub fn parse(source: &str, rel: &str) -> Doc {
         }
     }
     runs.push(&source[at..]);
-    let blocks: Vec<Block> = runs
-        .runs
-        .into_iter()
-        .filter_map(|(centered, text)| {
-            let text = if definitions.is_empty() {
-                text
-            } else {
-                format!("{text}\n\n{definitions}")
-            };
-            let items: Vec<Item> = markdown::parse(&text).collect();
-            (!items.is_empty()).then_some(Block { centered, items })
-        })
-        .collect();
+    let mut named = Named::default();
+    let mut spots = Vec::new();
+    // The item each of the blocks begins with.
+    let mut first = Vec::with_capacity(runs.begun.len());
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut many = 0;
+    for (run, (centered, text)) in runs.runs.iter().enumerate() {
+        let begun = &runs.begun[first.len()..];
+        let begun = &begun[..begun.partition_point(|b| b.run == run)];
+        let mut items: Vec<Item> = Vec::new();
+        let read = |text: &str, items: &mut Vec<Item>| {
+            items.extend(markdown::parse(&definitions.with(text)));
+        };
+        read(
+            &text[..begun.first().map_or(text.len(), |b| b.at)],
+            &mut items,
+        );
+        for (i, block) in begun.iter().enumerate() {
+            let item = many + items.len();
+            first.push(item);
+            let ends = begun.get(i + 1).map_or(text.len(), |next| next.at);
+            read(&text[block.at..ends], &mut items);
+            if many + items.len() > item {
+                let places = block.places.iter().cloned();
+                spots.extend(places.map(|place| Spot { item, place }));
+            }
+        }
+        for (i, item) in items.iter().enumerate() {
+            if let Item::Heading(_, words) = item {
+                named.heading(&words_of(words), many + i);
+            }
+        }
+        many += items.len();
+        if !items.is_empty() {
+            let centered = *centered;
+            blocks.push(Block { centered, items });
+        }
+    }
+    let mut names = named.names;
+    for (name, block) in &runs.anchors {
+        if let Some(item) = first.get(*block) {
+            names.entry(name.clone()).or_insert(*item);
+        }
+    }
     let mut code = HashMap::new();
     let mut web = Vec::new();
     for block in &blocks {
@@ -346,6 +695,7 @@ pub fn parse(source: &str, rel: &str) -> Doc {
         web_pictures(&block.items, &runs.schemes, &mut web);
     }
     Doc {
+        text: hash,
         blocks,
         code,
         widths: runs.widths,
@@ -355,31 +705,40 @@ pub fn parse(source: &str, rel: &str) -> Doc {
         math_done: Cell::new(runs.formulas.is_empty()),
         math: runs.formulas,
         drawings: RefCell::default(),
+        spots,
+        names,
+        room: Cell::new(MOST_DRAWN),
     }
 }
 
-/// The pictures on the web among `items`, nested ones too, each once: what a
-/// light page shows, and a dark one.
+/// The pictures on the web among `items`, each once: what a light page shows,
+/// and a dark one.
 fn web_pictures(items: &[Item], schemes: &HashMap<String, Schemes>, web: &mut Vec<String>) {
+    every_picture(items, &mut |url| {
+        for url in [true, false].map(|light| shown(schemes, url, light)) {
+            let lower = url.to_ascii_lowercase();
+            if (lower.starts_with("https://") || lower.starts_with("http://"))
+                && !web.iter().any(|u| u == url)
+            {
+                web.push(url.to_string());
+            }
+        }
+    });
+}
+
+/// The address of each picture among `items`, nested ones too, given to
+/// `take`.
+fn every_picture(items: &[Item], take: &mut impl FnMut(&str)) {
     for item in items {
         match item {
-            Item::Image { url, .. } => {
-                for url in [true, false].map(|light| shown(schemes, url, light)) {
-                    let lower = url.to_ascii_lowercase();
-                    if (lower.starts_with("https://") || lower.starts_with("http://"))
-                        && !web.iter().any(|u| u == url)
-                    {
-                        web.push(url.to_string());
-                    }
-                }
-            }
+            Item::Image { url, .. } => take(url),
             Item::List { bullets, .. } => {
                 for bullet in bullets {
                     let (Bullet::Point { items } | Bullet::Task { items, .. }) = bullet;
-                    web_pictures(items, schemes, web);
+                    every_picture(items, take);
                 }
             }
-            Item::Quote(items) => web_pictures(items, schemes, web),
+            Item::Quote(items) => every_picture(items, take),
             _ => {}
         }
     }
@@ -437,6 +796,20 @@ struct Runs {
     /// The file's formulas, each once, and which have been met.
     formulas: Vec<Formula>,
     met: HashSet<u64>,
+    /// The blocks of the file, where the runs have them.
+    begun: Vec<Begun>,
+    /// Where the block is written that begins with what is written next.
+    begins: Option<Vec<Place>>,
+    /// The anchors, `<a name=…>`, each with which of the blocks it is in, or
+    /// before.
+    anchors: Vec<(String, usize)>,
+}
+
+/// Where a block of the file begins in its run.
+struct Begun {
+    run: usize,
+    at: usize,
+    places: Vec<Place>,
 }
 
 /// How a piece of HTML stands in the file.
@@ -455,20 +828,38 @@ const HOLDERS: [&str; 12] = [
 ];
 
 impl Runs {
-    /// A formula, where it stands: the link that stands for it
-    /// ([`math_link`]), and the formula noted to be typeset.
+    /// A formula, where it stands: the word that stands for it, and the
+    /// formula noted to be typeset.
     fn math(&mut self, tex: &str, inline: bool) {
-        // Its lines are one: a formula in a quote or a list would have
-        // each line after its first begin the quote, or the item, again.
-        let tex = tex.split_whitespace().collect::<Vec<_>>().join(" ");
-        if tex.is_empty() {
+        let formula = Formula::new(tex, inline);
+        if formula.tex.is_empty() {
             return;
         }
-        let formula = Formula::new(&tex, inline);
-        self.push(&math_link(&formula));
-        if self.met.insert(formula.key) {
-            self.formulas.push(formula);
+        self.push(&formula.word());
+        self.note(vec![formula]);
+    }
+
+    /// Note `formulas`, those not met before, to be typeset.
+    fn note(&mut self, formulas: Vec<Formula>) {
+        for formula in formulas {
+            if self.met.insert(formula.key) {
+                self.formulas.push(formula);
+            }
         }
+    }
+
+    /// A block of the file begins with what is written next.
+    fn block(&mut self, places: Vec<Place>) {
+        self.begins = Some(places);
+    }
+
+    /// The place here is called `name` by the page's links.
+    fn anchor(&mut self, name: &str) {
+        let block = match self.begins {
+            Some(_) => self.begun.len(),
+            None => self.begun.len().saturating_sub(1),
+        };
+        self.anchors.push((name.to_string(), block));
     }
 
     /// Add markdown to the run being written: a new run where the
@@ -486,15 +877,24 @@ impl Runs {
             return;
         }
         let centered = self.centered > 0;
-        match self.runs.last_mut() {
-            Some((c, run)) if *c == centered => run.push_str(text),
-            _ => self.runs.push((centered, text.to_string())),
+        if self.runs.last().is_none_or(|(c, _)| *c != centered) {
+            self.runs.push((centered, String::new()));
         }
+        let last = self.runs.len() - 1;
+        let run = &mut self.runs[last].1;
+        if let Some(places) = self.begins.take() {
+            self.begun.push(Begun {
+                run: last,
+                at: run.len(),
+                places,
+            });
+        }
+        run.push_str(text);
     }
 
     /// What an HTML block was read into, as its own markdown blocks: each
     /// line trimmed (an indented one is code in markdown), one blank line
-    /// at most between them.
+    /// at most between them, and the formulas in them read.
     fn flush(&mut self) {
         let pending = std::mem::take(&mut self.pending);
         let mut out = String::new();
@@ -511,7 +911,9 @@ impl Runs {
                 blank = false;
             }
         }
-        let out = out.trim();
+        let mut formulas = Vec::new();
+        let out = richmd::in_dollars(out.trim(), &mut formulas);
+        self.note(formulas);
         if !out.is_empty() {
             self.push(&format!("\n\n{out}\n\n"));
         }
@@ -566,6 +968,12 @@ impl Runs {
     /// The markdown one tag stands for, and the centring it opens or closes.
     fn tag(&mut self, tag: &HtmlTag, how: Html) {
         let name = tag.name.as_str();
+        if let Some(called) = tag.attr("id").or_else(|| tag.attr("name"))
+            && !tag.closing
+            && !called.is_empty()
+        {
+            self.anchor(called);
+        }
         let block = matches!(how, Html::Block);
         let holder = HOLDERS.contains(&name);
         if block && holder && !tag.closing {
@@ -719,7 +1127,9 @@ impl HtmlTag {
         while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
             i += 1;
         }
-        if i == start || !bytes[start].is_ascii_alphabetic() {
+        // `<https://…>` is no tag, but a link.
+        let ends = |b: &u8| b.is_ascii_whitespace() || matches!(b, b'/' | b'>');
+        if i == start || !bytes[start].is_ascii_alphabetic() || !bytes.get(i).is_some_and(ends) {
             return None;
         }
         let name = text[start..i].to_ascii_lowercase();
@@ -849,6 +1259,184 @@ mod tests {
             .iter()
             .map(|s| s.text.to_string())
             .collect()
+    }
+
+    /// What each block of `doc` begins with, and where it is written.
+    fn spots(doc: &Doc) -> Vec<String> {
+        let items: Vec<&Item> = doc.blocks.iter().flat_map(|b| &b.items).collect();
+        let said = |spot: &Spot| {
+            let words = match items[spot.item] {
+                Item::Heading(_, text) | Item::Paragraph(text) => words_of(text),
+                Item::List { .. } => "a list".to_string(),
+                Item::CodeBlock { code, .. } => format!("code {}", code.trim()),
+                Item::Image { url, .. } => format!("picture {url}"),
+                Item::Quote(_) => "a quote".to_string(),
+                Item::Rule => "a rule".to_string(),
+                Item::Table { .. } => "a table".to_string(),
+            };
+            let file = spot
+                .place
+                .file
+                .as_deref()
+                .map_or(String::new(), |f| format!("{f}:"));
+            format!("{file}{} {words}", spot.place.line)
+        };
+        doc.spots.iter().map(said).collect()
+    }
+
+    const PLACES: &str = r#"<a name="top"></a>
+# Tea & *Cakes*
+
+First
+words.
+
+<!-- left out
+-->
+<div align="center">
+
+![A](a.png) Of it.
+
+</div>
+
+\[
+ x
+- y
+\]
+
+## Use
+- a
+
+  b
+- c
+
+***
+
+    let x = 1;
+
+> quoted <a id="here"></a>
+
+| a | b |
+| - | - |
+| 1 | 2 |
+
+## Use
+"#;
+
+    /// Each block is known by the line it is written at, whatever of the
+    /// file before it is left out or read into another.
+    #[test]
+    fn each_block_is_known_by_its_line() {
+        let doc = parse(PLACES, "README.md");
+        assert_eq!(
+            spots(&doc),
+            [
+                "2 Tea & Cakes",
+                "4 First words.",
+                "11 picture a.png",
+                "15 $$x - y$$",
+                "20 Use",
+                "21 a list",
+                "26 a rule",
+                "28 code let x = 1;",
+                "30 a quote",
+                "32 a table",
+                "36 Use",
+            ]
+        );
+        // A line of a block is in it, and one that shows nothing in the one
+        // before.
+        let items = |line: usize| doc.item_at(None, line);
+        assert_eq!((items(1), items(3), items(5)), (Some(0), Some(0), Some(1)));
+        assert_eq!(
+            (items(8), items(24), items(99)),
+            (Some(1), Some(6), Some(11))
+        );
+        assert_eq!(doc.item_at(Some("other.md"), 1), None);
+        let line = |item: usize| doc.place_of(item).map(|place| place.line);
+        // (The words after the picture are of its block.)
+        assert_eq!(
+            (line(0), line(2), line(3), line(11)),
+            (Some(2), Some(11), Some(11), Some(36))
+        );
+    }
+
+    /// A link in the page names a heading as GitHub does, or an anchor.
+    #[test]
+    fn a_heading_goes_by_the_name_a_link_gives_it() {
+        let doc = parse(PLACES, "README.md");
+        assert_eq!(doc.named("tea--cakes"), Some(0));
+        assert_eq!(doc.named("top"), Some(0));
+        assert_eq!(doc.named("use"), Some(5));
+        assert_eq!(doc.named("Use-1"), Some(11));
+        assert_eq!(doc.named("here"), Some(9));
+        assert_eq!(doc.named("cakes"), None);
+        let named = |heading: &str, name: &str| {
+            let doc = parse(&format!("Words.\n\n## {heading}\n"), "README.md");
+            assert_eq!(doc.named(name), Some(1), "{heading}");
+        };
+        named("What's `new` in 1.2?", "whats-new-in-12");
+        named("快速开始", "快速开始");
+        named("Build & _Test_ it_all", "build--test-it_all");
+    }
+
+    /// The blocks of a page written as markdown are where the page says.
+    #[test]
+    fn a_page_laid_out_is_where_its_places_say() {
+        let text = "## One\n\n<div align=\"center\">\n\nTwo.\n\n</div>\n\nThree.";
+        let place = |file: Option<&str>, line| Place {
+            file: file.map(Into::into),
+            line,
+        };
+        let at = |words: &str| text.find(words).unwrap();
+        let places = [
+            (at("## One"), place(None, 3)),
+            // Of a file taken in at the sixth line.
+            (at("Two."), place(None, 6)),
+            (at("Two."), place(Some("b.tex"), 1)),
+            (at("Three."), place(None, 9)),
+        ];
+        let doc = laid(text, "a.tex", &places);
+        assert_eq!(spots(&doc), ["3 One", "6 Two.", "b.tex:1 Two.", "9 Three."]);
+        assert_eq!(doc.item_at(Some("b.tex"), 7), Some(1));
+        assert_eq!(doc.item_at(None, 5), Some(0));
+        assert_eq!(doc.item_at(None, 6), Some(1));
+        assert_eq!(doc.place_of(1), Some(&place(Some("b.tex"), 1)));
+        assert_eq!([0, 1, 2].map(|item| doc.line_of(item)), [3, 6, 9]);
+    }
+
+    /// Four spaces before it are all that says a block is code: it was an
+    /// empty one, and its lines began the paragraph after it.
+    #[test]
+    fn code_is_told_by_its_indent_alone() {
+        let doc = parse("Run:\n\n    cc a.c\n      -o a\n\nThen go.\n", "README.md");
+        let [
+            Item::Paragraph(_),
+            Item::CodeBlock { code, .. },
+            Item::Paragraph(then),
+        ] = &doc.blocks[0].items[..]
+        else {
+            panic!("{:?}", doc.blocks);
+        };
+        assert_eq!(code, "cc a.c\n  -o a\n");
+        assert_eq!(words(then), "Then go.");
+        assert!(doc.code.contains_key(code));
+    }
+
+    /// Of two definitions of a label the file's first counts, wherever the
+    /// link and the other are.
+    #[test]
+    fn a_links_label_is_defined_once() {
+        let doc = parse(
+            "See [The  Docs] and [it][b].\n\n[b]: second.md\n\n[the docs]: <a b.md>\n[b]: third.md\n",
+            "README.md",
+        );
+        let [Item::Paragraph(text)] = &doc.blocks[0].items[..] else {
+            panic!("{:?}", doc.blocks);
+        };
+        let style = crate::theme::document_markdown_settings_at(16.0).style;
+        let spans = text.spans(style);
+        let links: Vec<&str> = spans.iter().filter_map(|s| s.link.as_deref()).collect();
+        assert_eq!(links, ["a b.md", "second.md"], "{spans:?}");
     }
 
     /// A README's centred title block — a heading and a bold line in a
@@ -1121,7 +1709,7 @@ mod tests {
     /// A file's formulas are read as GitHub reads them — `$…$` in a line,
     /// `$$…$$` and a block fenced as `math` on their own — each noted
     /// once, in the order they are met, and each in its place among the
-    /// words as the link that stands for it. A price is no formula, nor is
+    /// words as the word that stands for it. A price is no formula, nor is
     /// what is written in code.
     #[test]
     fn formulas_are_read_as_github_reads_them() {
@@ -1149,91 +1737,189 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let stood_for = |text: &markdown::Text| -> Vec<Formula> {
-            text.spans(style)
-                .iter()
-                .filter_map(|span| formula_of(span.link.as_deref()?))
-                .collect()
-        };
-        assert_eq!(
-            stood_for(paragraphs[0]),
-            [doc.math[0].clone(), doc.math[0].clone()]
-        );
-        assert_eq!(stood_for(paragraphs[1]), [doc.math[1].clone()]);
-        assert_eq!(stood_for(paragraphs[2]), [doc.math[2].clone()]);
+        let written = |text: &markdown::Text| formula::as_written(&words(text)).into_owned();
+        assert_eq!(written(paragraphs[0]), "Let $x^2$ be, and $x^2$ again:");
+        assert_eq!(written(paragraphs[1]), "$$\\int_0^1 f$$");
+        assert_eq!(written(paragraphs[2]), "$$a \\\\ b$$");
         let last = paragraphs.last().expect("the prices");
-        assert!(stood_for(last).is_empty());
         assert_eq!(words(last), "It costs $5 or $10, and $c$ is code.");
         // A file with none has none to wait for.
         let plain = parse("No formula, only $5.\n", "notes.md");
         assert!(plain.math.is_empty() && plain.math_done.get());
-        // In a link's words a formula stays as written, and the link a
-        // link; after the link, the next is a formula again.
+        // In a link's words a formula is in the link.
         let doc = parse("[On $x$](https://example.com/x), then $y$.\n", "notes.md");
-        let read: Vec<&str> = doc
-            .math
-            .iter()
-            .map(|formula| formula.tex.as_str())
-            .collect();
-        assert_eq!(read, ["y"]);
+        let read: Vec<&str> = doc.math.iter().map(|math| math.tex.as_str()).collect();
+        assert_eq!(read, ["x", "y"]);
         let Item::Paragraph(text) = &doc.blocks[0].items[0] else {
             panic!("{:#?}", doc.blocks[0].items[0]);
         };
         let spans = text.spans(style);
-        assert!(
-            spans.iter().any(|span| span.text.contains("$x$")
-                && span.link.as_deref() == Some("https://example.com/x")),
-            "{spans:#?}"
+        assert_eq!(formula::as_written(&spans[0].text), "On $x$");
+        assert_eq!(spans[0].link.as_deref(), Some("https://example.com/x"));
+        assert_eq!(formula::as_written(&spans[1].text), ", then $y$.");
+        assert_eq!(spans[1].link, None);
+    }
+
+    /// The formulas of `source`, in the order they are met: each one's TeX,
+    /// and whether it is in a line.
+    fn maths(source: &str) -> Vec<(String, bool)> {
+        parse(source, "notes.md")
+            .math
+            .into_iter()
+            .map(|formula| (formula.tex, formula.inline))
+            .collect()
+    }
+
+    /// A formula is found in a table's cell, in a quote and in a list. In a
+    /// table a bar in it is written `\\|`, and one that asks for a line of its
+    /// own gets none.
+    #[test]
+    fn formulas_are_found_wherever_words_are() {
+        let found = maths(
+            "| a |\n| --- |\n| $P(x \\| y)$ and $$z$$ |\n\n> $q$\n> $$\n> r\n> $$\n\n- $l$\n",
+        );
+        let found: Vec<(&str, bool)> = found.iter().map(|(tex, i)| (tex.as_str(), *i)).collect();
+        assert_eq!(
+            found,
+            [
+                ("P(x | y)", true),
+                ("z", true),
+                ("q", true),
+                ("r", false),
+                ("l", true)
+            ]
         );
     }
 
-    /// The link that stands for a formula carries it whole, whatever is in
-    /// it: what markdown would read — a table's bar, a backtick, brackets,
-    /// a star — and letters of any language. No other link is a formula.
+    /// A formula's lines are its own, whatever markdown would make of them: a
+    /// list of a minus, a quote of a `>`, a heading of a `=` under a line. So
+    /// are those of an environment, which needs no dollars. The comma after
+    /// one is set in it. A blank line in one ends it, as GitHub reads it.
     #[test]
-    fn a_formulas_link_carries_it_whole() {
-        for tex in [
-            "a | b",
-            "a`b",
-            "f[g](h) *x* _y_ <z>",
-            "\\text{面积} = \\pi r^2",
-            "x",
+    fn the_lines_of_a_formula_are_read_whole() {
+        for (source, tex) in [
+            ("$$\na = b\n- c\n$$\n", "a = b - c"),
+            ("$$\na\n+ b\n$$,\n", "a + b ,"),
+            ("$$\nx\n> 0\n$$\n", "x > 0"),
+            ("$$\na\n=\nb\n$$\n", "a = b"),
+            ("$$\na \\\\\n1. b\n$$\n", "a \\\\ 1. b"),
+            ("> $$\n> a\n> - b\n> $$\n", "a - b"),
+            ("- So\n\n  $$\n  a\n  - b\n  $$\n", "a - b"),
+            ("So $$a$$, and\n", "a,"),
+            (
+                "So\n\\begin{align}\na &= b \\\\\n- c\n\\end{align}.\nthen\n",
+                "\\begin{align} a &= b \\\\ - c .\\end{align}",
+            ),
         ] {
-            for inline in [true, false] {
-                let formula = Formula::new(tex, inline);
-                let link = math_link(&formula);
-                let address = link
-                    .strip_prefix("[⋯](<")
-                    .and_then(|rest| rest.strip_suffix(">)"))
-                    .expect("a link");
-                assert!(
-                    address
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '-'),
-                    "{address}"
-                );
-                assert_eq!(formula_of(address), Some(formula));
+            assert_eq!(maths(source), [(tex.into(), false)], "{source}");
+        }
+        for none in [
+            "$$\na\n\n- b\n$$\n",
+            "```\n$$\n- a\n$$\n```\n",
+            "    \\begin{align}\n    a\n    \\end{align}\n",
+            "Write \\begin{align} and \\end{align}.\n",
+            "\\begin{itemize}\n\\item a\n\\end{itemize}\n",
+        ] {
+            assert_eq!(maths(none), [], "{none}");
+        }
+        // What is round it is as it was.
+        let doc = parse("# So\n\n$$\na\n- b\n$$\n\n- one\n- two\n", "notes.md");
+        match &doc.blocks[0].items[..] {
+            [
+                Item::Heading(..),
+                Item::Paragraph(_),
+                Item::List { bullets, .. },
+            ] => {
+                assert_eq!(bullets.len(), 2);
             }
+            other => panic!("{other:#?}"),
         }
-        for other in [
-            "https://example.com",
-            "clew-math:x:00",
-            "clew-math:i:0",
-            "clew-math:i:zz",
-        ] {
-            assert_eq!(formula_of(other), None, "{other}");
-        }
-        // In a table's cell, in a quote, in a list: each is found there.
+    }
+
+    /// A formula in a block of HTML is read as one in the words round it is,
+    /// a centred one centred. A link in angle brackets there is a link, where
+    /// it was taken for a tag and was gone.
+    #[test]
+    fn formulas_in_html_are_read() {
         let doc = parse(
-            "| a |\n| --- |\n| $x \\mid y$ |\n\n> $q$\n\n- $l$\n",
+            "<p align=\"center\">$E = mc^2$, for $5 or $10</p>\n\n\
+             <div>$$x\\,y$$.</div>\n\n<p>See <https://example.com>.</p>\n",
             "notes.md",
         );
-        let read: Vec<&str> = doc
-            .math
-            .iter()
-            .map(|formula| formula.tex.as_str())
-            .collect();
-        assert_eq!(read, ["x \\mid y", "q", "l"]);
+        let read: Vec<String> = doc.math.iter().map(Formula::written).collect();
+        assert_eq!(read, ["$E = mc^2$", "$$x\\,y.$$"]);
+        assert!(doc.blocks[0].centered);
+        let Some(Item::Paragraph(text)) = doc.blocks[0].items.first() else {
+            panic!("{:#?}", doc.blocks[0].items);
+        };
+        assert_eq!(
+            formula::as_written(&words(text)),
+            "$E = mc^2$, for $5 or $10"
+        );
+        let Some(Item::Paragraph(text)) = doc.blocks[1].items.last() else {
+            panic!("{:#?}", doc.blocks[1].items);
+        };
+        assert_eq!(link_in(text).as_deref(), Some("https://example.com"));
+    }
+
+    /// The address of the first link in `text`.
+    fn link_in(text: &markdown::Text) -> Option<String> {
+        let style = crate::theme::document_markdown_settings_at(16.0).style;
+        text.spans(style).iter().find_map(|span| span.link.clone())
+    }
+
+    /// An answer kept in a file has its formulas in LaTeX's brackets, and is
+    /// read in them, in its HTML too.
+    #[test]
+    fn an_answer_kept_in_a_file_is_read_in_its_brackets() {
+        let kept = "Let \\(x\\) be:\n\n\\[\n\\frac{x}{2}\n\\]\n\n<p>\\(z\\)</p>\n";
+        let mut found = maths(kept);
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("\\frac{x}{2}".into(), false),
+                ("x".into(), true),
+                ("z".into(), true)
+            ]
+        );
+        let doc = parse(kept, "notes.md");
+        let Some(Item::Paragraph(text)) = doc.blocks[0].items.last() else {
+            panic!("{:#?}", doc.blocks[0].items);
+        };
+        assert_eq!(words(text), Formula::new("z", true).word());
+        assert_eq!(maths("Run irb \\(interactive Ruby\\).\n"), []);
+    }
+
+    /// Two prices are none, however close they stand; TeX in backticks inside
+    /// its dollars, as GitHub has it written where markdown would read it, is
+    /// one.
+    #[test]
+    fn what_is_between_two_dollars_is_not_always_a_formula() {
+        for none in [
+            "It is $5/$10 a seat.",
+            "From $1,000-$2,000.",
+            "Pay $10, or `$c$`.",
+            "It was 5$, now 6$.",
+        ] {
+            assert_eq!(maths(none), [], "{none}");
+        }
+        assert_eq!(
+            maths("So $`a_1 * b_2`$ it is."),
+            [("a_1 * b_2".into(), true)]
+        );
+        // A link whose words hold one of them is a link still.
+        for source in [
+            "_$data_: support [$data references](#a).",
+            "[It costs $5](#a), or 6$.",
+        ] {
+            assert_eq!(maths(source), [], "{source}");
+            let doc = parse(source, "notes.md");
+            let Item::Paragraph(text) = &doc.blocks[0].items[0] else {
+                panic!("{:#?}", doc.blocks[0].items);
+            };
+            assert_eq!(link_in(text).as_deref(), Some("#a"), "{source}");
+        }
     }
 
     /// A relative link is read from the file's folder, one from the top

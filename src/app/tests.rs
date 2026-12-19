@@ -13,6 +13,7 @@ mod build_app;
 mod callmap;
 mod corpus;
 mod data;
+mod documents;
 mod embedding;
 mod everylang;
 mod fakerun;
@@ -23,6 +24,8 @@ mod integrations;
 mod navigation_debug;
 mod overview_walks;
 mod palette;
+#[cfg(target_os = "macos")]
+pub(crate) mod pdfsync;
 // A service run here in place of a plugin's is for debug builds alone.
 #[cfg(debug_assertions)]
 mod plugin_connect;
@@ -719,7 +722,7 @@ fn the_local_read_does_not_follow_a_linked_directory_out_of_the_project() {
 /// starts is run and its `Highlighted` fed back. Nothing of the client's own
 /// pipeline is re-implemented here: the reading target, the symbols and the
 /// inactive lines all come from the app's code.
-fn land_active_load(app: &mut App, abs: PathBuf, line: Option<usize>) {
+pub(crate) fn land_active_load(app: &mut App, abs: PathBuf, line: Option<usize>) {
     let pane = app.proj.active;
     let req = app.proj.link.pane_pending[pane].expect("open_file minted a load token");
     // A repository-named language server is staged off the UI thread; run
@@ -1865,6 +1868,7 @@ fn a_file_loaded_into_a_pane_closes_the_peek_over_the_last() {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     });
     let asked = app.proj.hover_gen;
     open_synchronously(&mut app, "notes.txt", None);
@@ -1953,6 +1957,7 @@ fn a_functions_explain_writes_its_own_explanation() {
             y: 0.0,
             insight: None,
             served: true,
+            document: None,
             by_pointer: true,
             line_top: None,
             test: None,
@@ -3842,6 +3847,7 @@ fn the_context_menu_writes_a_note_on_its_line() {
             y: 0.0,
             insight: None,
             served: true,
+            document: None,
             by_pointer: true,
             line_top: None,
             test: None,
@@ -4488,6 +4494,29 @@ fn a_picture_changed_on_disk_is_drawn_again_in_place() {
     let media = app.active_viewer().unwrap().media.as_ref().unwrap();
     assert_eq!(media.size, size);
     assert_eq!(media.room, Some(iced::Size::new(400.0, 300.0)));
+
+    // Deleted, it stays as it was read last, and is said to be gone — until
+    // it is written again.
+    std::fs::remove_file(&abs).unwrap();
+    let rel = "shot.png".to_string();
+    app.proj
+        .link
+        .pending_reads
+        .insert(77, ReadKind::Refresh { rel });
+    let _ = app.handle_server_reply(
+        77,
+        clew_protocol::Event::Error {
+            code: clew_protocol::ErrorCode::Failed,
+            message: "shot.png: No such file or directory (os error 2)".into(),
+        },
+    );
+    assert_eq!(app.status, "shot.png is no longer there");
+    assert_eq!(picture(&app), (1000, 600, true));
+    let bytes = samples::png(1000, 600, [10, 20, 30, 255]);
+    std::fs::write(&abs, &bytes).unwrap();
+    let size = bytes.len() as u64;
+    let _ = app.refresh_file_data(&abs, size, clew_protocol::FileBody::Picture { bytes });
+    assert!(app.status.is_empty(), "{}", app.status);
 }
 
 // ---------------------------------------------------------------- LSP
@@ -6051,6 +6080,11 @@ async fn told_lsp_client(
             write_frame(&mut peer_tx, &ask).await.unwrap();
         }
         while let Ok(Some(message)) = read_message(&mut from_client).await {
+            if message["method"] == "workspace/executeCommand" {
+                let done =
+                    serde_json::json!({"jsonrpc": "2.0", "id": message["id"], "result": null});
+                write_frame(&mut peer_tx, &done).await.unwrap();
+            }
             if message.get("method").is_some() && told_tx.send(message).is_err() {
                 return;
             }
@@ -9093,6 +9127,7 @@ fn project_switch_clears_ask_history_and_pins() {
         answer_md: "returns Point".into(),
         answer: Vec::new(),
         settled: 0,
+        writing: Vec::new(),
         draft_from: None,
         sources: Vec::new(),
         steps: Vec::new(),
@@ -10362,6 +10397,7 @@ fn a_delta_from_a_superseded_stream_never_lands_in_another_turn() {
         answer_md: String::new(),
         answer: Vec::new(),
         settled: 0,
+        writing: Vec::new(),
         draft_from: None,
         sources: Vec::new(),
         steps: Vec::new(),
@@ -10535,6 +10571,7 @@ fn a_hover_result_from_a_superseded_peek_is_dropped() {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     };
     app.proj.hover = Some(peek());
     let epoch = app.proj.hover_gen;
@@ -10587,6 +10624,7 @@ fn a_language_servers_hover_is_set_as_markdown() {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     });
     let _ = app.update(Message::Hover(HoverMsg::Answered {
         stamp: app.stamp(),
@@ -12183,6 +12221,7 @@ fn add_to_ask_without_a_selection_adds_the_line_clicked() {
         y: 10.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -12244,6 +12283,7 @@ fn a_popup_asked_from_the_menu_keeps_where_it_was_asked() {
         y: 321.0,
         insight,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -15565,6 +15605,7 @@ fn docs_reply(root: &Path, line: usize) -> clew_protocol::Event {
                 children: Vec::new(),
                 refs: Vec::new(),
             }],
+            terms: Vec::new(),
         }],
     }
 }
@@ -16137,6 +16178,7 @@ fn a_project_switch_drops_every_anchor_into_the_old_project() {
         y: 10.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -17112,6 +17154,7 @@ fn an_agent_failure_with_nothing_to_fall_back_to_keeps_the_question() {
             answer_md: String::new(),
             answer: Vec::new(),
             settled: 0,
+            writing: Vec::new(),
             draft_from: None,
             sources: Vec::new(),
             steps: Vec::new(),
@@ -17163,6 +17206,7 @@ fn an_agent_failure_the_provider_would_repeat_does_not_fall_back() {
             answer_md: String::new(),
             answer: Vec::new(),
             settled: 0,
+            writing: Vec::new(),
             draft_from: None,
             sources: Vec::new(),
             steps: Vec::new(),
@@ -17212,6 +17256,7 @@ fn a_disconnect_closes_server_turns_with_their_text_and_spares_the_local_stream(
         answer_md: "Half an answer".into(),
         answer: Vec::new(),
         settled: 0,
+        writing: Vec::new(),
         draft_from: None,
         sources: Vec::new(),
         steps: Vec::new(),
@@ -23692,6 +23737,7 @@ fn expand_macro_waits_for_the_server() {
         y: 10.0,
         insight: Some(crate::InsightKind::ExpandMacro),
         served,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -23910,6 +23956,7 @@ fn a_new_docs_index_rebuilds_and_redraws_an_open_type_map() {
         doc: String::new(),
         rel: "src/lib.rs".into(),
         items: vec![item("A", &["B"]), item("B", &[])],
+        terms: Vec::new(),
     }]);
     assert_eq!(app.proj.type_graph.node_count(), 2);
     assert_eq!(app.proj.type_graph.edge_count(), 1);
@@ -25814,6 +25861,7 @@ fn opening_a_text_input_form_takes_the_keyboard_from_the_code() {
         y: 0.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -26609,6 +26657,18 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             stamp: s(),
             leave: app.proj.hover_leave,
         }),
+        Message::Hover(HoverMsg::InDocument {
+            stamp: s(),
+            hover_gen: app.proj.hover_gen,
+            line: 0,
+            col: 0,
+            found: None,
+            text: None,
+        }),
+        Message::Editor(EditorMsg::LookedUp {
+            stamp: s(),
+            answer: Box::new(LookedUp::nothing(app)),
+        }),
         Message::Nav(NavMsg::DefinitionResult {
             stamp: s(),
             seq: app.proj.goto_seq,
@@ -27302,6 +27362,7 @@ fn fill_project_session(app: &mut App) {
         y: 1.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -27416,6 +27477,7 @@ fn fill_project_session(app: &mut App) {
         answer_md: "a".into(),
         answer: Vec::new(),
         settled: 0,
+        writing: Vec::new(),
         draft_from: None,
         sources: Vec::new(),
         steps: Vec::new(),
@@ -27484,6 +27546,7 @@ fn fill_project_session(app: &mut App) {
         doc: String::new(),
         rel: "src/lib.rs".into(),
         items: Vec::new(),
+        terms: Vec::new(),
     }]);
 }
 
@@ -28091,6 +28154,7 @@ fn a_stopped_agent_turn_never_falls_back_to_a_paid_answer() {
             answer_md: String::new(),
             answer: Vec::new(),
             settled: 0,
+            writing: Vec::new(),
             draft_from: None,
             sources: Vec::new(),
             steps: Vec::new(),
@@ -34058,7 +34122,7 @@ fn cmd_left_press() -> Message {
 
 /// Answer whatever opening a file raised over the code (a .rs file can raise
 /// the language-server download prompt): Esc goes to it first.
-fn dismiss_overlays(app: &mut App) {
+pub(crate) fn dismiss_overlays(app: &mut App) {
     while crate::ui::escape_message(app).is_some() {
         let _ = app.update(esc_press());
     }
@@ -34741,6 +34805,7 @@ fn every_overlay_over_a_time_travel_session_holds_its_chords() {
             O::ContextMenu(_) => "context menu",
             O::TreeMenu(_) => "tree menu",
             O::DataMenu(_) => "data menu",
+            O::PageMenu(_) => "page menu",
             O::Hover(_) => "hover",
             O::PluginInstall(..) => "plugin install",
             O::PluginPrompt(_) => "plugin prompt",
@@ -34779,6 +34844,7 @@ fn every_overlay_over_a_time_travel_session_holds_its_chords() {
         app.proj.finder.open = false;
         app.proj.context_menu = None;
         app.proj.tree_menu = None;
+        app.proj.sync.menu = None;
         app.proj.hover = None;
     }
     let mut app = scanned_app("tt-overlays-hold-chords");
@@ -34900,6 +34966,7 @@ fn every_overlay_over_a_time_travel_session_holds_its_chords() {
                 y: 10.0,
                 insight: None,
                 served: true,
+                document: None,
                 by_pointer: true,
                 line_top: None,
                 test: None,
@@ -34977,6 +35044,7 @@ fn every_overlay_over_a_time_travel_session_holds_its_chords() {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     });
     assert_eq!(
         crate::ui::active_overlay(&app).map(|o| named(&o)),
@@ -36706,9 +36774,9 @@ fn assembling_ask_context_parses_each_file_once() {
     }
 }
 
-/// B20: a math/diagram batch that rendered NOTHING says so — its task failing
-/// used to arrive as an empty batch that read "Rendered math & diagrams" —
-/// and every failed item is remembered, so the next draw does not re-run it.
+/// B20: a batch of diagrams that rendered NOTHING says so — its task failing
+/// used to arrive as an empty batch that read "Rendered diagrams" — and every
+/// failed item is remembered, so the next draw does not re-run it.
 #[test]
 fn a_render_batch_that_rendered_nothing_says_so() {
     let mut app = scanned_app("svg-all-failed");
@@ -36727,7 +36795,7 @@ fn a_render_batch_that_rendered_nothing_says_so() {
     }));
     assert_eq!(
         app.status,
-        "Could not render any of the 2 math and diagram blocks (the render task failed: panicked)"
+        "Could not render any of the 2 diagrams (the render task failed: panicked)"
     );
     assert!(app.proj.explain.svg_failed.contains_key(&1));
     assert!(app.proj.explain.svg_failed.contains_key(&2));
@@ -38554,6 +38622,7 @@ fn the_peek_and_the_menu_open_at_the_pointer_of_a_scrolled_pane() {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     });
     let _ = app.update(Message::Hover(HoverMsg::Requested {
         pane: 0,
@@ -38586,6 +38655,7 @@ fn a_peek_goes_a_moment_after_the_pointer_leaves_its_word() {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     };
     let at = |app: &mut App, col: usize| {
         app.update(Message::Hover(HoverMsg::Requested {
@@ -38854,11 +38924,13 @@ fn hovering_a_glossary_term_shows_its_definition() {
             doc: String::new(),
             rel: "src/net.rs".into(),
             items: vec![item("Client", "A connection to one server. More.")],
+            terms: Vec::new(),
         },
         clew_protocol::DocFile {
             doc: String::new(),
             rel: "src/lib.rs".into(),
             items: vec![item("Parser", "Reads tokens.")],
+            terms: Vec::new(),
         },
     ];
     app.proj.docs.generation += 1;
@@ -38876,6 +38948,7 @@ fn hovering_a_glossary_term_shows_its_definition() {
         doc: "Loading settings.".into(),
         rel: "src/config.rs".into(),
         items: Vec::new(),
+        terms: Vec::new(),
     });
     app.proj.docs.generation += 1;
     let source = "use crate::config;\nlet config = 1;\n".to_string();
@@ -39432,6 +39505,7 @@ fn view_docs_selects_the_requested_same_line_function() {
             rel: "src/lib.rs".into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(source, "rust"),
+            terms: Vec::new(),
         }];
         app.proj.docs.rev = app.proj.registry.revision();
         app.view_docs_for("b");
@@ -39459,6 +39533,7 @@ fn public_cpp_members_remain_visible_after_comment_braces() {
             rel: "class.cpp".into(),
             doc: String::new(),
             items: clew_core::apidoc::build_file(&source, "cpp"),
+            terms: Vec::new(),
         }];
         assert!(!app.docs_view.show_all);
         app.open_doc_page("class.cpp", 1);
@@ -40673,6 +40748,7 @@ fn a_peek_waits_longer_the_first_time_than_reading_along() {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     });
     assert_eq!(app.peek_delay(now), HOVER_WARM_DELAY, "a peek showing");
     app.proj.hover = None;
@@ -41851,6 +41927,7 @@ fn asking_again_keeps_the_draft_being_typed() {
         answer_md: "*Couldn't answer*".into(),
         answer: Vec::new(),
         settled: 0,
+        writing: Vec::new(),
         draft_from: None,
         sources: Vec::new(),
         steps: Vec::new(),
@@ -42563,6 +42640,7 @@ fn asks_plugin_steps_say_where_they_stand() {
         answer_md: String::new(),
         answer: Vec::new(),
         settled: 0,
+        writing: Vec::new(),
         draft_from: None,
         sources: Vec::new(),
         steps: Vec::new(),
@@ -42716,6 +42794,7 @@ fn an_install_of_what_is_installed_says_so() {
         answer_md: String::new(),
         answer: Vec::new(),
         settled: 0,
+        writing: Vec::new(),
         draft_from: None,
         sources: Vec::new(),
         steps: Vec::new(),
@@ -43864,6 +43943,7 @@ fn a_plugins_code_command_is_in_the_code_menu_and_runs_at_the_line_clicked() {
         y: 100.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -48796,6 +48876,7 @@ fn a_peek_the_keys_asked_for_says_and_goes() {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     });
     let _ = show_info(&mut app);
     assert!(app.proj.hover.is_none(), "put away");
@@ -48809,6 +48890,7 @@ fn a_peek_the_keys_asked_for_says_and_goes() {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     };
     app.proj.hover = Some(said_nothing());
     app.status.clear();

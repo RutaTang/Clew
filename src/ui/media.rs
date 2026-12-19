@@ -2,10 +2,15 @@
 //! picture fitted to the pane, a PDF's pages down it, or — for what Clew
 //! draws nothing of — the word for it.
 
+use super::anchored::{Anchored, Anchoring};
 use super::*;
-use crate::editor::media::{Body, Media, Opaque, PDF_GAP, PDF_PAD, PICTURE_PAD, Pdf, Picture};
+use crate::app::documents::sync::{OnPage, PageMenu};
+use crate::editor::media::{
+    Body, Mark, Media, Opaque, PDF_GAP, PDF_PAD, PICTURE_PAD, Pdf, Picture,
+};
+use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, renderer, widget};
 use iced::widget::{canvas, image, responsive};
-use iced::{Color, Theme};
+use iced::{Color, Event, Rectangle, Theme, border, mouse};
 
 /// The pane of a file that is no text. Its room is measured as it is shown
 /// and whenever it changes ([`EditorMsg::MediaRoom`]): a PDF's pages are
@@ -183,11 +188,13 @@ fn pdf_pages<'a>(
                 .into(),
             None => space().width(width).height(height).into(),
         };
-        container(page)
-            .width(width)
-            .height(height)
-            .style(paper)
-            .into()
+        let page = container(page).width(width).height(height).style(paper);
+        Element::new(Page {
+            pane,
+            index,
+            mark: pdf.mark.filter(|mark| mark.page == index),
+            paper: page.into(),
+        })
     });
     let pages = reader_scroll(
         scrollable(
@@ -208,6 +215,192 @@ fn pdf_pages<'a>(
         reader_scroll_report(app, pane, &v.abs),
     );
     container(pages).width(Fill).height(Fill).style(desk).into()
+}
+
+/// Page `index` of the PDF in `pane`: where it is pressed is told
+/// ([`SyncMsg::Pressed`]), and what is marked on it shows.
+struct Page<'a> {
+    pane: usize,
+    index: usize,
+    mark: Option<Mark>,
+    /// The page as it is drawn. Nothing in it takes a press, or moves.
+    paper: Element<'a, Message>,
+}
+
+/// How strongly the line what is marked is on is washed, and the word itself.
+const MARKED_LINE: f32 = 0.10;
+const MARKED_WORD: f32 = 0.28;
+/// The room round each, of what is printed.
+const MARK_OVER: f32 = 2.0;
+
+impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
+    fn tag(&self) -> widget::tree::Tag {
+        self.paper.as_widget().tag()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        self.paper.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<widget::Tree> {
+        self.paper.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut widget::Tree) {
+        self.paper.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.paper.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.paper.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.paper
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        let page = layout.bounds();
+        let Some((mark, seen)) = self.mark.zip(page.intersection(viewport)) else {
+            return;
+        };
+        // In the light theme's accent: paper is white in either. And in a
+        // layer of its own: in the page's, its picture is drawn over it.
+        let accent = theme::current_light().palette.accent;
+        renderer.with_layer(seen, |renderer| {
+            for (place, alpha) in [(mark.line, MARKED_LINE), (mark.word, MARKED_WORD)] {
+                let bounds = Rectangle {
+                    x: page.x + place.left * page.width - MARK_OVER,
+                    y: page.y + place.top * page.height - MARK_OVER,
+                    width: (place.right - place.left) * page.width + 2.0 * MARK_OVER,
+                    height: (place.bottom - place.top) * page.height + 2.0 * MARK_OVER,
+                };
+                let quad = renderer::Quad {
+                    bounds,
+                    border: border::rounded(3),
+                    ..Default::default()
+                };
+                renderer.fill_quad(quad, accent.scale_alpha(alpha));
+            }
+        });
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut widget::Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let Event::Mouse(mouse::Event::ButtonPressed(button)) = event else {
+            return;
+        };
+        let page = layout.bounds();
+        let Some(press) = cursor
+            .position_over(page)
+            .filter(|_| !shell.is_event_captured())
+        else {
+            return;
+        };
+        let pane = self.pane;
+        let at = OnPage {
+            page: self.index,
+            x: (press.x - page.x) / page.width,
+            y: (press.y - page.y) / page.height,
+        };
+        match button {
+            // (Not taken: the pane under it is the one read from now on.)
+            mouse::Button::Left => {
+                shell.publish(Message::Editor(EditorMsg::Sync(SyncMsg::Pressed {
+                    pane,
+                    at,
+                })));
+            }
+            mouse::Button::Right => {
+                let (x, y) = (press.x, press.y);
+                shell.publish(Message::Editor(EditorMsg::Sync(SyncMsg::Menu {
+                    pane,
+                    at,
+                    x,
+                    y,
+                })));
+                shell.capture_event();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The menu of a page of a PDF, at the press: the place pressed, where it is
+/// written; and the file, in its own application and where it is on disk.
+pub(crate) fn page_menu<'a>(app: &'a App, menu: &'a PageMenu) -> Element<'a, Message> {
+    let go = Message::Editor(EditorMsg::Sync(SyncMsg::GoToSource));
+    let able = app.pdf_has_source(menu.pane);
+    let mut groups = vec![vec![(Glyph::Sync, tr!("Go to Source"), able.then_some(go))]];
+    let v = app.proj.panes.get(menu.pane).and_then(Option::as_ref);
+    let file = v.and_then(|v| Some((v.abs.clone(), v.media.as_ref()?.opens)));
+    // Only a file on this computer has an application here, and is there to
+    // show.
+    if let Some((abs, opens)) = file.filter(|_| !app.connection.is_remote()) {
+        let open = Message::Editor(EditorMsg::OpenInApp(abs.clone()));
+        groups.push(vec![
+            (
+                Glyph::AppWindow,
+                tr!("Open in Default App"),
+                opens.then_some(open),
+            ),
+            (
+                Glyph::External,
+                super::sheet::reveal_label(),
+                Some(Message::Editor(EditorMsg::RevealFile(abs))),
+            ),
+        ]);
+    }
+    let widths: Vec<(&str, f32)> = groups.iter().flatten().map(|r| (r.1, 0.0)).collect();
+    let width = super::toolbar::menu_w(super::overlays::MENU_W, &widths, &[]);
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    for (i, group) in groups.into_iter().enumerate() {
+        if i > 0 {
+            rows.push(super::toolbar::menu_separator());
+        }
+        rows.extend(group.into_iter().map(|(glyph, label, press)| {
+            super::toolbar::context_item(glyph, label.to_string(), slot(), press)
+        }));
+    }
+    let panel = container(Column::with_children(rows).spacing(super::toolbar::MENU_ROW_SPACING))
+        .width(Length::Fixed(width))
+        .padding(super::toolbar::MENU_PAD)
+        .style(theme::modal_panel_on_paper);
+    // (The press is told in the window's coordinates, and the menu is laid
+    // out inside its frame.)
+    let frame = app.window_frame;
+    let placed = Anchored::new(
+        opaque(panel),
+        iced::Point::new(menu.x - frame, menu.y - frame),
+        Anchoring::Corner,
+    );
+    let close = Message::Editor(EditorMsg::Sync(SyncMsg::MenuClosed));
+    super::MenuBackdrop::new(mouse_area(placed).on_press(close.clone()), close).into()
 }
 
 /// What a PDF's pages lie on: the window's own ground, a shade off the

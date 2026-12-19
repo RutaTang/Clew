@@ -127,7 +127,19 @@ pub(crate) fn field_id(i: usize) -> iced::widget::Id {
     iced::widget::Id::from(format!("fake-run-field-{i}"))
 }
 
+/// Whether `symbol` can be fake-run and holds line `line1` (1-based).
+fn runs_at(symbol: &clew_core::outline::Symbol, line1: usize) -> bool {
+    fr::runnable(&symbol.kind) && symbol.line <= line1 && line1 <= symbol.end_line
+}
+
 impl App {
+    /// Whether there is a definition to fake-run at `line1` (1-based) of
+    /// pane `pane`'s file ([`Self::fake_target_at`]).
+    pub(crate) fn can_fake_at(&self, pane: usize, line1: usize) -> bool {
+        let viewer = self.proj.panes.get(pane).and_then(Option::as_ref);
+        viewer.is_some_and(|v| v.symbols.iter().any(|s| runs_at(s, line1)))
+    }
+
     /// The definition a fake run at `line1` (1-based) of pane `pane`'s file
     /// would run: the innermost function or method there, else the
     /// innermost class, struct or other type.
@@ -136,7 +148,7 @@ impl App {
         let sym = v
             .symbols
             .iter()
-            .filter(|s| fr::runnable(&s.kind) && s.line <= line1 && line1 <= s.end_line)
+            .filter(|s| runs_at(s, line1))
             .min_by_key(|s| {
                 (
                     !clew_core::outline::is_callable(&s.kind),

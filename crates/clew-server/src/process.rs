@@ -319,7 +319,8 @@ pub(crate) async fn spawn_registered(
     // The `PATH` the process gets, when the caller sets one (see
     // `clean_path`).
     if let Some(path) = path {
-        command.env("PATH", path);
+        let program = std::path::Path::new(&cmd);
+        command.env("PATH", clew_core::linerpc::path_for(program, path));
     }
     command
         .args(&args)

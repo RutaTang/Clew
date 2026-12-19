@@ -10,6 +10,7 @@
 //! encoding type); [`Col::to_offset`] and [`Col::from_offset`] are the one
 //! crossing, applied to the raw line a caller has in hand.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,9 +25,11 @@ static GENERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 pub(crate) fn next_generation() -> u64 {
     GENERATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
+use super::mddoc::Seen;
 use crate::codeview::Annotations;
-use crate::highlight::HlLine;
+use crate::highlight::{HlLine, Lang};
 use crate::outline::Symbol;
+use clew_core::passages::folds::{self, Folds};
 
 /// Maximum file size we attempt to display.
 pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
@@ -158,6 +161,68 @@ pub const STICKY_MAX: usize = 5;
 /// body's region headed within them (`Viewer::skim_headers`).
 const SKIM_SIGNATURE_LINES: usize = 12;
 
+/// A file as a page to read (`app::pages`): where in it the reader is, and —
+/// of one whose page is made apart — what it was made of.
+#[derive(Debug, Clone, Default)]
+pub struct Page {
+    /// What it was last made of: `None` before it was.
+    pub of: Option<PageOf>,
+    /// What one on its way is made of.
+    pub asked: Option<PageOf>,
+    /// Asked to be shown: its source stands until it is there.
+    pub wanted: bool,
+    /// Where it is to be scrolled to, once it stands: a block of it, and how
+    /// far down that the view begins.
+    pub goal: Option<(usize, f32)>,
+    /// The block of it a jump went to: marked, as the line is it went to
+    /// ([`Viewer::target_line`]).
+    pub gone_to: Option<usize>,
+    /// Where the reader is in a file it takes in.
+    pub within: Option<Within>,
+    /// What of it was in view as it was last drawn.
+    pub seen: Cell<Seen>,
+    /// Which of it and its source the reader turned from to the other, with
+    /// nothing scrolled since.
+    pub turned: Option<Turned>,
+}
+
+/// A place of a file that a page takes in, where a block of that one was
+/// pressed, or gone to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Within {
+    /// The file, as the page names it, and the line and the column, from 0.
+    pub rel: String,
+    pub at: (usize, usize),
+    /// Where the caret is meanwhile, in the page's own file. Moved from
+    /// there, the reader is there no more.
+    pub caret: (usize, usize),
+}
+
+/// Where a file was read as it was turned from its page to its source, or
+/// back: turned again, it is there again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Turned {
+    /// From its source, scrolled so far down.
+    FromSource(f32),
+    /// From its page; and how far down its source was gone to.
+    FromPage(Seen, f32),
+}
+
+/// What the page of a file is made of: made again once any of it is another.
+#[derive(Debug, Clone)]
+pub struct PageOf {
+    pub source: Arc<String>,
+    /// The project's index and its import graph, by their revisions, and how
+    /// many files it has.
+    pub project: (u64, u64, usize),
+}
+
+impl PartialEq for PageOf {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.source, &other.source) && self.project == other.project
+    }
+}
+
 /// How far the reading of a text as data is, where it is done apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
@@ -232,6 +297,9 @@ pub struct Viewer {
     pub visual: Option<Visual>,
     /// Foldable regions `(header, end)`; the fold hides `header+1 ..= end`.
     pub folds: Vec<(usize, usize)>,
+    /// Those of a document that Skim folds ([`Folds::bodies`]); none in a
+    /// file of code, whose functions its outline has.
+    pub bodies: Vec<(usize, usize)>,
     /// Header lines of `folds`, as a set for cheap membership tests / borrows.
     pub fold_header_set: HashSet<usize>,
     /// Header lines that are currently collapsed.
@@ -240,11 +308,14 @@ pub struct Viewer {
     pub git: Option<Arc<crate::git::GitInfo>>,
     /// A `.md`/`.markdown` file read as a document (`None` otherwise),
     /// parsed once so the view doesn't re-parse per frame. Shown instead of the
-    /// code view unless `show_source` is set.
+    /// code view unless `show_source` is set. A LaTeX or a Typst file's is
+    /// its page, made apart ([`Viewer::page`]).
     pub md: Option<Arc<super::mddoc::Doc>>,
     /// For a markdown file, show the raw source instead of the rendered view;
     /// for a notebook, its cells as one script in the code view.
     pub show_source: bool,
+    /// Where the reader is in `md`, and how far the making of it is.
+    pub page: Page,
     /// A Jupyter notebook's prepared cells (`None` for ordinary files). Shown
     /// as the native cell view; `lines`/`source` hold the script projection so
     /// search, goto, and the outline speak in projection lines. Arc'd because
@@ -337,18 +408,36 @@ fn parse_markdown(
 }
 
 /// The folds of a file: its indented blocks, and — Lean's bodies are not
-/// indented — its `namespace`, `section` and `mutual` blocks too.
-fn folds_of(lang_key: Option<&str>, source: &str, lines: &[HlLine]) -> Vec<(usize, usize)> {
-    let mut folds = analyze::fold_ranges(lines);
-    if lang_key == Some("lean") && source.lines().count() == lines.len() {
+/// indented — its `namespace`, `section` and `mutual` blocks too; a
+/// document's sections and environments, and those of them Skim folds.
+fn folds_of(lang_key: Option<&str>, source: &str, lines: &[HlLine]) -> Folds {
+    let mut all = analyze::fold_ranges(lines);
+    if source.lines().count() != lines.len() {
+        return Folds {
+            all,
+            ..Folds::default()
+        };
+    }
+    if lang_key == Some("lean") {
         for block in clew_core::lean_blocks(source) {
-            if !folds.iter().any(|&(h, _)| h == block.0) {
-                folds.push(block);
+            if !all.iter().any(|&(h, _)| h == block.0) {
+                all.push(block);
             }
         }
-        folds.sort_unstable();
+        all.sort_unstable();
     }
-    folds
+    let lang = lang_key.and_then(Lang::from_key);
+    let mut of_text = lang.map_or_else(Folds::default, |lang| folds::folds(source, lang));
+    if !of_text.all.is_empty() {
+        // One for a line that heads two: the longest.
+        all.append(&mut of_text.all);
+        all.sort_unstable_by_key(|&(first, last)| (first, std::cmp::Reverse(last)));
+        all.dedup_by_key(|&mut (first, _)| first);
+    }
+    Folds {
+        all,
+        bodies: of_text.bodies,
+    }
 }
 
 impl Viewer {
@@ -448,12 +537,75 @@ impl Viewer {
         )
     }
 
+    /// Whether it is a LaTeX or a Typst file that is read: one with a page,
+    /// made of the project round it (`app::pages`). Not a package or a
+    /// class, nor a bibliography.
+    pub fn has_page_made(&self) -> bool {
+        let ending = self.abs.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let is_one = ["tex", "ltx", "typ"]
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(ending));
+        is_one && matches!(self.lang_key, Some("latex" | "typst"))
+    }
+
+    /// Its page, while that is what is on screen, and not its source.
+    pub fn shows_page(&self) -> Option<&Arc<super::mddoc::Doc>> {
+        self.md.as_ref().filter(|_| !self.show_source)
+    }
+
+    /// Whether it is read as its page, and that is still to be made: nothing
+    /// is drawn of it until then.
+    pub fn awaits_page(&self) -> bool {
+        self.has_page_made() && !self.show_source && self.md.is_none()
+    }
+
+    /// The line (1-based) being read of the page on screen: the caret's,
+    /// where its block is in view, else that of the block at the top.
+    /// `None` where no page is.
+    pub fn page_line(&self) -> Option<usize> {
+        let doc = self.shows_page()?;
+        let seen = self.page.seen.get();
+        let caret = self.caret.map(|(line, _)| line + 1);
+        let in_view = |line: &usize| {
+            let item = doc.item_at(None, *line);
+            item.is_some_and(|item| (seen.top..=seen.foot).contains(&item))
+        };
+        Some(
+            caret
+                .filter(in_view)
+                .unwrap_or_else(|| doc.line_of(seen.top)),
+        )
+    }
+
+    /// Where the reader of its page is in a file that takes in, if there.
+    pub fn within(&self) -> Option<&Within> {
+        self.shows_page()?;
+        let within = self.page.within.as_ref();
+        within.filter(|within| self.caret == Some(within.caret))
+    }
+
+    /// Take `page` in the place of the page it has.
+    pub fn take_page(&mut self, page: Option<Arc<super::mddoc::Doc>>) {
+        let text = |doc: &Option<Arc<super::mddoc::Doc>>| doc.as_ref().map(|doc| doc.text);
+        if page.is_some() && text(&page) == text(&self.md) {
+            return;
+        }
+        // The block a jump went to is where its line is now.
+        let place = self.page.gone_to.zip(self.md.as_ref());
+        let place = place.and_then(|(item, was)| was.place_of(item).cloned());
+        self.page.gone_to = place
+            .zip(page.as_ref())
+            .and_then(|(place, page)| page.item_at(place.file.as_deref(), place.line));
+        self.md = page;
+    }
+
     /// Whether what is on screen is its lines, scrolled by them: not a
     /// notebook's cells, a rendered document, or data.
     pub fn shows_lines(&self) -> bool {
         self.shows_cells().is_none()
             && self.shows_data().is_none()
-            && (self.md.is_none() || self.show_source)
+            && self.shows_page().is_none()
+            && !self.awaits_page()
     }
 
     /// Whether what is on screen is scrolled by no line of its text: a
@@ -479,12 +631,13 @@ impl Viewer {
         lines: Vec<HlLine>,
     ) -> Self {
         let max_cols = max_cols_of(&lines);
-        let folds = folds_of(lang_key, &source, &lines);
+        let Folds { all: folds, bodies } = folds_of(lang_key, &source, &lines);
         let fold_header_set = folds.iter().map(|&(h, _)| h).collect();
         let md = parse_markdown(&abs, &rel, &source);
-        Self {
+        let mut viewer = Self {
             md,
             show_source: false,
+            page: Page::default(),
             notebook: None,
             media: None,
             data: None,
@@ -518,6 +671,7 @@ impl Viewer {
             caret: None,
             visual: None,
             folds,
+            bodies,
             fold_header_set,
             collapsed: HashSet::new(),
             visible: Vec::new(),
@@ -530,7 +684,9 @@ impl Viewer {
             runnables_cache: std::cell::RefCell::new(None),
             in_cargo: std::cell::OnceCell::new(),
             conftest_fixtures: std::cell::OnceCell::new(),
-        }
+        };
+        viewer.show_source = viewer.has_page_made();
+        viewer
     }
 
     /// The identity of what the code view draws: its lines and its fold
@@ -584,7 +740,7 @@ impl Viewer {
                     false => alone.into(),
                 }
             }
-            Some(lang @ ("rust" | "lean" | "javascript" | "typescript" | "tsx"))
+            Some(lang @ ("rust" | "lean" | "latex" | "javascript" | "typescript" | "tsx"))
                 if self.notebook.is_none() =>
             {
                 clew_core::runnables::runnables(lang, &self.source).into()
@@ -686,7 +842,10 @@ impl Viewer {
             .iter()
             .map(|&h| (h, said(&self.lines, h)))
             .collect();
-        self.md = parse_markdown(&self.abs, &self.rel, &source);
+        // (A page made apart stands until it is made again.)
+        if !self.has_page_made() {
+            self.take_page(parse_markdown(&self.abs, &self.rel, &source));
+        }
         self.line_starts = Arc::new(line_starts_of(&source));
         self.source = source;
         self.read_data(!self.awaits_data());
@@ -733,7 +892,10 @@ impl Viewer {
     /// Folds are indentation-derived, so the collapsed set stays valid.
     pub fn set_lines(&mut self, lines: Arc<Vec<HlLine>>) {
         self.max_cols = max_cols_of(&lines);
-        self.folds = folds_of(self.lang_key, &self.source, &lines);
+        Folds {
+            all: self.folds,
+            bodies: self.bodies,
+        } = folds_of(self.lang_key, &self.source, &lines);
         self.fold_header_set = self.folds.iter().map(|&(h, _)| h).collect();
         self.lines = lines;
         self.lines_generation = next_generation();
@@ -1258,6 +1420,9 @@ impl Viewer {
     /// The line (1-based) that best represents "where the reader is":
     /// caret, else selection start, else jump target, else first visible line.
     pub fn current_line(&self, line_height: f32) -> usize {
+        if let Some(line) = self.page_line() {
+            return line;
+        }
         if let Some((line, _)) = self.caret {
             return line + 1;
         }
@@ -1287,6 +1452,13 @@ impl Viewer {
             Some(nl) => rest[..nl].strip_suffix('\r').unwrap_or(&rest[..nl]),
             None => rest,
         })
+    }
+
+    /// The byte of `source` at display column `col` of line `line0`
+    /// (0-based); none past the last line.
+    pub fn byte_at(&self, line0: usize, col: Col) -> Option<usize> {
+        let line = self.source_line(line0)?;
+        Some(self.line_starts[line0] + col.to_offset(line, PositionEncoding::Utf8))
     }
 
     /// Display length (in columns) of line `i`, tabs already expanded.

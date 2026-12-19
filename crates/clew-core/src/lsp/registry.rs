@@ -908,6 +908,138 @@ pub static SERVERS: &[ServerSpec] = &[
         },
     },
     ServerSpec {
+        name: "texlab",
+        version: "5.26.0",
+        languages: &["latex", "bibtex"],
+        args: &[],
+        // It would: latexmk, asked where a project's files are built, reads
+        // the project's `latexmkrc`, which is Perl. Clew gives it no latexmk
+        // to ask (`linerpc::path_for`), and it makes do without.
+        runs_project_code: None,
+        // One server for LaTeX and the bibliographies it cites.
+        source: Source::Download(&[
+            Artifact {
+                platforms: &[Platform::MacArm64],
+                url: "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-aarch64-macos.tar.gz",
+                sha256: Sha256::from_hex(
+                    "af7972ffd230711ba04ada9b69cc32ce9111d9196ba69538062872faefdbee56",
+                ),
+                archive: Archive::TarGz,
+                binary: "texlab",
+            },
+            Artifact {
+                platforms: &[Platform::MacX64],
+                url: "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-x86_64-macos.tar.gz",
+                sha256: Sha256::from_hex(
+                    "6091611f756b28e1a57612b130c196df4b0bb6e22dde5cf5d890578513397daf",
+                ),
+                archive: Archive::TarGz,
+                binary: "texlab",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxArm64],
+                url: "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-aarch64-linux.tar.gz",
+                sha256: Sha256::from_hex(
+                    "a85cdfcd22454b8d8550f4b0f0620c45ab51760f302fac7a12bc18a890f70f8c",
+                ),
+                archive: Archive::TarGz,
+                binary: "texlab",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxX64],
+                url: "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-x86_64-linux.tar.gz",
+                sha256: Sha256::from_hex(
+                    "8697bd5e479d4584b14b7eed5c320c80ec4e1d91ebefbb6801e6bf38e9971300",
+                ),
+                archive: Archive::TarGz,
+                binary: "texlab",
+            },
+            Artifact {
+                platforms: &[Platform::WindowsX64],
+                url: "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-x86_64-windows.zip",
+                sha256: Sha256::from_hex(
+                    "cb028d44c3d2b85d36a2ed52d41a0ff43a341b1f04c500c56c4524c4eb72b316",
+                ),
+                archive: Archive::Zip,
+                binary: "texlab.exe",
+            },
+            Artifact {
+                platforms: &[Platform::WindowsArm64],
+                url: "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-aarch64-windows.zip",
+                sha256: Sha256::from_hex(
+                    "99b215e9a44169eb8d786c33484b963055e1c3dd40f68e14fcc47ae1c84e92c1",
+                ),
+                archive: Archive::Zip,
+                binary: "texlab.exe",
+            },
+        ]),
+    },
+    ServerSpec {
+        name: "tinymist",
+        version: "0.15.14",
+        languages: &["typst"],
+        args: &["lsp"],
+        // Typst's code cannot leave the document: it reads the project's
+        // files and the packages it names, and runs no program.
+        runs_project_code: None,
+        source: Source::Download(&[
+            Artifact {
+                platforms: &[Platform::MacArm64],
+                url: "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-aarch64-apple-darwin.tar.gz",
+                sha256: Sha256::from_hex(
+                    "2fb28a4d3e31e0e5502cb9243561a94f594bfbd6a3caeed0ead71d2fbbc41669",
+                ),
+                archive: Archive::TarGz,
+                binary: "tinymist-aarch64-apple-darwin/tinymist",
+            },
+            Artifact {
+                platforms: &[Platform::MacX64],
+                url: "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-x86_64-apple-darwin.tar.gz",
+                sha256: Sha256::from_hex(
+                    "d95aa2621b6b4f5493a22cbfa901a4d3cc1ca225d80e511fe263fa184f57e68d",
+                ),
+                archive: Archive::TarGz,
+                binary: "tinymist-x86_64-apple-darwin/tinymist",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxArm64],
+                url: "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-aarch64-unknown-linux-gnu.tar.gz",
+                sha256: Sha256::from_hex(
+                    "c08dae2d3eb82259e110024083a45e56e8535abe02603ad5414a30b0acb4f597",
+                ),
+                archive: Archive::TarGz,
+                binary: "tinymist-aarch64-unknown-linux-gnu/tinymist",
+            },
+            Artifact {
+                platforms: &[Platform::LinuxX64],
+                url: "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-x86_64-unknown-linux-gnu.tar.gz",
+                sha256: Sha256::from_hex(
+                    "579f2c647097190906b0bc2a4b6b118331bf461addcb644676fc1d6e0571f7c6",
+                ),
+                archive: Archive::TarGz,
+                binary: "tinymist-x86_64-unknown-linux-gnu/tinymist",
+            },
+            Artifact {
+                platforms: &[Platform::WindowsX64],
+                url: "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-x86_64-pc-windows-msvc.zip",
+                sha256: Sha256::from_hex(
+                    "be57e4a5776ebebc231e9562f67454bf65f77633f5c29951e9c4dba9a83a99d1",
+                ),
+                archive: Archive::Zip,
+                binary: "tinymist.exe",
+            },
+            Artifact {
+                platforms: &[Platform::WindowsArm64],
+                url: "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-aarch64-pc-windows-msvc.zip",
+                sha256: Sha256::from_hex(
+                    "eea7e49a9f1fbfd2026b4da87a097e9d605afa49adf68b694553e15a92f87c41",
+                ),
+                archive: Archive::Zip,
+                binary: "tinymist.exe",
+            },
+        ]),
+    },
+    ServerSpec {
         name: "zls",
         version: "0.16.0",
         languages: &["zig"],
@@ -1168,12 +1300,13 @@ pub fn all() -> &'static [ServerSpec] {
 /// The language whose server reads files of `key`: the key their server
 /// runs under. TypeScript's server reads a project's JavaScript and TSX
 /// too — one server for files that import one another, where each key had
-/// a server, an install prompt and an install of its own — and CSS's reads
-/// SCSS and Less.
+/// a server, an install prompt and an install of its own — CSS's reads
+/// SCSS and Less, and LaTeX's the bibliographies a paper cites.
 pub fn slot_language(key: &str) -> &str {
     match key {
         "tsx" | "javascript" => "typescript",
         "scss" | "less" => "css",
+        "bibtex" => "latex",
         key => key,
     }
 }
@@ -1283,6 +1416,9 @@ mod tests {
         for key in ["css", "scss", "less"] {
             assert_eq!(slot_language(key), "css", "{key}");
         }
+        for key in ["latex", "bibtex"] {
+            assert_eq!(slot_language(key), "latex", "{key}");
+        }
         assert_eq!(slot_language("vue"), "vue");
         assert_eq!(slot_language("python"), "python");
         assert_eq!(
@@ -1313,6 +1449,9 @@ mod tests {
             ("json", ".vscode/settings.json", "jsonc"),
             ("json", "package.json", "json"),
             ("scss", "theme.scss", "scss"),
+            ("latex", "main.tex", "latex"),
+            ("bibtex", "refs.bib", "bibtex"),
+            ("typst", "main.typ", "typst"),
             ("vue", "App.vue", "vue"),
         ] {
             assert_eq!(language_id(key, Path::new(path)), id, "{path}");
@@ -1453,6 +1592,102 @@ mod tests {
                 Archive::TarXz,
                 "zls",
             ),
+            (
+                "texlab",
+                Platform::MacArm64,
+                "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-aarch64-macos.tar.gz",
+                "af7972ffd230711ba04ada9b69cc32ce9111d9196ba69538062872faefdbee56",
+                Archive::TarGz,
+                "texlab",
+            ),
+            (
+                "texlab",
+                Platform::MacX64,
+                "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-x86_64-macos.tar.gz",
+                "6091611f756b28e1a57612b130c196df4b0bb6e22dde5cf5d890578513397daf",
+                Archive::TarGz,
+                "texlab",
+            ),
+            (
+                "texlab",
+                Platform::LinuxArm64,
+                "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-aarch64-linux.tar.gz",
+                "a85cdfcd22454b8d8550f4b0f0620c45ab51760f302fac7a12bc18a890f70f8c",
+                Archive::TarGz,
+                "texlab",
+            ),
+            (
+                "texlab",
+                Platform::LinuxX64,
+                "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-x86_64-linux.tar.gz",
+                "8697bd5e479d4584b14b7eed5c320c80ec4e1d91ebefbb6801e6bf38e9971300",
+                Archive::TarGz,
+                "texlab",
+            ),
+            (
+                "texlab",
+                Platform::WindowsX64,
+                "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-x86_64-windows.zip",
+                "cb028d44c3d2b85d36a2ed52d41a0ff43a341b1f04c500c56c4524c4eb72b316",
+                Archive::Zip,
+                "texlab.exe",
+            ),
+            (
+                "texlab",
+                Platform::WindowsArm64,
+                "https://github.com/latex-lsp/texlab/releases/download/v5.26.0/texlab-aarch64-windows.zip",
+                "99b215e9a44169eb8d786c33484b963055e1c3dd40f68e14fcc47ae1c84e92c1",
+                Archive::Zip,
+                "texlab.exe",
+            ),
+            (
+                "tinymist",
+                Platform::MacArm64,
+                "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-aarch64-apple-darwin.tar.gz",
+                "2fb28a4d3e31e0e5502cb9243561a94f594bfbd6a3caeed0ead71d2fbbc41669",
+                Archive::TarGz,
+                "tinymist-aarch64-apple-darwin/tinymist",
+            ),
+            (
+                "tinymist",
+                Platform::MacX64,
+                "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-x86_64-apple-darwin.tar.gz",
+                "d95aa2621b6b4f5493a22cbfa901a4d3cc1ca225d80e511fe263fa184f57e68d",
+                Archive::TarGz,
+                "tinymist-x86_64-apple-darwin/tinymist",
+            ),
+            (
+                "tinymist",
+                Platform::LinuxArm64,
+                "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-aarch64-unknown-linux-gnu.tar.gz",
+                "c08dae2d3eb82259e110024083a45e56e8535abe02603ad5414a30b0acb4f597",
+                Archive::TarGz,
+                "tinymist-aarch64-unknown-linux-gnu/tinymist",
+            ),
+            (
+                "tinymist",
+                Platform::LinuxX64,
+                "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-x86_64-unknown-linux-gnu.tar.gz",
+                "579f2c647097190906b0bc2a4b6b118331bf461addcb644676fc1d6e0571f7c6",
+                Archive::TarGz,
+                "tinymist-x86_64-unknown-linux-gnu/tinymist",
+            ),
+            (
+                "tinymist",
+                Platform::WindowsX64,
+                "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-x86_64-pc-windows-msvc.zip",
+                "be57e4a5776ebebc231e9562f67454bf65f77633f5c29951e9c4dba9a83a99d1",
+                Archive::Zip,
+                "tinymist.exe",
+            ),
+            (
+                "tinymist",
+                Platform::WindowsArm64,
+                "https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-aarch64-pc-windows-msvc.zip",
+                "eea7e49a9f1fbfd2026b4da87a097e9d605afa49adf68b694553e15a92f87c41",
+                Archive::Zip,
+                "tinymist.exe",
+            ),
         ];
         let mut seen = 0;
         for spec in all() {
@@ -1498,8 +1733,10 @@ mod tests {
                         assert!(a.url.starts_with("https://"), "{}", a.url);
                         // The digest belongs to one release: the URL must name
                         // the pinned version, or they describe different files.
+                        let tag = format!("{}/", spec.version);
                         assert!(
-                            a.url.contains(&format!("/{}/", spec.version)),
+                            a.url.contains(&format!("/{tag}"))
+                                || a.url.contains(&format!("/v{tag}")),
                             "{} does not name version {}",
                             a.url,
                             spec.version

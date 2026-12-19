@@ -287,6 +287,10 @@ pub struct FileContext {
     /// `IQueryable` for `static … Where(this IQueryable<T> q, …)`): the
     /// values whose calls it can be. None for one of a type parameter.
     pub extension_receivers: Vec<(usize, String)>,
+    /// A document's labels, each with the line and the name of the passage
+    /// it names ([`crate::passages::Document::labelled`]): what another
+    /// file's `\ref{thm:main}` or `@thm:main` is of.
+    pub labels: Vec<(String, usize, String)>,
 }
 
 /// The fewest arguments of a Scala definition with no parameter list (`def
@@ -2915,6 +2919,8 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
             _ => Vec::new(),
         },
         extension_receivers,
+        // (A document's are read with its passages.)
+        labels: Vec::new(),
         modules: match lang {
             Lang::Ruby => symbols
                 .iter()
@@ -3902,6 +3908,8 @@ pub struct ProjectCallGraph {
     /// by key ([`ProjectCallGraph::id_of_key`]) read every node, and a view
     /// makes one per stack frame on every draw.
     by_key: HashMap<u64, Vec<usize>>,
+    /// How many of the nodes are a document's ([`Self::passage_count`]).
+    passages: usize,
 }
 
 /// The graph as its nodes say it: the index is theirs, and in no order a
@@ -3938,10 +3946,22 @@ impl ProjectCallGraph {
                 .or_default()
                 .push(i);
         }
+        // A file's nodes stand together: its name is read once.
+        let mut last: Option<(&Path, bool)> = None;
+        let mut passages = 0;
+        for n in &nodes {
+            let document = match last {
+                Some((file, document)) if file == n.file => document,
+                _ => crate::highlight::is_document(&n.file),
+            };
+            last = Some((&n.file, document));
+            passages += usize::from(document);
+        }
         ProjectCallGraph {
             nodes,
             ordinals,
             by_key,
+            passages,
         }
     }
 }
@@ -4092,6 +4112,12 @@ impl FileCalls {
         let source = &*source;
         lang_spec(lang)?;
         let tree = crate::highlight::parse(source, lang)?;
+        if lang.is_document() {
+            let document = crate::passages::read(source, &tree, lang);
+            let (calls, symbols) = (document.calls(source), document.located(source));
+            return FileCalls::of(file.to_path_buf(), lang, calls, &symbols, HashMap::new())
+                .map(|calls| calls.with_context(document.context(source)));
+        }
         let symbols = crate::outline::located_in(&tree, source, lang);
         let calls = calls_in(&tree, source, lang, &symbols);
         // A Lean declaration's is its namespace, read as `analyze` reads it.
@@ -4144,6 +4170,7 @@ impl FileCalls {
             // (A header of macros alone renames the calls of its includers:
             // hiredis's `sdscompat.h`.)
             && self.context.macro_aliases.is_empty()
+            && self.context.labels.is_empty()
     }
 
     /// Assemble from facts already read off the file's tree (see
@@ -6593,8 +6620,35 @@ impl ProjectCallGraph {
             .map(|(alias, of)| (alias.as_str(), of.as_str()))
             .collect();
         let empty_scope: HashSet<PathBuf> = HashSet::new();
-        let mut edges: HashSet<(usize, usize)> = HashSet::new();
+        // What a document's passages refer to, by their labels: no name a
+        // rule below looks up.
+        let mut edges: HashSet<(usize, usize)> = {
+            let targets: Vec<crate::passages::Target> = nodes
+                .iter()
+                .map(|n| crate::passages::Target {
+                    name: &n.name,
+                    kind: &n.kind,
+                    file: &n.file,
+                    line: n.line,
+                })
+                .collect();
+            let mut edges = HashSet::new();
+            let caller = |file: &FileCalls, call: &CallSite| {
+                let caller = call.caller.as_deref()?;
+                let callers = &defs.callers;
+                resolve_caller(callers, &file.file, caller, call.line, &nodes, &file.bodies)
+            };
+            crate::passages::link(&targets, &files, scope, caller, |from, to, _| {
+                if edges.len() < MAX_EDGES {
+                    edges.insert((from, to));
+                }
+            });
+            edges
+        };
         for fc in files {
+            if fc.lang.is_document() {
+                continue;
+            }
             let in_test = is_test_file(&fc.file);
             let direct = scope.get(&fc.file).unwrap_or(&empty_scope);
             // A C or C++ file sees what every header it includes includes,
@@ -10006,7 +10060,10 @@ impl ProjectCallGraph {
     /// edges (the LSP-precise edge set, kept stable across edits by keying on
     /// `(file, name, ordinal)` rather than node index). Edges whose endpoints
     /// aren't in `defs` are dropped. `defs` must be the callable definitions.
-    pub fn graph_from_sym_edges(defs: Vec<Def>, edges: &SymEdges) -> Self {
+    pub fn graph_from_sym_edges<'a>(
+        defs: Vec<Def>,
+        edges: impl IntoIterator<Item = &'a (SymKey, SymKey)>,
+    ) -> Self {
         let keys = Self::keys_of(&defs);
         let idx_edges: HashSet<(usize, usize)> = {
             let mut lookup: HashMap<&SymKey, usize> = HashMap::new();
@@ -10014,20 +10071,56 @@ impl ProjectCallGraph {
                 lookup.entry(k).or_insert(i);
             }
             edges
-                .iter()
+                .into_iter()
                 .filter_map(|(c, e)| Some((*lookup.get(c)?, *lookup.get(e)?)))
                 .collect()
         };
         Self::from_callable_defs(defs, idx_edges)
     }
 
+    /// The part of the graph in the files `of` takes: its nodes as
+    /// definitions, and the calls between them by symbol — what
+    /// [`Self::graph_from_sym_edges`] puts back beside another part.
+    pub fn part(&self, of: impl Fn(&Path) -> bool) -> (Vec<Def>, SymEdges) {
+        let within: Vec<usize> = (0..self.nodes.len())
+            .filter(|&i| of(&self.nodes[i].file))
+            .collect();
+        let edges = within
+            .iter()
+            .flat_map(|&i| self.nodes[i].callees.iter().map(move |&j| (i, j)))
+            .filter(|&(_, j)| of(&self.nodes[j].file))
+            .filter_map(|(i, j)| Some((self.key_of(i)?, self.key_of(j)?)))
+            .collect();
+        let defs = within
+            .iter()
+            .map(|&i| {
+                let n = &self.nodes[i];
+                Def {
+                    name: n.name.clone(),
+                    kind: n.kind.clone(),
+                    file: n.file.clone(),
+                    line: n.line,
+                }
+            })
+            .collect();
+        (defs, edges)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
 
-    /// The functions among the nodes: not the tests that call them.
+    /// The functions among the nodes: not the tests that call them, nor a
+    /// document's passages ([`Self::passage_count`]).
     pub fn function_count(&self) -> usize {
-        self.nodes.iter().filter(|n| !calls_only(&n.kind)).count()
+        let called = self.nodes.iter().filter(|n| !calls_only(&n.kind)).count();
+        called.saturating_sub(self.passages)
+    }
+
+    /// The nodes in the project's documents: their sections and statements,
+    /// and the commands they define.
+    pub fn passage_count(&self) -> usize {
+        self.passages
     }
 
     pub fn node_count(&self) -> usize {
@@ -10086,6 +10179,65 @@ impl ProjectCallGraph {
             callees.sort();
             callees.dedup();
         }
+        out
+    }
+
+    /// What the passages of the project's documents refer to, by the passage
+    /// that refers: the name it writes (`thm:main`), and what that is — each
+    /// once, in the order they are written ([`crate::passages::link`]).
+    /// `files` are those the graph was built from, and `scope` what it was
+    /// built with.
+    pub fn references(
+        &self,
+        files: &[FileCalls],
+        scope: &HashMap<PathBuf, HashSet<PathBuf>>,
+    ) -> HashMap<SymKey, Vec<(String, SymKey)>> {
+        let documents: Vec<&FileCalls> = files.iter().filter(|f| f.lang.is_document()).collect();
+        let mut out: HashMap<SymKey, Vec<(String, SymKey)>> = HashMap::new();
+        if documents.is_empty() {
+            return out;
+        }
+        let targets: Vec<crate::passages::Target> = self
+            .nodes
+            .iter()
+            .map(|n| crate::passages::Target {
+                name: &n.name,
+                kind: &n.kind,
+                file: &n.file,
+                line: n.line,
+            })
+            .collect();
+        let mut callers: HashMap<(&Path, &str), Vec<usize>> = HashMap::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            callers
+                .entry((n.file.as_path(), n.name.as_str()))
+                .or_default()
+                .push(i);
+        }
+        for of_name in callers.values_mut() {
+            of_name.sort_by_key(|&i| self.nodes[i].line);
+        }
+        let caller = |file: &FileCalls, call: &CallSite| {
+            let name = call.caller.as_deref()?;
+            resolve_caller(
+                &callers,
+                &file.file,
+                name,
+                call.line,
+                &self.nodes,
+                &file.bodies,
+            )
+        };
+        let key = |i: usize| {
+            let n = &self.nodes[i];
+            (n.file.clone(), n.name.clone(), self.ordinals[i])
+        };
+        crate::passages::link(&targets, &documents, scope, caller, |from, to, call| {
+            let named = out.entry(key(from)).or_default();
+            if named.iter().all(|(name, _)| *name != call.callee) {
+                named.push((call.callee.clone(), key(to)));
+            }
+        });
         out
     }
 
@@ -12270,6 +12422,8 @@ fn lang_spec(lang: Lang) -> Option<LangSpec> {
             ],
             &["call_expression"],
         ),
+        // What a document refers to is its calls ([`crate::passages`]).
+        Lang::Latex | Lang::Bibtex | Lang::Typst => spec(&[], &[]),
     })
 }
 
@@ -12302,6 +12456,9 @@ pub fn calls_of(source: &str, lang: &str) -> Vec<CallSite> {
 pub fn calls_in(tree: &Tree, source: &str, lang: Lang, symbols: &[Located]) -> Vec<CallSite> {
     if lang == Lang::Lean {
         return crate::lean::calls(source, symbols);
+    }
+    if lang.is_document() {
+        return crate::passages::read(source, tree, lang).calls(source);
     }
     // Dafny's are read off its tree by a reader of its own: a name there
     // is looked up by module, not by file ([`crate::dafny`]).
@@ -21296,6 +21453,10 @@ pub fn owners_in(
     lang: Lang,
     symbols: &[Located],
 ) -> HashMap<usize, String> {
+    // (A passage is no section's member: the same title is in many.)
+    if lang.is_document() {
+        return HashMap::new();
+    }
     let root = tree.root_node();
     symbols
         .iter()
@@ -21782,7 +21943,7 @@ fn include_closure(
 const MAX_CANDIDATES: usize = 64;
 
 /// Most edges a graph holds: past it, further calls are left out.
-const MAX_EDGES: usize = 2_000_000;
+pub(crate) const MAX_EDGES: usize = 2_000_000;
 
 /// Resolve a call to the project definitions it plausibly refers to, narrowing
 /// by scope so a name isn't sprayed across every same-named definition:
@@ -22907,6 +23068,7 @@ fn is_builtin(lang: Lang, name: &str) -> bool {
         | Lang::Solidity => false,
         Lang::Lua => crate::lua::BUILTINS.contains(&name),
         Lang::Swift => crate::swift::is_builtin(name),
+        Lang::Latex | Lang::Bibtex | Lang::Typst => false,
     }
 }
 

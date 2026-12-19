@@ -1,5 +1,6 @@
-//! The weak spots page (see `app::weakspots`): the functions that ask for
-//! attention first, each with why, a way to its code and a question to Ask.
+//! The weak spots page (see `app::weakspots`): the functions — and a
+//! document's passages — that ask for attention first, each with why, a way
+//! to its code and a question to Ask.
 
 use super::*;
 // Explicit macro imports shadow the glob from `super`, disambiguating
@@ -57,6 +58,12 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
                 "holds writes to a table while it works, {n} times",
                 n
             ),
+            Risk::UndefinedReference => {
+                trn!("1 undefined reference", "{n} undefined references", n)
+            }
+            Risk::UndefinedCitation => trn!("1 undefined citation", "{n} undefined citations", n),
+            Risk::DuplicateLabel => trn!("1 duplicate label", "{n} duplicate labels", n),
+            Risk::DuplicateWork => trn!("1 duplicate entry", "{n} duplicate entries", n),
         },
         Reason::Swallowed(n) => trn!("swallows 1 error", "swallows {n} errors", n),
         Reason::Marked(n) => trn!("1 TODO or FIXME", "{n} TODOs or FIXMEs", n),
@@ -66,15 +73,22 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
 
 /// What a spot is called: its function's name; for the rest of a file,
 /// its notes when they are all it has, else the code outside any function
-/// (a template's raw HTML, a file-wide `@ts-nocheck`, a loose `sorry`).
+/// (a template's raw HTML, a file-wide `@ts-nocheck`, a loose `sorry`), or
+/// the text outside any section.
 pub(crate) fn spot_name(spot: &clew_core::weakspots::Spot) -> String {
     if !spot.name.is_empty() {
         return spot.name.clone();
     }
-    match only_notes(spot) {
-        true => tr!("notes in the file").to_string(),
-        false => tr!("code outside any function").to_string(),
+    match (only_notes(spot), of_a_document(spot)) {
+        (true, _) => tr!("notes in the file").to_string(),
+        (false, true) => tr!("text outside any section").to_string(),
+        (false, false) => tr!("code outside any function").to_string(),
     }
+}
+
+/// Whether a spot is of a text: a paper's section, not a program's function.
+pub(crate) fn of_a_document(spot: &clew_core::weakspots::Spot) -> bool {
+    crate::highlight::is_document(std::path::Path::new(&spot.rel))
 }
 
 /// Whether all a file's spot says is that notes were left in it.
@@ -158,11 +172,14 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
     for (i, spot) in spots.iter().enumerate() {
         let name = spot_name(spot);
         // A function's name is in the code's letters; what stands in for
-        // one ("notes in the file") is the page's own words, in its own.
-        let name_font = if spot.name.is_empty() {
-            crate::fonts::UI
-        } else {
+        // one ("notes in the file") is the page's own words, in its own,
+        // and so is a section's title.
+        let file = std::path::Path::new(&spot.rel);
+        let named = !spot.name.is_empty() && super::panes::named_in_code(file, &spot.kind);
+        let name_font = if named {
             crate::fonts::CODE
+        } else {
+            crate::fonts::UI
         };
         let place = format!("{}:{}", spot.rel, spot.line);
         let chips = Row::with_children(spot.reasons.iter().map(|r| {

@@ -52,6 +52,7 @@ impl App {
                 ),
             )
         };
+        let system = self.about_the_project(system);
         let seq = self.begin_walkthrough_generation(scope.clone());
         self.status = if guide {
             tr!("Writing the reading guide…")
@@ -64,7 +65,7 @@ impl App {
         Task::perform(
             async move {
                 let resp = ai
-                    .complete(cfg, crate::app::usage::WALKTHROUGH, system, prompt, 4096)
+                    .complete(cfg, crate::app::usage::WALKTHROUGH, &system, prompt, 4096)
                     .await?;
                 let mut wt = walkthrough::parse(&resp)?;
                 if guide {
@@ -345,7 +346,7 @@ impl App {
                                         | "view"
                                         | "theorem"
                                         | "inductive"
-                                )
+                                ) || clew_core::passages::has_text(&s.kind)
                             }) {
                                 changed_text.push_str(&format!(
                                     "    {} {} @ L{}\n",
@@ -1147,9 +1148,18 @@ impl App {
         c.push_str("Structure (files, each with a short summary of its role):\n");
         c.push_str(&inputs.structure);
         if !inputs.entry_points.is_empty() {
-            c.push_str("\nEntry points:\n");
+            c.push_str(match inputs.of_texts {
+                true => "\nDocuments:\n",
+                false => "\nEntry points:\n",
+            });
             for e in &inputs.entry_points {
                 c.push_str(&format!("- {e}\n"));
+            }
+        }
+        if inputs.of_texts && !inputs.call_paths.is_empty() {
+            c.push_str("\nThe text in the order it is read:\n");
+            for file in &inputs.call_paths {
+                c.push_str(&format!("- {file}\n"));
             }
         }
         c.push_str("\nSymbols per file — anchor steps to these exact paths and names:\n");
@@ -1172,7 +1182,7 @@ impl App {
                             | "view"
                             | "theorem"
                             | "inductive"
-                    )
+                    ) || clew_core::passages::has_text(&s.kind)
                 })
                 .map(|s| s.name.as_str())
                 .take(40)

@@ -1,6 +1,7 @@
 //! Code/markdown panes, time-travel & diff views, outline, find bar.
 
 use super::*;
+use crate::app::debug::has_debugger;
 // Explicit macro imports shadow the glob from `super`, disambiguating
 // iced's column!/row! from the prelude macros of the same name.
 use iced::widget::{column, row};
@@ -39,6 +40,9 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
                 // What it is shown as is known in a moment: its text, drawn
                 // until then, came and went.
                 space().width(Fill).height(Fill).into()
+            } else if v.awaits_page() {
+                // Read as its page, which is there in a moment.
+                super::late::working(&v.abs)
             } else if let Some(data) = v.shows_data() {
                 // Rows and columns, or a tree of what it holds.
                 super::data::data_pane(app, pane, v, data)
@@ -357,7 +361,7 @@ pub(crate) fn time_travel_bar_clear(app: &App) -> f32 {
     // The bar's own right edge: the sheet's, or — in a split, where the
     // left half may hold the session — that half's. Measured from the
     // window's edge, a card nowhere near the left half took its slider.
-    let right = app.window_width - super::toolbar::STRIP_W - margin;
+    let right = super::sheet::sheet_content_right(app.window_width) - margin;
     let right = if app.proj.split && app.proj.active == 0 {
         let left = super::sheet::sheet_content_left(app);
         left + ((right - left - 1.0) / 2.0).max(0.0)
@@ -375,8 +379,7 @@ pub(crate) fn pane_width(app: &App) -> f32 {
     } else {
         0.0
     };
-    let right = app.window_width - super::toolbar::STRIP_W - margin;
-    let whole = (right - super::sheet::sheet_content_left(app)).max(0.0);
+    let whole = (super::sheet::sheet_room(app) - margin).max(0.0);
     if app.proj.split {
         ((whole - 1.0) / 2.0).max(0.0)
     } else {
@@ -472,9 +475,11 @@ pub(crate) fn time_travel_bar(tt: &TimeTravel, clear: f32, room: f32) -> Element
     .width(Fill);
 
     // Named as code reads: "checkout()", "class Order" — not "fn checkout".
+    // A document's passage by its name alone.
     let scope_label = match &tt.scope {
         TimeScope::Symbol { name, kind, .. } => match kind.as_str() {
-            "function" | "method" => format!("{name}()"),
+            kind if clew_core::passages::is_passage(kind) => name.clone(),
+            "function" | "method" => crate::app::explain::called_said(&tt.abs, name),
             _ => format!("{kind} {name}"),
         },
         TimeScope::File => tr!("whole file").to_string(),
@@ -1093,7 +1098,7 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
         .spacing(6)
         .align_y(iced::Center),
     )
-    .padding(6)
+    .padding(FIND_BAR_PAD)
     .style(theme::modal_panel);
 
     // At the right of its row over the code, on the sheet. Its panel takes
@@ -1103,9 +1108,9 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .align_x(iced::alignment::Horizontal::Right)
         .padding(Padding {
-            top: 6.0,
+            top: FIND_BAR_ROOM,
             right: 16.0,
-            bottom: 6.0,
+            bottom: FIND_BAR_ROOM,
             left: 0.0,
         })
         .style(theme::on_sheet)
@@ -1119,6 +1124,10 @@ const FIND_OPTION_SIDE: f32 = 30.0;
 /// it was before it had a mark, with room for the mark and the gap after
 /// it added.
 const FIND_FIELD_H: f32 = 30.0;
+/// The room the find bar's panel keeps round its controls, and over and
+/// under itself.
+const FIND_BAR_PAD: f32 = 6.0;
+const FIND_BAR_ROOM: f32 = 6.0;
 const FIND_FIELD_W: f32 = 190.0 + 13.0 + 8.0;
 /// The slot the find bar's count ("1/3") is set at the end of.
 const FIND_COUNT_W: f32 = 46.0;
@@ -1408,25 +1417,35 @@ const MARK_SVG: &[u8] = include_bytes!("../../assets/icon/mark.svg");
 pub(crate) fn markdown_pane<'a>(
     app: &'a App,
     pane: usize,
-    v: &Viewer,
+    v: &'a Viewer,
     doc: &'a crate::editor::mddoc::Doc,
 ) -> Element<'a, Message> {
-    let page = super::document::document(app, doc);
+    let read_in = super::spots::InPane {
+        pane,
+        seen: &v.page.seen,
+        gone_to: v.target_line.and(v.page.gone_to),
+    };
+    let page = super::document::document_in(app, doc, Some(read_in));
     // A file of formulas just opened: held back the moment they take to
     // typeset, so the page is not drawn with gaps and then again with
     // its formulas. One read again with a formula more is drawn as it is.
-    let page = if app.doc_math.mostly_coming(doc) {
+    let page = if app.formulas.mostly_coming(doc) {
         super::late::late(&v.abs, page)
     } else {
         page
     };
+    // Scrolled by the reader, it goes nowhere by itself any more.
+    let goes = v.page.goal.is_some() || v.page.turned.is_some();
+    let report = reader_scroll_report(app, pane, &v.abs)
+        .or_else(|| goes.then_some(Message::Editor(EditorMsg::ReaderScrolled(pane))));
     mouse_area(reader_scroll(
         scrollable(page)
+            .id(doc_scroll_id(pane))
             .width(Fill)
             .height(Fill)
             .direction(thin_scroll())
             .style(theme::overlay_scrollbar),
-        reader_scroll_report(app, pane, &v.abs),
+        report,
     ))
     .on_press(Message::Editor(EditorMsg::PaneFocused(pane)))
     .into()
@@ -1509,12 +1528,10 @@ pub(crate) fn code_pane<'a>(app: &'a App, pane: usize, v: &'a Viewer) -> Element
     .selection(v.selection_ordered())
     .cursor(cursor)
     .jump_labels(app.code_jump_labels(pane, v))
-    .reading_line(
-        (pane == app.proj.active)
-            .then_some(v.caret)
-            .flatten()
-            .map(|(line, _)| line),
-    )
+    .reading_line(match pane == app.proj.active {
+        true => v.caret.map(|(line, _)| line),
+        false => app.word_beside(pane).map(|(line, _)| line),
+    })
     .highlights(app.code_highlights(pane, v))
     .sticky(app.sticky_headers(v))
     .bookmarks(marked)
@@ -1552,12 +1569,13 @@ pub(crate) fn code_pane<'a>(app: &'a App, pane: usize, v: &'a Viewer) -> Element
     .folds(v.visible_rows(), &v.fold_header_set, &v.collapsed)
     .on_drag_scroll(move |by| Message::Editor(EditorMsg::DragScrolled { pane, by }))
     .on_fold(move |line| Message::Editor(EditorMsg::FoldToggle { pane, line }))
-    .on_breakpoint(move |line| {
+    // (Only where a debugger would stop at one.)
+    .on_breakpoint(has_debugger(v.lang_key).then_some(move |line| {
         Message::Debug(DebugMsg::BreakpointToggle {
             path: v.abs.clone(),
             line,
         })
-    })
+    }))
     // A ▶ on each line something runs from: a click offers Run and Debug.
     .run_marks(app.run_marks(v), move |line, at| {
         Message::Hover(HoverMsg::RunMarkClicked {
@@ -1642,6 +1660,19 @@ pub(crate) fn code_pane<'a>(app: &'a App, pane: usize, v: &'a Viewer) -> Element
 
 /// Room above the code's first line.
 const CODE_TOP_PAD: f32 = 6.0;
+
+/// What stands over the first line of `pane`'s code, from the top of its
+/// pane: its tab, in a split, the find bar, where it is open, and the room
+/// above the line.
+pub(crate) fn over_the_code(app: &App, pane: usize) -> f32 {
+    // The tab between its two lines, with its room over and under it.
+    let tab = super::chrome::TAB_H + 2.0 * PANE_TAB_PAD_Y + 2.0;
+    let tab = if app.proj.split { tab } else { 0.0 };
+    let found = app.proj.find.open && pane == app.proj.active;
+    let find = FIND_FIELD_H + 2.0 * FIND_BAR_PAD + 2.0 * FIND_BAR_ROOM;
+    let find = if found { find } else { 0.0 };
+    tab + find + CODE_TOP_PAD
+}
 
 // ---------------------------------------------------------------- outline
 
@@ -1893,10 +1924,7 @@ fn margin_notes(app: &App) -> Element<'_, Message> {
             .filter_map(|(sym, explained)| Some(explained.as_ref()?.node(&v.abs, &sym.name)))
             .any(|node| app.proj.explain.cache.contains_key(&node));
         if !any_note {
-            return compact_empty_state(
-                Glyph::Explanations,
-                tr!("Move the Cursor Into a Function"),
-            );
+            return compact_empty_state(Glyph::Explanations, into_a_function(Some(&v.abs)));
         }
         return notes_beside_code(app, v, None, explained);
     };
@@ -2078,6 +2106,7 @@ fn notes_beside_code<'a>(
                     },
                     container(plain_note(
                         sym.name.clone(),
+                        named_in_code(&v.abs, &sym.kind),
                         meta,
                         summary,
                         sym.line,
@@ -2123,12 +2152,14 @@ fn notes_beside_code<'a>(
 const MARGIN_GATHER_W: f32 = 320.0;
 
 /// Whether the active pane shows something else in `v`'s code's place —
-/// its diff, Time Travel, or what it holds as data — as [`pane_view`]
-/// decides.
+/// its diff, Time Travel, what it holds as data, or its page — as
+/// [`pane_view`] decides.
 fn code_replaced(app: &App, v: &Viewer) -> bool {
     time_travel_on_screen(app).is_some()
         || app.proj.diff.as_ref().is_some_and(|d| d.abs == v.abs)
         || v.shows_data().is_some()
+        || v.shows_page().is_some()
+        || v.awaits_page()
 }
 
 /// A note's head: the name it is about (as code, for a function) and what
@@ -2155,7 +2186,7 @@ fn note_head<'a>(
         };
     let shown = super::steady::cut(
         &name,
-        (room - meta_w - 8.0).max(0.0),
+        (room - meta_w - HEAD_GAP).max(0.0),
         NOTE_NAME_SIZE,
         name_font,
     );
@@ -2198,12 +2229,16 @@ fn note_head<'a>(
         None => meta_text.into(),
     };
     // Each in its face's own line height, as the design sets the head: the
-    // row as tall as the taller, the two on one baseline.
+    // row as tall as the taller, the two on one baseline. (The name is cut
+    // to leave the gap: one of the row's own on either side of the filler
+    // was two, and pushed the words at the right past the note's padding.)
     row![note_name(shown, code, raised), space().width(Fill), meta,]
-        .spacing(8)
         .align_y(iced::Center)
         .into()
 }
+
+/// The least room between a note's name and what it is, at the right.
+const HEAD_GAP: f32 = 8.0;
 
 /// The name a note is about, as every note's head sets it — the margin's
 /// notes, the raised card and a ⌘-clicked file's or folder's card alike: a
@@ -2225,6 +2260,18 @@ pub(crate) fn note_name<'a>(shown: String, code: bool, raised: bool) -> iced::wi
             theme::fg_muted()
         })
         .wrapping(Wrapping::None)
+}
+
+/// Whether a symbol of `kind` in `file` is called by a name of the code: not
+/// a document's section or statement, whose name is its heading's words.
+pub(crate) fn named_in_code(file: &std::path::Path, kind: &str) -> bool {
+    use clew_core::passages;
+    match kind {
+        passages::kind::WORK => true,
+        // (Lean's are declared by a name.)
+        passages::kind::THEOREM => !crate::highlight::is_document(file),
+        kind => !passages::is_passage(kind),
+    }
 }
 
 /// The face a note's name is set in: a function's as code.
@@ -2260,6 +2307,7 @@ const NOTE_NAME_SIZE: f32 = ts::BODY;
 /// click away from the function itself.
 fn plain_note<'a>(
     name: String,
+    code: bool,
     meta: String,
     summary: String,
     line: usize,
@@ -2279,7 +2327,7 @@ fn plain_note<'a>(
     );
     button(
         column![
-            note_head(name.clone(), meta, true, false, room, None),
+            note_head(name.clone(), meta, code, false, room, None),
             text(summary)
                 .size(super::explain_view::NOTE_SIZE)
                 .line_height(super::explain_view::NOTE_LINE_HEIGHT)
@@ -2322,6 +2370,8 @@ pub(crate) enum Leaning {
     /// The functions that call it, when their call sites are not known
     /// here (a remote project's graph comes without them).
     Callers(usize),
+    /// The passages of a document that refer to it.
+    Places(usize),
 }
 
 impl Leaning {
@@ -2347,6 +2397,8 @@ impl Leaning {
             )
             .to_string(),
             Leaning::References { callers: n, .. } | Leaning::Callers(n) => callers(n),
+            Leaning::Places(0) => tr!("No uses").to_string(),
+            Leaning::Places(n) => trn!("1 use", "{n} uses", n),
         }
     }
 }
@@ -2366,6 +2418,9 @@ pub(crate) fn leaning_on(
     let callers = g.callers_of(id);
     // Counted as the Calls tab lists them: each caller once.
     let caller_count = callers.len();
+    if crate::highlight::is_document(file) {
+        return Some(Leaning::Places(caller_count));
+    }
     // Their call sites, by the caller's file and name: call sites say which
     // function they are in by its name alone, so two callers of one name in
     // one file would count each other's calls.
@@ -2502,7 +2557,8 @@ fn active_note<'a>(
     back: Option<(bool, usize)>,
 ) -> Element<'a, Message> {
     use crate::explain::As;
-    let code = matches!(of, NoteOf::Symbol { .. });
+    let code = matches!(of, NoteOf::Symbol { sym, .. }
+        if app.active_viewer().is_some_and(|v| named_in_code(&v.abs, &sym.kind)));
     // The file's history on its way (its blame being read): the History
     // action is held back until its date comes. "History" turned into the
     // date a moment later, at every file opened.
@@ -2781,8 +2837,9 @@ fn active_note<'a>(
 }
 
 /// What Ask is asked about the symbol `name` of the file `rel`: of a
-/// function, what it does; of a theorem, what it says; of a type — or an
-/// instance, an axiom — what it is for.
+/// function, what it does; of a theorem, what it says; of a document's
+/// section, what it is there for; of a type — or an instance, an axiom —
+/// what it is for.
 pub(crate) fn ask_about(
     name: &str,
     rel: &str,
@@ -2793,6 +2850,16 @@ pub(crate) fn ask_about(
     match explained {
         As::Function(_) if kind == "theorem" => tr!(
             "What does `{name}` in {file} state, and how does its proof work?",
+            name = name,
+            file = rel
+        ),
+        As::Function(_) if kind == clew_core::passages::kind::DEFINITION => tr!(
+            "What does `{name}` in {file} define, and what is it used for?",
+            name = name,
+            file = rel
+        ),
+        As::Function(_) if clew_core::passages::is_passage(kind) => tr!(
+            "What does `{name}` in {file} say, and what part does it play in the whole?",
             name = name,
             file = rel
         ),
@@ -2812,6 +2879,7 @@ pub(crate) fn ask_about(
 /// A symbol's kind as a note's head says it: in words, not the outline's
 /// "fn" — Lean's by what Lean calls them.
 pub(crate) fn kind_in_words(lang: Option<&str>, kind: &str) -> &'static str {
+    use clew_core::passages;
     let lean = lang == Some("lean");
     match kind {
         "method" => tr!("method"),
@@ -2835,6 +2903,24 @@ pub(crate) fn kind_in_words(lang: Option<&str>, kind: &str) -> &'static str {
         "macro" if lean => tr!("notation"),
         "macro" => tr!("macro"),
         "trigger" => tr!("trigger"),
+        passages::kind::HEADING => tr!("section"),
+        passages::kind::DEFINITION => tr!("definition"),
+        passages::kind::ASSUMPTION => tr!("assumption"),
+        passages::kind::EXAMPLE => tr!("example"),
+        passages::kind::REMARK => tr!("remark"),
+        passages::kind::EXERCISE => tr!("exercise"),
+        passages::kind::PROOF => tr!("proof"),
+        passages::kind::ALGORITHM => tr!("algorithm"),
+        passages::kind::SLIDE => tr!("slide"),
+        passages::kind::FIGURE => tr!("figure"),
+        passages::kind::TABLE => tr!("table"),
+        passages::kind::LISTING => tr!("listing"),
+        passages::kind::EQUATION => tr!("equation"),
+        passages::kind::WORK => tr!("cited work"),
+        passages::kind::ENVIRONMENT => tr!("environment"),
+        // What a LaTeX file defines is called with a backslash, and known
+        // as a command.
+        "function" if lang == Some("latex") => tr!("command"),
         "impl" | "extension" | "module" => {
             match clew_core::outline::block_word(lang.unwrap_or_default(), kind) {
                 "extension" => tr!("extension"),
@@ -2989,26 +3075,47 @@ const NOTE_ACTION_SIZE: f32 = ts::BODY;
 const NOTE_ACTION_H: f32 = 26.0;
 pub(crate) const NOTE_ACTION_PAD_X: f32 = 7.0;
 
+/// What the margin tells the reader to do to have something to show: in a
+/// document, whose parts are sections, not "a function".
+pub(crate) fn into_a_function(file: Option<&std::path::Path>) -> &'static str {
+    if file.is_some_and(crate::highlight::is_document) {
+        tr!("Move the Cursor Into a Section")
+    } else {
+        tr!("Move the Cursor Into a Function")
+    }
+}
+
 /// The margin's Calls: who calls the function the caret is in, and what it
 /// calls — each a jump — or what to do to see them.
 fn margin_calls(app: &App) -> Element<'_, Message> {
     use crate::explain::Node;
-    let node = app
-        .proj
-        .explain
-        .view
-        .as_ref()
-        .filter(|n| matches!(n, Node::Function { .. }));
+    // A figure, a formula, a cited work has no explanation of its own, and
+    // is what a reader asks of a paper: where it is referred to.
+    let item = app.caret_item_node();
+    let node = item.as_ref().or_else(|| {
+        app.proj
+            .explain
+            .view
+            .as_ref()
+            .filter(|n| matches!(n, Node::Function { .. }))
+    });
     // Each of its empty states under the tab's own icon.
     let Some(node) = node else {
-        return compact_empty_state(Glyph::Network, tr!("Move the Cursor Into a Function"));
+        let file = app.active_viewer().map(|v| v.abs.as_path());
+        return compact_empty_state(Glyph::Network, into_a_function(file));
     };
     let rows = call_flow_rows(app, node);
     // Nothing calls it and it calls nothing — or the graph does not have
     // it: said. The tab was blank but for "Open the Call Hierarchy", which
     // opened a hierarchy as empty.
     if rows.is_empty() {
-        return compact_empty_state(Glyph::Network, tr!("No Calls"));
+        let document =
+            matches!(node, Node::Function { file, .. } if crate::highlight::is_document(file));
+        let none = match document {
+            true => tr!("No References"),
+            false => tr!("No Calls"),
+        };
+        return compact_empty_state(Glyph::Network, none);
     }
     let known = matches!(
         node,
@@ -3642,6 +3749,7 @@ fn margin_history(app: &App) -> Element<'_, Message> {
     let mut rows = Column::new().spacing(2);
     // Short names, for a margin's width: "This Function Through Time" and
     // "History of This File" ran most of the way across it.
+    let travel_said = crate::i18n::lookup(app.travel_scope_name());
     rows = rows.push(margin_action(
         if travel.is_some() {
             glyph::icon(Glyph::TimeTravel, theme::fg_muted(), 14.0)
@@ -3653,8 +3761,8 @@ fn margin_history(app: &App) -> Element<'_, Message> {
                 super::toolbar::DISABLED_OPACITY,
             )
         },
-        tr!("Travel Function"),
-        tr!("Travel Function"),
+        travel_said,
+        travel_said,
         travel,
     ));
     // All of the file's commits, in the History view: beyond the margin's
@@ -4031,7 +4139,7 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
                 ),
                 crate::app::OutlineEntry::Symbol { index, .. } => {
                     let symbol = &v.symbols[index];
-                    let read = crate::notes::is_read_through(&symbol.kind);
+                    let read = crate::notes::is_read_through(&symbol.kind, &symbol.name);
                     let fits = match filter {
                         ReadFilter::All => true,
                         ReadFilter::ToDo => read && !ticked(index),
@@ -4121,7 +4229,7 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
             name: std::borrow::Cow::Borrowed(symbol.name.as_str()),
             kind: shown_kind(&v.symbols, index),
             depth,
-            read_through: crate::notes::is_read_through(&symbol.kind),
+            read_through: crate::notes::is_read_through(&symbol.kind, &symbol.name),
             understood: ticked(index),
             is_current,
             tick: Message::Reading(ReadingMsg::NoteToggleUnderstood {

@@ -157,11 +157,13 @@ impl App {
             rebinding: None,
             keymap_notice: None,
             show_inlay_hints: view_pref(VIEW_INLAY_HINTS, true),
+            sync_pdf: view_pref(VIEW_SYNC_PDF, true),
             show_lean_math: view_pref(VIEW_LEAN_MATH, true),
             lean_math: Default::default(),
-            doc_math: Default::default(),
+            formulas: Default::default(),
             show_minimap: view_pref(VIEW_MINIMAP, false),
             data_forms: HashMap::new(),
+            read_as_pages: HashSet::new(),
             show_inline_blame: view_pref(VIEW_BLAME, false),
             show_indent_guides: view_pref(VIEW_INDENT_GUIDES, false),
             peek_on_rest: view_pref(VIEW_PEEK_ON_REST, false),
@@ -1316,6 +1318,7 @@ pub(crate) const STATUS_LIFETIME: std::time::Duration = std::time::Duration::fro
 const STATUS_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub(crate) const VIEW_INLAY_HINTS: &str = "view_inlay_hints";
+pub(crate) const VIEW_SYNC_PDF: &str = "view_sync_pdf";
 pub(crate) const VIEW_LEAN_MATH: &str = "view_lean_math";
 pub(crate) const VIEW_MINIMAP: &str = "view_minimap";
 pub(crate) const VIEW_BLAME: &str = "view_inline_blame";
@@ -1382,6 +1385,7 @@ pub(crate) struct Shared {
     pub indent_guides: bool,
     pub peek_on_rest: bool,
     pub inlay_hints: bool,
+    pub sync_pdf: bool,
     pub lean_math: bool,
     pub keep_fresh: bool,
     pub suggest_questions: bool,
@@ -1397,6 +1401,7 @@ impl App {
             indent_guides: self.show_indent_guides,
             peek_on_rest: self.peek_on_rest,
             inlay_hints: self.show_inlay_hints,
+            sync_pdf: self.sync_pdf,
             lean_math: self.show_lean_math,
             keep_fresh: self.keep_explanations_fresh,
             suggest_questions: self.suggest_questions,
@@ -1412,6 +1417,7 @@ impl App {
         self.show_indent_guides = shared.indent_guides;
         self.peek_on_rest = shared.peek_on_rest;
         self.show_inlay_hints = shared.inlay_hints;
+        self.sync_pdf = shared.sync_pdf;
         self.show_lean_math = shared.lean_math;
         self.keep_explanations_fresh = shared.keep_fresh;
         self.suggest_questions = shared.suggest_questions;
@@ -1449,6 +1455,10 @@ impl App {
             (
                 mine.inlay_hints != shared.inlay_hints,
                 Message::Lsp(LspMsg::ToggleInlayHints),
+            ),
+            (
+                mine.sync_pdf != shared.sync_pdf,
+                Message::Editor(EditorMsg::Sync(SyncMsg::Keep(shared.sync_pdf))),
             ),
             (
                 mine.lean_math != shared.lean_math,

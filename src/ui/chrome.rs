@@ -302,6 +302,9 @@ const TAB_PAD_Y: f32 = 2.0;
 const TAB_GAP: f32 = 5.0;
 const TAB_CLOSE: f32 = 10.0;
 const TAB_CLOSE_PAD: f32 = 3.0;
+/// How tall one is: its ×, the tallest thing in it, with the room over and
+/// under that.
+pub(crate) const TAB_H: f32 = TAB_CLOSE + 2.0 * TAB_CLOSE_PAD + 2.0 * TAB_PAD_Y;
 
 /// What a [`closable_tab`] is wide beside its words: its icon's box, its
 /// ×, and the room round and between them.

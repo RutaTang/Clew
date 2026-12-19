@@ -147,6 +147,11 @@ fn icon_of(name: &str) -> (char, Option<u32>) {
         "sh" | "bash" | "zsh" | "fish" => ('\u{e795}', Some(0x98c379)),
         "sql" | "pgsql" => ('\u{f1c0}', Some(0xe38c00)),
         "lean" => ('\u{f0627}', Some(0x8b7cf0)),
+        "tex" | "ltx" | "latex" | "sty" | "cls" | "dtx" | "ins" | "tikz" => {
+            ('\u{e69b}', Some(0x86a845))
+        }
+        "bib" | "bbl" => ('\u{f02d}', Some(0xc2a06a)),
+        "typ" => ('\u{f37f}', Some(0x2b9fae)),
         "lock" => ('\u{f023}', None),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" => ('\u{f1c5}', Some(0xb07be0)),
         "svg" => ('\u{f1c5}', Some(0xe0a03c)),
@@ -199,6 +204,9 @@ mod tests {
             "a.lean",
             "a.lua",
             "a.sol",
+            "a.tex",
+            "a.bib",
+            "a.typ",
             "a.png",
             "a.svg",
             "a.pdf",

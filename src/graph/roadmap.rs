@@ -13,12 +13,16 @@
 //! ([`Map::planned`], from `crate::roadplan`): then in the route's stages,
 //! and drawn along them — each road from what is read first to what is
 //! read after, each stop with how much it matters and why.
+//!
+//! A text's level is read as its author wrote it ([`as_written`]) until
+//! then, and runs as a text does whatever the route ([`Map::by_order`],
+//! [`Map::by_sections`]): a road from each stop to the one after it.
 
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::architecture;
+use crate::architecture::{self, Role};
 use crate::archlevel::{self, Band, Edge, Facts, Frame, Level, Subject, What};
 
 /// One step into the roadmap, from the level before.
@@ -121,7 +125,8 @@ impl Stop {
 /// it, and its stops in the order they are read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Stage {
-    /// Its name; none: what the plan left out, read last.
+    /// Its name; none: what the plan left out, read last, and a text's
+    /// with no part of the book over it.
     pub name: String,
     pub stops: Vec<usize>,
 }
@@ -165,7 +170,8 @@ pub struct Map {
     /// The roads, each from what uses to what it uses: none leads back,
     /// and none says what two others say already (a → c where a → b → c).
     /// On a route planned, each joins two stops one of which uses the
-    /// other, from the one read first to the one read after it.
+    /// other, from the one read first to the one read after it. A text's
+    /// lead from each stop to the next; what it uses besides stands aside.
     pub roads: Vec<Edge>,
     /// What each stop uses, as the code says it: what the roads are drawn
     /// from, again where a route is planned.
@@ -174,7 +180,8 @@ pub struct Map {
     /// ([`Map::as_the_code_leads`]).
     led: Vec<Edge>,
     /// The stops in rows, top to bottom: each a row under the lowest of
-    /// what leads to it. On a route planned, a row for each stage of it.
+    /// what leads to it. On a route planned, a row for each stage of it; a
+    /// text's, the lines it runs in.
     pub rows: Vec<Vec<usize>>,
     /// Which part of the level each stop is of ([`Zone`]): a line of the
     /// map holds stops of one part.
@@ -186,6 +193,25 @@ pub struct Map {
     /// The route planned over it, in stages; none: read as the roads
     /// lead.
     pub stages: Vec<Stage>,
+    /// What its lines follow: the roads, or the way a text runs.
+    pub drawn: Drawn,
+    /// The order the author of a text wrote its stops in, whatever the
+    /// route; none of code.
+    pub written: Vec<usize>,
+}
+
+/// What the lines of a map follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Drawn {
+    /// Its roads: a stop stands under what leads to it.
+    #[default]
+    ByRoads,
+    /// The order it is read in, line after line as a text runs
+    /// ([`Map::by_order`]).
+    InOrder,
+    /// So too, each section's own card before what the section holds
+    /// ([`Map::by_sections`]).
+    BySections,
 }
 
 /// The parts of a level, in the order they are read and drawn in.
@@ -279,6 +305,8 @@ impl Map {
             zone,
             order,
             stages: Vec::new(),
+            drawn: Drawn::ByRoads,
+            written: Vec::new(),
         }
     }
 
@@ -347,6 +375,110 @@ impl Map {
         self
     }
 
+    /// The map of what one file of a text holds, read by `route`, a stage
+    /// for each of its sections: a road from one section to the next, and
+    /// from each stop to the next in its section. What refers to what is a
+    /// road besides ([`Edge::aside`]), drawn where one of the two is asked
+    /// of: every theorem of a chapter led to the next, and the chapter was
+    /// one long row of them down the page.
+    pub fn by_sections(self, route: &[(String, Vec<Planned>)]) -> Map {
+        let mut map = self.planned(route);
+        let heads: Vec<usize> = map
+            .stages
+            .iter()
+            .filter_map(|s| s.stops.first().copied())
+            .collect();
+        let within = map.stages.iter().flat_map(|stage| stage.stops.windows(2));
+        let mut roads: Vec<Edge> = heads
+            .windows(2)
+            .chain(within)
+            .map(|pair| Edge {
+                from: pair[0],
+                to: pair[1],
+                ..Edge::default()
+            })
+            .collect();
+        let mut at = vec![usize::MAX; map.stops.len()];
+        for (k, &i) in map.order.iter().enumerate() {
+            at[i] = k;
+        }
+        for mut e in along(&map.uses, &at) {
+            if e.calls.is_empty() {
+                continue;
+            }
+            match roads
+                .iter_mut()
+                .find(|road| (road.from, road.to) == (e.from, e.to))
+            {
+                Some(road) => *road = e,
+                None => {
+                    e.aside = true;
+                    roads.push(e);
+                }
+            }
+        }
+        map.roads = roads;
+        if !map.stages.is_empty() {
+            map.drawn = Drawn::BySections;
+        }
+        map
+    }
+
+    /// The map of the chapters of a text, read by `route`: a road from each
+    /// to the next, but to none of `begins`, where another document starts.
+    /// What takes in what and refers to what is a road besides, as it is
+    /// among a chapter's own sections: a book led to each of its twenty
+    /// chapters, and each of those to the ones it cites.
+    pub fn by_order(self, route: &[(String, Vec<Planned>)], begins: &[String]) -> Map {
+        let mut map = self.planned(route);
+        let read = map.places(route);
+        let mut roads: Vec<Edge> = Vec::new();
+        for pair in read.windows(2) {
+            if !begins.contains(&map.stops[pair[1]].ident()) {
+                roads.push(Edge {
+                    from: pair[0],
+                    to: pair[1],
+                    ..Edge::default()
+                });
+            }
+        }
+        let mut at = vec![usize::MAX; map.stops.len()];
+        for (k, &i) in map.order.iter().enumerate() {
+            at[i] = k;
+        }
+        for mut e in along(&map.uses, &at) {
+            match roads
+                .iter_mut()
+                .find(|road| (road.from, road.to) == (e.from, e.to))
+            {
+                // (A chapter that cites the one before it is its next all
+                // the same.)
+                Some(road) => *road = Edge { aside: false, ..e },
+                None => {
+                    e.aside = true;
+                    roads.push(e);
+                }
+            }
+        }
+        map.roads = roads;
+        if !map.stages.is_empty() {
+            map.drawn = Drawn::InOrder;
+        }
+        map
+    }
+
+    /// The stops `route` names, in its order.
+    pub fn places(&self, route: &[(String, Vec<Planned>)]) -> Vec<usize> {
+        let at: HashMap<String, usize> = self
+            .stops
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.ident(), i))
+            .collect();
+        let named = route.iter().flat_map(|(_, stops)| stops);
+        named.filter_map(|p| at.get(&p.stop).copied()).collect()
+    }
+
     /// The roads as the code leads — each from what uses to what it uses
     /// — whatever route is planned over the map: what a route is planned
     /// from.
@@ -357,14 +489,14 @@ impl Map {
     /// The stops `n` leads to, the most used first.
     pub fn leads_to(&self, n: usize) -> Vec<usize> {
         let mut out: Vec<&Edge> = self.roads.iter().filter(|e| e.from == n).collect();
-        out.sort_by_key(|e| (std::cmp::Reverse(weight(e)), e.to));
+        out.sort_by_key(|e| (e.aside, std::cmp::Reverse(weight(e)), e.to));
         out.into_iter().map(|e| e.to).collect()
     }
 
     /// The roads that lead to `n`, the most used first.
     pub fn reached_by(&self, n: usize) -> Vec<&Edge> {
         let mut out: Vec<&Edge> = self.roads.iter().filter(|e| e.to == n).collect();
-        out.sort_by_key(|e| (std::cmp::Reverse(weight(e)), e.from));
+        out.sort_by_key(|e| (e.aside, std::cmp::Reverse(weight(e)), e.from));
         out
     }
 
@@ -387,7 +519,7 @@ impl Map {
         let begun = |i: usize| read(i) || done[i] > 0;
         let mut led: Vec<bool> = vec![false; n];
         let mut reached: Vec<bool> = vec![false; n];
-        for e in &self.roads {
+        for e in self.roads.iter().filter(|e| !e.aside) {
             led[e.to] = true;
             if begun(e.from) {
                 reached[e.to] = true;
@@ -450,6 +582,134 @@ impl Map {
             .filter(|m| seen.contains(m))
             .collect()
     }
+}
+
+/// How a level of texts was written to be read ([`as_written`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Written {
+    /// Its stops in their order: a stage for each document, for each part of
+    /// one in parts, and one for the documents of a single file.
+    pub stages: Vec<(String, Vec<Planned>)>,
+    /// The stops that begin a document, which nothing before them leads to.
+    pub begins: Vec<String>,
+}
+
+/// The route a level of `texts` is read by where none is planned: the
+/// order its author wrote it in. None where nothing of the level is read in
+/// an order — code, or the files that set a text, which no road leads to
+/// from the text then: every chapter uses its macros, and the macros are no
+/// place to read on at.
+pub fn as_written(
+    stops: &[Stop],
+    uses: &mut Vec<Edge>,
+    texts: &HashMap<String, architecture::Text>,
+) -> Option<Written> {
+    let of = |stop: &Stop| {
+        stop.held
+            .iter()
+            .filter_map(|file| texts.get(file))
+            .collect::<Vec<_>>()
+    };
+    let place = |stop: &Stop| {
+        let placed = |text: &&architecture::Text| Some((text.place?, text.part.clone()));
+        of(stop).iter().filter_map(placed).min()
+    };
+    let places: Vec<Option<(usize, String)>> = stops.iter().map(place).collect();
+    let mut read: Vec<(usize, &str, usize)> = places
+        .iter()
+        .enumerate()
+        .filter_map(|(i, at)| at.as_ref().map(|(place, part)| (*place, part.as_str(), i)))
+        .collect();
+    if read.is_empty() {
+        return None;
+    }
+    uses.retain(|e| places[e.from].is_some() && places[e.to].is_some());
+    read.sort_by_key(|(place, ..)| *place);
+    let begins = |i: usize| {
+        let taken = uses
+            .iter()
+            .any(|e| e.to == i && e.from != i && e.imports > 0);
+        !taken && of(&stops[i]).iter().any(|text| text.document)
+    };
+    let mut documents: Vec<Vec<(&str, usize)>> = Vec::new();
+    for (_, part, i) in read {
+        match documents.last_mut() {
+            Some(document) if !begins(i) => document.push((part, i)),
+            _ => documents.push(vec![(part, i)]),
+        }
+    }
+    let planned = |i: usize| Planned {
+        stop: stops[i].ident(),
+        ..Planned::default()
+    };
+    let mut stages: Vec<(String, Vec<Planned>)> = Vec::new();
+    let mut alone = false;
+    for document in documents {
+        if let [(_, only)] = document[..] {
+            match stages.last_mut() {
+                Some((_, stops)) if alone => stops.push(planned(only)),
+                _ => stages.push((String::new(), vec![planned(only)])),
+            }
+            alone = true;
+            continue;
+        }
+        alone = false;
+        let parts: Vec<&[(&str, usize)]> = document.chunk_by(|a, b| a.0 == b.0).collect();
+        let named = parts
+            .iter()
+            .filter(|part| !part[0].0.is_empty() && part.len() > 1);
+        // (One part of a book has no name of its own in its own map.)
+        if named.count() < 2 {
+            let stops = document.iter().map(|(_, i)| planned(*i)).collect();
+            stages.push((String::new(), stops));
+            continue;
+        }
+        for part in parts {
+            let stops = part.iter().map(|(_, i)| planned(*i)).collect();
+            stages.push((part[0].0.to_string(), stops));
+        }
+    }
+    let begins = (0..stops.len()).filter(|&i| places[i].is_some() && begins(i));
+    Some(Written {
+        begins: begins.map(|i| stops[i].ident()).collect(),
+        stages,
+    })
+}
+
+/// The same for what one file of a text holds, `listed` as its stops were
+/// made from ([`of_symbols`]): a stage for each of its sections, the widest
+/// it has two or more of.
+pub fn as_written_in(stops: &[Stop], listed: &[Listed]) -> Vec<(String, Vec<Planned>)> {
+    let sections = |depth: usize| {
+        let heading = move |s: &&Listed| {
+            s.read_through && s.depth == depth && s.kind == clew_core::passages::kind::HEADING
+        };
+        listed
+            .iter()
+            .filter(heading)
+            .map(|s| s.line)
+            .collect::<Vec<_>>()
+    };
+    let deepest = listed.iter().map(|s| s.depth).max().unwrap_or(0);
+    let begins = (0..=deepest)
+        .map(sections)
+        .find(|lines| lines.len() > 1)
+        .unwrap_or_default();
+    let mut stages: Vec<(String, Vec<Planned>)> = vec![Default::default()];
+    for stop in stops {
+        let line = stop.symbol.as_ref().map(|symbol| symbol.line);
+        if line.is_some_and(|line| begins.contains(&line)) {
+            stages.push(Default::default());
+        }
+        if let Some((_, held)) = stages.last_mut() {
+            held.push(Planned {
+                stop: stop.ident(),
+                ..Planned::default()
+            });
+        }
+    }
+    stages.retain(|(_, stops)| !stops.is_empty());
+    stages
 }
 
 /// The uses as roads along a route: each between two stops one of which
@@ -768,7 +1028,8 @@ fn layers(stops: &[Stop], roads: &[Edge], hint: &[usize]) -> (Vec<Vec<usize>>, V
 /// `frame`, at `path`: each box inside its boundary with a source file,
 /// the files it holds, and the way to its own level — the architecture's,
 /// else its files', else, one file, that file's. `read_through` says how
-/// many of a file's symbols are read through.
+/// many of a file's symbols are read through. What sets a text, with
+/// nothing to read in it — its style, its works — is no stop.
 pub fn of_level(
     level: &Level,
     frame: &Frame,
@@ -847,6 +1108,10 @@ pub fn of_level(
             read.insert(0, first);
         }
         let total = read.iter().map(|f| read_through(f)).sum();
+        let is_text = matches!(node.role(), Some(Role::App | Role::Feature));
+        if total == 0 && frame.arch.of_texts && !is_text {
+            continue;
+        }
         let own = |step: Step| -> Vec<Step> {
             let mut to = path.to_vec();
             to.push(step);
@@ -1201,6 +1466,8 @@ pub fn of_symbols(
         let said = s.key.split('#').next().unwrap_or(&s.key);
         let twice = times.get(s.name.as_str()).is_some_and(|&n| n > 1);
         let name = match &s.full {
+            // (A text's section stands with what holds it as it is.)
+            _ if clew_core::passages::is_passage(&s.kind) => s.name.clone(),
             Some(full) if twice => full.clone(),
             _ if said.len() > s.name.len() && said.ends_with(s.name.as_str()) => said.to_string(),
             _ => s.name.clone(),
@@ -1897,6 +2164,7 @@ mod tests {
             read: &read,
             summaries: HashMap::new(),
             mains: Default::default(),
+            texts: HashMap::new(),
         });
         let frame = Frame::new(arch, &files);
         let twins: Vec<usize> = (0..frame.arch.components.len())
@@ -1969,5 +2237,229 @@ mod tests {
             "to the method, not its class: {uses:?}"
         );
         assert!(!uses.iter().any(|e| (e.from, e.to) == (2, 0)), "{uses:?}");
+    }
+
+    /// The stops of `names`, each a file of its name, and what each is to
+    /// who reads them: its place, its part, whether it is a document.
+    fn book(
+        names: &[(&str, Option<usize>, &str, bool)],
+    ) -> (Vec<Stop>, HashMap<String, architecture::Text>) {
+        let stops = names.iter().map(|(name, ..)| {
+            let mut stop = stop(name, 2);
+            stop.kind = Kind::File;
+            stop.rel = name.to_string();
+            stop.held = vec![name.to_string()];
+            stop
+        });
+        let texts = names.iter().map(|(name, place, part, document)| {
+            let text = architecture::Text {
+                place: *place,
+                part: part.to_string(),
+                document: *document,
+                ..architecture::Text::default()
+            };
+            (name.to_string(), text)
+        });
+        (stops.collect(), texts.collect())
+    }
+
+    fn takes(from: usize, to: usize) -> Edge {
+        Edge {
+            from,
+            to,
+            imports: 1,
+            ..Edge::default()
+        }
+    }
+
+    fn cites(from: usize, to: usize) -> Edge {
+        Edge {
+            aside: true,
+            calls: vec!["thm:main".into()],
+            ..uses(from, to, 1)
+        }
+    }
+
+    /// The names of `map`'s stops, by stage.
+    fn staged(map: &Map) -> Vec<Vec<&str>> {
+        let named = |stage: &Stage| {
+            stage
+                .stops
+                .iter()
+                .map(|&i| map.stops[i].name.as_str())
+                .collect()
+        };
+        map.stages.iter().map(named).collect()
+    }
+
+    /// The roads of `map` drawn at rest, by their stops' names.
+    fn at_rest(map: &Map) -> Vec<(&str, &str)> {
+        let drawn = map.roads.iter().filter(|e| !e.aside);
+        let name = |i: usize| map.stops[i].name.as_str();
+        drawn.map(|e| (name(e.from), name(e.to))).collect()
+    }
+
+    /// A book is read in the order it is written: each chapter leads to the
+    /// next, whichever file takes them in and whatever they cite, and what
+    /// sets the book comes after it all, with no road to it.
+    #[test]
+    fn a_books_chapters_lead_each_to_the_next() {
+        let (stops, texts) = book(&[
+            ("macros.tex", None, "", false),
+            ("sets.tex", Some(2), "", false),
+            ("main.tex", Some(0), "", true),
+            ("logic.tex", Some(1), "", false),
+        ]);
+        let mut uses = vec![
+            takes(2, 1),
+            takes(2, 3),
+            takes(2, 0),
+            takes(1, 0),
+            cites(1, 3),
+        ];
+        let written = as_written(&stops, &mut uses, &texts).expect("a text");
+        assert_eq!(written.begins, ["main.tex"]);
+        assert!(
+            uses.iter().all(|e| e.to != 0),
+            "the macros are no place to read on at"
+        );
+        let map = Map::new("book".into(), stops, uses, &[]);
+        let map = map.by_order(&written.stages, &written.begins);
+        assert_eq!(
+            staged(&map),
+            [
+                vec!["main.tex", "logic.tex", "sets.tex"],
+                vec!["macros.tex"]
+            ]
+        );
+        assert_eq!(
+            at_rest(&map),
+            [("main.tex", "logic.tex"), ("logic.tex", "sets.tex")]
+        );
+        assert_eq!(map.drawn, Drawn::InOrder);
+        // What it takes in further on, and only there, is a road besides.
+        assert!(
+            map.roads
+                .iter()
+                .any(|e| e.aside && e.from == 2 && e.to == 1)
+        );
+        assert_eq!(map.leads_to(2), [3, 1], "the next first");
+        // Read on from where the reader is, down the book.
+        let reading = map.reading(vec![0, 0, 2, 0], None);
+        assert_eq!(reading.next, Some(3));
+    }
+
+    /// Nothing before a document leads to it; those of one file each stand
+    /// together, after the book.
+    #[test]
+    fn a_document_begins_a_way_of_its_own() {
+        let (stops, texts) = book(&[
+            ("main.tex", Some(0), "", true),
+            ("logic.tex", Some(1), "", false),
+            ("errata.tex", Some(2), "", true),
+            ("solutions.tex", Some(3), "", true),
+        ]);
+        let mut uses = vec![takes(0, 1), cites(2, 1)];
+        let written = as_written(&stops, &mut uses, &texts).expect("a text");
+        let map = Map::new("book".into(), stops, uses, &[]);
+        let map = map.by_order(&written.stages, &written.begins);
+        assert_eq!(
+            staged(&map),
+            [
+                vec!["main.tex", "logic.tex"],
+                vec!["errata.tex", "solutions.tex"]
+            ]
+        );
+        assert_eq!(at_rest(&map), [("main.tex", "logic.tex")]);
+    }
+
+    /// A book's parts head its chapters where it has two of several; one
+    /// part has no name in its own map.
+    #[test]
+    fn a_books_parts_are_its_stages() {
+        let chapters = [
+            ("main.tex", Some(0), "", true),
+            ("types.tex", Some(1), "Foundations", false),
+            ("sets.tex", Some(2), "Foundations", false),
+            ("reals.tex", Some(3), "Mathematics", false),
+            ("spaces.tex", Some(4), "Mathematics", false),
+        ];
+        let stages = |names: &[(&str, Option<usize>, &str, bool)]| {
+            let (stops, texts) = book(names);
+            let written = as_written(&stops, &mut Vec::new(), &texts).expect("a text");
+            let of = written
+                .stages
+                .into_iter()
+                .map(|(name, stops)| (name, stops.len()));
+            of.collect::<Vec<_>>()
+        };
+        let named = |name: &str, many: usize| (name.to_string(), many);
+        assert_eq!(
+            stages(&chapters),
+            [
+                named("", 1),
+                named("Foundations", 2),
+                named("Mathematics", 2)
+            ]
+        );
+        assert_eq!(stages(&chapters[1..3]), [named("", 2)]);
+        // Code is read as its roads lead, every one of them.
+        let (stops, _) = book(&chapters);
+        let mut roads = vec![takes(0, 1), takes(1, 2)];
+        assert_eq!(as_written(&stops, &mut roads, &HashMap::new()), None);
+        assert_eq!(roads.len(), 2);
+    }
+
+    /// A chapter is read a section after another: a road from each section
+    /// to the next, and from each statement to the next in it. What a proof
+    /// cites is a road besides.
+    #[test]
+    fn a_chapters_sections_are_its_rows() {
+        let listed = |name: &str, kind: &str, line: usize, depth: usize| Listed {
+            name: name.to_string(),
+            full: Some(format!("Types.{name}")),
+            kind: kind.to_string(),
+            key: name.to_string(),
+            line,
+            depth,
+            read_through: true,
+            about: None,
+            entry: false,
+        };
+        let all = [
+            listed("Types", "heading", 1, 0),
+            listed("Functions", "heading", 3, 1),
+            listed("Function", "definition", 4, 2),
+            listed("Unique", "theorem", 8, 2),
+            listed("Pairs", "heading", 12, 1),
+            listed("Pair", "definition", 13, 2),
+        ];
+        let (stops, uses) = of_symbols("types.tex", &all, &[(8, 4), (13, 4)]);
+        let route = as_written_in(&stops, &all);
+        let map = Map::new("types.tex".into(), stops, uses, &[]).by_sections(&route);
+        assert_eq!(
+            staged(&map),
+            [
+                vec!["Types"],
+                vec!["Functions", "Function", "Unique"],
+                vec!["Pairs", "Pair"]
+            ]
+        );
+        assert_eq!(
+            at_rest(&map),
+            [
+                ("Types", "Functions"),
+                ("Functions", "Pairs"),
+                ("Functions", "Function"),
+                ("Function", "Unique"),
+                ("Pairs", "Pair"),
+            ]
+        );
+        assert!(
+            map.roads.iter().any(|e| e.aside),
+            "the citation: {:?}",
+            map.roads
+        );
+        assert_eq!(map.drawn, Drawn::BySections);
     }
 }

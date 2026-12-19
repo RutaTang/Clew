@@ -77,6 +77,7 @@ impl Drop for EnvLock {
 }
 
 pub mod acp;
+pub mod acronyms;
 pub mod apidoc;
 pub mod buildfacts;
 pub mod cargorun;
@@ -106,6 +107,7 @@ pub mod incremental;
 pub mod jsontree;
 pub mod jsrun;
 pub mod langtests;
+pub mod latex;
 pub(crate) mod lean;
 pub use lean::{
     RunEnd as LeanRunEnd, blocks as lean_blocks, has_main as lean_has_main,
@@ -127,6 +129,8 @@ pub mod net;
 pub mod notebook;
 pub mod outline;
 pub mod pageserver;
+pub mod passages;
+pub mod printed;
 pub mod procgroup;
 pub mod projectcalls;
 pub mod runnables;
@@ -145,6 +149,8 @@ pub mod tasks;
 #[doc(hidden)]
 pub mod testutil;
 pub mod trust;
+pub mod typeset;
+pub mod typst;
 pub mod update;
 pub mod weakspots;
 
@@ -159,6 +165,23 @@ pub fn rel_string(rel: &std::path::Path) -> String {
     return rel.replace('\\', "/");
     #[cfg(not(windows))]
     rel.into_owned()
+}
+
+/// `path` with its `.` and `..` worked out, as it is written: no link is
+/// followed, and nothing is looked up.
+pub fn normalized(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The user's home directory: `HOME`, or — on Windows, which does not set

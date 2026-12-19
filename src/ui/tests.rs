@@ -3,6 +3,10 @@
 //! rebuilds, and read that state back through widget operations.
 
 mod data;
+mod formulas;
+mod pages;
+#[cfg(target_os = "macos")]
+mod pdfsync;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -3773,6 +3777,84 @@ fn eliding_keeps_the_end() {
     assert_eq!(elide_start(path, 12.0, f, 1.0), "…");
 }
 
+/// A name as long as a figure's caption is cut short in the finder and the
+/// command bar, and what stands at its row's end — its file and line, its
+/// folder, its keys — stays in the row: it ran past the panel, unmarked, and
+/// pushed the rest out of it.
+#[test]
+fn a_long_name_in_the_finder_keeps_what_is_at_its_rows_end() {
+    use crate::app::palette::Suggestion;
+    let caption = "Shows a hierarchy of programmable photonic circuits, from those of one \
+                   function to the ones that run any program";
+    let mut app = reader_app();
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let rel = "masterproef/parts/a_chapter_of_it/1_background.typ";
+    app.proj.symbol_index = Arc::new(vec![crate::index::SymbolEntry {
+        owner: None,
+        name: caption.into(),
+        kind: "figure".into(),
+        rel: rel.into(),
+        abs: root.join(rel),
+        line: 56,
+        end_line: 60,
+        is_test: false,
+        entry: None,
+    }]);
+    let long_file = format!("{}.typ", caption.replace(' ', "_"));
+    app.proj.project.as_mut().unwrap().files = Arc::new(vec![crate::fs_scan::FileEntry {
+        abs: root.join("parts").join(&long_file),
+        rel: format!("parts/{long_file}"),
+    }]);
+    let panel = super::chrome::FINDER_W;
+    let panel = ((WINDOW.width - panel) / 2.0, (WINDOW.width + panel) / 2.0);
+    // The row of a name begun `starts`, and what ends it.
+    let row = |app: &App, starts: &'static str, end: &'static str| {
+        let mut sim = sim_of(app);
+        let name = text_at(
+            &mut sim,
+            move |t| t.starts_with(starts) && t.ends_with('…'),
+            0,
+        );
+        let name = name.unwrap_or_else(|| panic!("{starts}: not cut"));
+        let end = text_at(&mut sim, move |t| t == end, 0).unwrap_or_else(|| panic!("{end}"));
+        assert!(
+            (name.y - end.y).abs() < 12.0,
+            "of one row: {name:?} {end:?}"
+        );
+        assert!(
+            name.x > panel.0 && name.x + name.width <= end.x,
+            "{name:?} {end:?}"
+        );
+        assert!(end.x + end.width < panel.1, "past the panel: {end:?}");
+        // (And no more of it let go than has to be.)
+        assert!(end.x - name.x - name.width < 60.0, "{name:?} {end:?}");
+    };
+    app.proj.finder.open = true;
+    app.proj.finder.results = vec![0];
+    app.proj.finder.mode = crate::finder::FinderMode::Symbols;
+    row(&app, "Shows a hierarchy", "…/1_background.typ:56");
+    app.proj.finder.mode = crate::finder::FinderMode::Files;
+    row(&app, "Shows_a_hierarchy", "parts");
+    app.proj.finder.bar = true;
+    app.proj.finder.results = vec![0, 1];
+    app.palette_home = vec![
+        Suggestion::Ask(format!("Ask Clew About “{caption}”")),
+        Suggestion::Symbol {
+            name: caption.into(),
+            file: "1_background.typ".into(),
+            line: 56,
+            abs: root.join(rel),
+        },
+    ];
+    let enter = if crate::keymap::MAC_KEYS {
+        "↩"
+    } else {
+        "Enter"
+    };
+    row(&app, "Ask Clew About “Shows", enter);
+    row(&app, "Shows a hierarchy", "1_background.typ, line 56");
+}
+
 /// A19: finder row `i` is the `i`th result, a stale one included (drawn,
 /// inert) — the scroll-into-view places row `i` at `i * FINDER_ROW_H`, and a
 /// skipped row put it, and the highlight, one row off for every row after.
@@ -4061,6 +4143,7 @@ fn overview_app() -> App {
         entry: Some(format!("{name}/main.rs")),
         built_on: Vec::new(),
         members: 1,
+        gathers: Vec::new(),
     };
     app.proj.overview.architecture = Some(std::sync::Arc::new(Architecture {
         components: vec![component("app"), component("core")],
@@ -4071,6 +4154,7 @@ fn overview_app() -> App {
             ..Default::default()
         }],
         basis: Basis::Packages,
+        of_texts: false,
     }));
     app.proj.overview.arch_rev += 1;
     app
@@ -4456,6 +4540,7 @@ fn escape_names_the_topmost_overlay() {
         y: 20.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -4508,6 +4593,7 @@ fn hover_at(x: f32, y: f32) -> crate::HoverState {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     }
 }
 
@@ -4524,6 +4610,7 @@ fn escape_closes_overlays_one_at_a_time() {
         y: 20.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -4791,6 +4878,7 @@ fn the_context_menu_has_each_languages_own_rows() {
         y: 120.0,
         insight: crate::InsightKind::for_lang("rust"),
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -4842,6 +4930,7 @@ fn a_pages_last_row_scrolls_clear_of_the_ask_pill() {
             .map(|i| Spot {
                 rel: format!("src/f{i:02}.rs"),
                 name: format!("spot{i:02}"),
+                kind: "function".into(),
                 line: 1,
                 end_line: 90,
                 score: 40 - i,
@@ -4899,6 +4988,7 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
         Spot {
             rel: "src/load.rs".into(),
             name: "load".into(),
+            kind: "function".into(),
             line: 4,
             end_line: 90,
             score: 20,
@@ -4912,6 +5002,7 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
         Spot {
             rel: "src/old.rs".into(),
             name: String::new(),
+            kind: String::new(),
             line: 1,
             end_line: 1,
             score: 3,
@@ -4920,6 +5011,7 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
         Spot {
             rel: "src/Post.vue".into(),
             name: String::new(),
+            kind: String::new(),
             line: 1,
             end_line: 1,
             score: 4,
@@ -5552,6 +5644,126 @@ fn a_hover_peek_stays_off_the_panel_under_the_code() {
     assert!(peek.y > panel_top - 30.0, "below the point: {peek:?}");
 }
 
+/// A peek hangs from its word: under the word's line, its words beginning
+/// where the word does, whichever way the pointer came in — and with no room
+/// under the line, over it. Hung from the pointer, it began anywhere along
+/// the word, and, entered from above, lay over the line it was about.
+#[test]
+fn a_hover_peek_hangs_from_its_word() {
+    let mut app = reader_app();
+    app.peek_on_rest = true;
+    let code = super::code_rect(&app, 0).expect("the code");
+    let lh = app.line_height();
+    let asked = |app: &App, at: Point| {
+        let mut sim = sim_of(app);
+        sim.point_at(at);
+        let _ = sim.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
+        let asked = sim.into_messages().find_map(|m| match m {
+            Message::Hover(HoverMsg::Requested {
+                x, y, line, col, ..
+            }) => Some((x, y, line, col)),
+            _ => None,
+        });
+        asked.unwrap_or_else(|| panic!("no word at {at:?}"))
+    };
+    // The third line, at each end of `line_3` in "fn line_3() {}".
+    let gutter = 68.0 * app.font_size / 13.0;
+    let column = app.font_size * 0.6;
+    let at = |into: f32, down: f32| {
+        Point::new(code.x + gutter + into * column, code.y + (2.0 + down) * lh)
+    };
+    let (x, y, line, _) = asked(&app, at(3.2, 0.1));
+    assert_eq!(line, 2, "precondition");
+    let (other_x, other_y, ..) = asked(&app, at(8.7, 0.9));
+    assert_eq!((x, y), (other_x, other_y), "one place for one word");
+    let corner = at(3.0, 0.0);
+    assert!((y - corner.y).abs() < 0.5, "the line's top: {y} {corner:?}");
+    assert!(
+        (x - corner.x).abs() < 0.5,
+        "the word's start: {x} {corner:?}"
+    );
+    let hung = |app: &mut App, x: f32, y: f32| {
+        app.proj.hover = Some(crate::HoverState {
+            text: Some("fn line_3()".into()),
+            ..hover_at(x, y)
+        });
+        let mut sim = sim_of(app);
+        text_at(&mut sim, |t| t == "fn line_3()", 0).expect("the peek")
+    };
+    let peek = hung(&mut app, x, y);
+    assert!((peek.x - x).abs() < 1.0, "{peek:?} for a word at {x}");
+    assert!(peek.y > y + lh, "over its line: {peek:?}");
+    assert!(peek.y < y + lh + 20.0, "far from its line: {peek:?}");
+    let foot = app.window_height - super::STATUSBAR_H - lh;
+    let peek = hung(&mut app, x, foot);
+    assert!(peek.y + peek.height < foot, "over its line: {peek:?}");
+    assert!(peek.y + peek.height > foot - 20.0, "far from it: {peek:?}");
+    // Of a word at the code's right edge, it ends on the code's sheet: not
+    // over the tools beside it.
+    let right = code.x + code.width;
+    let peek = hung(&mut app, right - 10.0, y);
+    assert!(peek.x + peek.width < right, "over the tools: {peek:?}");
+    app.proj.hover = None;
+
+    // The keys' stands where the pointer's does, whatever is over the code:
+    // the find bar, the tab of a split's pane. Their place left out, it
+    // covered the line of the caret.
+    let source = "fn line_2() {}\n".repeat(60);
+    let lines = crate::highlight::plain_lines(&source);
+    app.proj.panes[1] = Some(Viewer::new(
+        PathBuf::from("/nonexistent/clew-ui-test/src/other.rs"),
+        "src/other.rs".into(),
+        Some("rust"),
+        Arc::new(source),
+        lines,
+    ));
+    for v in app.proj.panes.iter().flatten() {
+        let of = crate::explain::Node::Function {
+            file: v.abs.clone(),
+            name: "line_2".into(),
+            ordinal: 0,
+        };
+        let kept = crate::explain::Cached {
+            calls: Vec::new(),
+            summary: "What it does.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+            language: None,
+        };
+        app.proj.explain.cache.insert(of, kept);
+    }
+    for (split, active, find) in [
+        (false, 0, false),
+        (false, 0, true),
+        (true, 0, false),
+        (true, 1, false),
+        (true, 1, true),
+    ] {
+        app.proj.split = split;
+        app.proj.active = active;
+        app.proj.find.open = find;
+        app.code_focused = true;
+        let code = super::code_rect(&app, active).expect("the code");
+        let at = Point::new(code.x + gutter + 5.0 * column, code.y + 2.5 * lh);
+        let (x, y, line, _) = asked(&app, at);
+        assert_eq!(line, 2, "{split} {active} {find}");
+        app.proj.panes[active].as_mut().expect("a file").caret = Some((2, 6));
+        let _ = app.toggle_peek_at_caret();
+        let keyed = app.proj.hover.take().expect("asked from the keys");
+        assert!(
+            (keyed.x - x).abs() < 1.0,
+            "{split} {active} {find}: {} {x}",
+            keyed.x
+        );
+        assert!(
+            (keyed.y - y).abs() < 0.5,
+            "{split} {active} {find}: {} {y}",
+            keyed.y
+        );
+    }
+}
+
 /// M4/M5: resting on a gutter line says what is there — a breakpoint's
 /// condition, why a hollow one won't stop, a bookmark's note — which the
 /// dot and the bar never said; not before the pointer has rested, not
@@ -5596,7 +5808,11 @@ fn a_gutter_line_rested_on_says_its_breakpoint_and_bookmark() {
     let mut sim = sim_of(&app);
     let said = text_at(&mut sim, |t| t.contains("count > 3"), 0).expect("the condition");
     assert!(shows(&mut sim, "where the total starts"), "the note too");
-    assert!(said.y > 120.0, "below the pointer: {said:?}");
+    let under = 120.0 + app.line_height();
+    assert!(
+        said.y > under && said.y < under + 20.0,
+        "under its line: {said:?}"
+    );
     drop(sim);
     rest_on(&mut app, 6, true);
     let mut sim = sim_of(&app);
@@ -5628,6 +5844,7 @@ fn the_code_menu_shows_the_breakpoints_key() {
         y: 20.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -5654,6 +5871,7 @@ fn a_lean_files_menus_offer_no_breakpoint() {
         y: 20.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -5865,6 +6083,7 @@ fn a_breakpoints_condition_dialog_edits_and_removes_it() {
             y: 40.0,
             insight: None,
             served: true,
+            document: None,
             by_pointer: true,
             line_top: None,
             test: None,
@@ -8469,6 +8688,7 @@ fn a_question_moved_or_out_of_view_waits_again() {
         prepared: Vec::new(),
         summary: None,
         diagnostic: None,
+        over: None,
     });
     let _ = app.update(Message::Noop);
     assert!(!app.may_allow(&card), "under the peek");
@@ -10844,34 +11064,30 @@ fn the_files_import_cycle_opens_to_its_files_and_opens_each() {
     assert!(!shows(&mut sim_elem(super::imports_tab(&app)), "c.rs"));
 }
 
-/// I3 / E1-6: an equation or diagram the renderer could not draw shows its
-/// source (with a note), one still rendering shows its source too — never a
-/// "rendering…" that can outlive the render — and a failure is remembered so
-/// the renderer is not run on it again this session.
+/// I3 / E1-6: a diagram the renderer could not draw shows its source (with a
+/// note), one still rendering shows its source too — never a "rendering…" that
+/// can outlive the render — and a failure is remembered so the renderer is not
+/// run on it again this session. A formula that is not TeX is shown as it is
+/// written, with nothing said of it.
 #[test]
 fn a_failed_render_shows_its_source_not_a_placeholder() {
-    use crate::{PreparedInline, PreparedSeg};
     let mut app = reader_app();
-    let segs = vec![
-        PreparedSeg::DisplayMath(1, r"\frac{1}{".into()),
-        PreparedSeg::Mermaid(2, "graph ?? broken".into()),
-        PreparedSeg::InlineLine(vec![
-            PreparedInline::Text(crate::richmd::InlinePiece::parse("see ")),
-            PreparedInline::Math(3, r"\alpha".into()),
-        ]),
-    ];
+    let said = "$$\\frac{1}{$$\n\n```mermaid\ngraph ?? broken\n```\n";
+    let (segs, _) = app.prepare_segments(said);
+    let shown = |app: &App, what: &str| {
+        let column = iced::widget::Column::with_children(super::render_prepared(app, &segs));
+        shows(&mut sim_elem(column.into()), what)
+    };
+    assert!(shown(&app, "graph ?? broken"), "one still rendering");
+    assert!(!shown(&app, "Could not render"));
+    app.settle_formulas();
+    let key = crate::richmd::mermaid_key("graph ?? broken");
     let failed = crate::app::tasks::SvgBatch {
         rendered: Default::default(),
-        failed: vec![
-            crate::app::tasks::SvgFailure {
-                key: 1,
-                reason: "could not parse this equation".into(),
-            },
-            crate::app::tasks::SvgFailure {
-                key: 2,
-                reason: "could not parse this diagram".into(),
-            },
-        ],
+        failed: vec![crate::app::tasks::SvgFailure {
+            key,
+            reason: "could not parse this diagram".into(),
+        }],
     };
     let generation = app.proj.explain.svg_gen;
     let _ = app.update(Message::Content(ContentMsg::SvgsGenerated {
@@ -10879,44 +11095,26 @@ fn a_failed_render_shows_its_source_not_a_placeholder() {
         generation,
         map: failed,
     }));
-    assert!(
-        app.proj.explain.svg_failed.contains_key(&1)
-            && app.proj.explain.svg_failed.contains_key(&2)
-    );
+    assert!(app.proj.explain.svg_failed.contains_key(&key));
     assert!(
         app.proj.explain.svgs.is_empty(),
         "no placeholder SVG stands in for a failure"
     );
-
-    {
-        let column = iced::widget::Column::with_children(super::render_prepared(&app, &segs));
-        let mut sim = sim_elem(column.into());
-        assert!(sim.find(r"\frac{1}{").is_ok(), "the failed equation's TeX");
-        assert!(
-            sim.find("graph ?? broken").is_ok(),
-            "the failed diagram's source"
-        );
-        assert!(sim.find(r"\alpha").is_ok(), "the pending inline math's TeX");
-        assert!(
-            sim.find("⚠ Could not render this equation. Its source:")
-                .is_ok()
-        );
-        assert!(
-            sim.find("⚠ Could not render this diagram. Its source:")
-                .is_ok()
-        );
-        assert!(!shows(&mut sim, "rendering"), "a placeholder is on screen");
+    for on_screen in [
+        r"$$\frac{1}{$$",
+        "graph ?? broken",
+        "⚠ Could not render this diagram. Its source:",
+    ] {
+        assert!(shown(&app, on_screen), "{on_screen} is not on screen");
+    }
+    for gone in ["rendering", "equation"] {
+        assert!(!shown(&app, gone), "{gone} is on screen");
     }
 
     // A failure is not handed to the renderer again this session (the render
     // pass runs for an open project, which `reader_app` has).
     let before = app.proj.explain.svg_gen;
-    let key = crate::richmd::math_key(r"\frac{1}{", true);
-    app.proj
-        .explain
-        .svg_failed
-        .insert(key, "could not parse".into());
-    let (_, _task) = app.prepare_segments("$$\\frac{1}{$$");
+    let _ = app.prepare_segments(said);
     assert_eq!(
         app.proj.explain.svg_gen, before,
         "a failed source was queued again"
@@ -13093,6 +13291,7 @@ fn the_type_map_lists_the_most_referenced_and_base_types() {
             item("Priced", "trait", 12, "pub trait Priced {", &[]),
             item("Sale", "struct", 20, "pub struct Sale {", &["Customer"]),
         ],
+        terms: Vec::new(),
     }];
     let mut structure = clew_protocol::StructureIndex::default();
     structure
@@ -13872,6 +14071,7 @@ fn the_flow_tab_lists_occurrences_under_their_roles() {
         y: 10.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -14602,6 +14802,7 @@ fn doc_file(rel: &str, items: &[(&str, bool)]) -> clew_protocol::DocFile {
             "name": name, "kind": "fn", "line": i + 1, "public": public,
             "signature": "", "doc": "", "children": [],
         })).collect::<Vec<_>>(),
+        "terms": [],
     }))
     .expect("a DocFile")
 }
@@ -15234,17 +15435,18 @@ fn a_notebook_shows_its_cells_and_folds_its_outputs() {
         "the markdown cell was not prepared"
     );
 
-    let expand = click_right_of(
-        || sim_of(&app),
-        "Script",
-        |m| {
-            matches!(
-                m,
-                Message::Editor(crate::EditorMsg::NbExpandAll { expand: true, .. })
-            )
-        },
+    // Beside the way to read it as one script, among the file's tools.
+    let turn = press_own_tool(&app, 0);
+    assert!(
+        matches!(
+            turn[..],
+            [Message::Editor(crate::EditorMsg::ToggleMarkdownSource(0))]
+        ),
+        "{turn:?}"
     );
-    assert!(!expand.is_empty(), "nothing beside Script unfolds them");
+    let unfolds = |sent: &[Message], to: bool| matches!(sent, [Message::Editor(crate::EditorMsg::NbExpandAll { expand, .. })] if *expand == to);
+    let expand = press_own_tool(&app, 1);
+    assert!(unfolds(&expand, true), "{expand:?}");
     for msg in expand {
         let _ = app.update(msg);
     }
@@ -15253,20 +15455,15 @@ fn a_notebook_shows_its_cells_and_folds_its_outputs() {
     assert_eq!(unfolded(&app), Some((true, true)));
     drop(sim);
     // Pressed again, it folds them.
-    let fold = click_right_of(
-        || sim_of(&app),
-        "Script",
-        |m| {
-            matches!(
-                m,
-                Message::Editor(crate::EditorMsg::NbExpandAll { expand: false, .. })
-            )
-        },
-    );
-    assert!(!fold.is_empty(), "nothing beside Script folds them again");
-    // Read as a script, there are no outputs to unfold, and no glyph.
+    let fold = press_own_tool(&app, 1);
+    assert!(unfolds(&fold, false), "{fold:?}");
+    // Read as a script, there are no outputs to unfold, and no glyph: what
+    // turned it stays where it is.
+    let there = super::sheet::own_tool_rect(&app, 0);
     app.proj.panes[0].as_mut().unwrap().show_source = true;
     assert_eq!(unfolded(&app), None);
+    assert_eq!(super::sheet::own_tool_rect(&app, 0), there);
+    assert!(super::sheet::own_tool_rect(&app, 1).is_none());
 }
 
 /// Time travel takes over the active pane: the banner names the commit being
@@ -15391,6 +15588,7 @@ fn the_glossary_page_lists_terms_by_kind() {
                 9,
             ),
         ],
+        terms: Vec::new(),
     }];
     app.proj.docs.generation += 1;
     app.explain_cache_mut().insert(
@@ -15578,6 +15776,7 @@ fn the_glossary_page_is_redrawn_over_itself_as_its_list_changes() {
         doc: String::new(),
         rel: "src/types.rs".into(),
         items,
+        terms: Vec::new(),
     }];
     app.proj.docs.generation += 1;
     app.explain_cache_mut().insert(
@@ -15657,6 +15856,7 @@ fn a_long_glossary_lists_every_term_and_builds_the_rows_in_view() {
         doc: String::new(),
         rel: "src/types.rs".into(),
         items,
+        terms: Vec::new(),
     }];
     app.proj.docs.generation += 1;
     app.explain_cache_mut().insert(
@@ -16545,6 +16745,7 @@ fn the_context_menu_offers_the_languages_own_action() {
         y: 10.0,
         insight,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -16808,6 +17009,65 @@ fn a_plain_note_ends_in_an_ellipsis_and_keeps_its_head_whole() {
         .is_some(),
         "the long name cut to leave them room"
     );
+}
+
+/// What a note is and where ends at the note's padding, whatever its name's
+/// length: a name cut to fit was left one gap less than the row had, and
+/// "section, line 236" stood some points further right than in the next note.
+#[test]
+fn a_long_name_moves_nothing_at_its_notes_right() {
+    let mut app = reader_app();
+    app.show_right_panel = true;
+    let abs = app.proj.panes[0].as_ref().unwrap().abs.clone();
+    let mut ends = |name: &str, raised: bool| {
+        let node = crate::explain::Node::Function {
+            file: abs.clone(),
+            name: name.into(),
+            ordinal: 0,
+        };
+        app.proj.explain.cache.insert(
+            node.clone(),
+            crate::explain::Cached {
+                calls: Vec::new(),
+                summary: "Makes the point at zero.".into(),
+                prompt_hash: crate::incremental::content_hash(b"t"),
+                detail: None,
+                basis: None,
+                language: None,
+            },
+        );
+        app.proj.explain.view = raised.then_some(node);
+        app.proj.panes[0].as_mut().unwrap().symbols = vec![crate::outline::Symbol {
+            name: name.into(),
+            kind: "function".into(),
+            line: 3,
+            end_line: 5,
+        }];
+        let mut sim = sim_of(&app);
+        let meta = text_at(&mut sim, |t| t == "function, line 3", 0).expect("what it is");
+        let shown = text_at(&mut sim, |t| t.starts_with(&name[..4]), 0).expect("its name");
+        assert!(
+            meta.x - (shown.x + shown.width) >= 7.5,
+            "{name}: {shown:?} {meta:?}"
+        );
+        // (Where its words end: squeezed, its box ended where it should.)
+        let words = super::steady::width_of("function, line 3", super::ts::SMALL, crate::fonts::UI);
+        meta.x + meta.width.max(words)
+    };
+    for raised in [false, true] {
+        let short = ends("make", raised);
+        // (Each cut at another letter: some leave more of their room unused.)
+        for long in 24..40 {
+            let end = ends(
+                &"make_the_point_that_sits_at_the_origin_of_the_plane"[..long],
+                raised,
+            );
+            assert!(
+                (end - short).abs() < 0.6,
+                "raised {raised}, {long}: {end}, not {short}"
+            );
+        }
+    }
 }
 
 /// The raised note keeps clear of voice's pill floating over the margin's
@@ -22113,6 +22373,7 @@ fn full_code_menu(app: &mut App, x: f32, y: f32) {
         y,
         insight: crate::InsightKind::for_lang("rust"),
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: Some(crate::TestAt::Group("lib.rs".into())),
@@ -22286,6 +22547,7 @@ fn the_context_menu_waits_for_the_language_server() {
         y: 10.0,
         insight: None,
         served,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -22330,6 +22592,27 @@ fn the_context_menu_waits_for_the_language_server() {
         );
         assert!(keys_at.x > row_at.x + row_at.width, "{row}");
     }
+}
+
+/// The model's runs are faded in the code's menu where there is nothing for
+/// them to run, as they are on the strip: lit off any function, and on a
+/// theorem of a paper, a press only said that there was none.
+#[test]
+fn the_menu_offers_a_fake_run_only_where_something_runs() {
+    let mut app = reader_app();
+    full_code_menu(&mut app, 200.0, 10.0);
+    let pressed = |app: &App| {
+        ["Fake Run", "Fake Debug"].map(|row| {
+            let sent = click(sim_of(app), row);
+            sent.iter().any(|m| matches!(m, Message::Fake(_)))
+        })
+    };
+    assert_eq!(pressed(&app), [true, true], "on a function");
+    app.proj.context_menu.as_mut().unwrap().line = 6;
+    assert_eq!(pressed(&app), [false, false], "off it");
+    app.proj.context_menu.as_mut().unwrap().line = 3;
+    app.proj.panes[0].as_mut().unwrap().symbols[0].kind = "theorem".into();
+    assert_eq!(pressed(&app), [false, false], "on a theorem");
 }
 
 /// The Set up sheet has its ×, as the first open's does: the same dialog
@@ -24249,6 +24532,16 @@ fn press_file_tool(app: &App, nth: usize) -> Vec<Message> {
     sent_by(sim)
 }
 
+/// What pressing a tool of the file's own sends, the one `before` the tools
+/// every file has.
+fn press_own_tool(app: &App, before: usize) -> Vec<Message> {
+    let at = super::sheet::own_tool_rect(app, before).expect("a tool of its own");
+    let mut sim = sim_of(app);
+    sim.point_at(at.center());
+    let _ = sim.simulate(iced_test::simulator::click());
+    sent_by(sim)
+}
+
 /// Whether the header's `nth` tool says `words` where the pointer rests.
 fn file_tool_says(app: &App, nth: usize, words: &str) -> bool {
     let at = super::file_tool_rect(app, nth).expect("the header's tools");
@@ -25302,6 +25595,7 @@ fn audited_states() -> Vec<(String, App)> {
         y: 20.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -27050,6 +27344,15 @@ fn an_empty_call_hierarchy_says_why_with_nothing_to_press() {
             assert!(!said(&app, words), "{words:?} while waiting");
         }
     }
+    // So too the moment before: the caret rests where the view is about to
+    // follow it. A language with no server has none then either.
+    (app.proj.call_pending, app.proj.call_due) = (None, Some(4));
+    for why in [None, Some(NoTree::Nothing)] {
+        app.proj.call_why = why;
+        assert!(!said(&app, "No Call Hierarchy"), "{why:?}");
+    }
+    app.proj.call_why = Some(NoTree::NoServer);
+    assert!(said(&app, "No Language Server"));
 }
 
 /// A balance that could not be checked for what Settings puts right has
@@ -29772,89 +30075,6 @@ fn a_readme_reads_as_github_shows_it() {
     );
 }
 
-/// A markdown file's formulas are asked for as it is opened and typeset
-/// off the window's thread; till they come, a file just opened is held
-/// back, and what is written of a formula keeps its room unpainted.
-/// Typeset, a formula has its room among the words round it and is drawn
-/// there, its TeX no longer on the page nor the link that stood for it.
-/// What is not TeX is shown as it is written. And the file is looked
-/// through for formulas once.
-#[test]
-fn a_documents_formulas_are_typeset_where_they_stand() {
-    use crate::app::docmath::Known;
-    let mut app = crate::app::tests::scanned_app_with(
-        "document-formulas",
-        &[(
-            "notes.md",
-            "Let $x^2$ be, and\n\n$$ \\int_0^1 f $$\n\nbut $$ \\notacommand{x} $$ is none.\n",
-        )],
-    );
-    crate::app::tests::open_synchronously(&mut app, "notes.md", None);
-    let doc = app
-        .active_viewer()
-        .and_then(|viewer| viewer.md.clone())
-        .expect("a document");
-    assert_eq!(doc.math.len(), 3);
-    assert!(app.doc_math.mostly_coming(&doc), "typeset before asked for");
-    assert!(
-        doc.math
-            .iter()
-            .all(|formula| matches!(app.doc_math.known(formula.key), Known::Coming))
-    );
-    // The first paragraph's words, as they are set.
-    let style = crate::theme::document_markdown_settings_at(16.0).style;
-    let first = match &doc.blocks[0].items[0] {
-        iced::widget::markdown::Item::Paragraph(words) => words.spans(style).to_vec(),
-        other => panic!("{other:#?}"),
-    };
-    let set = |app: &App| super::document::with_rooms(&app.doc_math, first.clone(), 16.0, 1.5);
-    let (spans, drawn) = set(&app);
-    let said: Vec<&str> = spans.iter().map(|span| span.text.as_ref()).collect();
-    assert_eq!(said, ["Let ", "$x^2$", " be, and"]);
-    assert_eq!(spans[1].color, Some(iced::Color::TRANSPARENT));
-    assert!(drawn.is_empty(), "drawn before it is typeset");
-    app.markdown_math_settle();
-    assert!(!app.doc_math.mostly_coming(&doc));
-    let typeset: Vec<bool> = doc
-        .math
-        .iter()
-        .map(|formula| matches!(app.doc_math.known(formula.key), Known::Typeset(_)))
-        .collect();
-    assert_eq!(typeset, [true, true, false]);
-    assert!(matches!(app.doc_math.known(doc.math[2].key), Known::Unread));
-    // Looked through once more, with nothing left to ask for: noted.
-    let _ = app.update(Message::Tick);
-    assert!(doc.math_done.get());
-
-    let (spans, drawn) = set(&app);
-    assert_eq!(spans.len(), 3);
-    assert_eq!(
-        (spans[0].text.as_ref(), spans[2].text.as_ref()),
-        ("Let ", " be, and")
-    );
-    assert!(
-        !spans[1].text.is_empty() && spans[1].text.chars().all(|letter| letter == 'l'),
-        "{:?}",
-        spans[1].text
-    );
-    assert_eq!(spans[1].color, Some(iced::Color::TRANSPARENT));
-    assert_eq!(spans[1].link, None, "a formula's room is no link to press");
-    let [formula] = drawn.as_slice() else {
-        panic!("{} formulas drawn", drawn.len());
-    };
-    assert_eq!(formula.span, 1);
-    assert!(formula.width > 0.5 && formula.height > 0.5, "x² is no dot");
-
-    let mut sim = sim_elem(super::document::document(&app, &doc));
-    for gone in ["x^2", "\\int", "⋯", "clew-math"] {
-        assert!(!shows(&mut sim, gone), "{gone:?} is on the page");
-    }
-    assert!(
-        shows(&mut sim, "$$\\notacommand{x}$$"),
-        "what is not TeX is not shown as written"
-    );
-}
-
 /// A badge downloaded is drawn in its chip's place, and still opens where
 /// it links, named by its words.
 #[test]
@@ -30124,6 +30344,42 @@ fn an_svgs_soft_colours_are_its_own() {
         middle[0] >= 254 && middle[1..].iter().all(|c| c.abs_diff(127) <= 2),
         "half red over white: {middle:?}"
     );
+}
+
+/// A word that asks for two faces is set in both: code in brackets is code,
+/// and the full stop after it is the words'. The text engine set a word whole
+/// in the face its first letter asks for.
+#[test]
+fn a_word_in_two_faces_is_set_in_both() {
+    use iced::advanced::graphics::text::Paragraph;
+    use iced::advanced::text::{self, Paragraph as _, Span};
+    crate::app::tests::isolated_data_dir();
+    crate::fonts::load();
+    let words = |text: &'static str| Span::<()>::new(text);
+    let code = |text: &'static str| words(text).font(crate::fonts::CODE);
+    let faces = |spans: &[Span<'_, ()>]| {
+        let paragraph = Paragraph::with_spans(text::Text {
+            content: spans,
+            bounds: Size::new(400.0, 100.0),
+            size: 16.0.into(),
+            line_height: text::LineHeight::default(),
+            font: crate::fonts::UI,
+            align_x: text::Alignment::Default,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::Word,
+        });
+        let runs = paragraph.buffer().layout_runs();
+        runs.flat_map(|run| run.glyphs.iter().map(|glyph| glyph.font_id))
+            .collect::<Vec<_>>()
+    };
+    let (inter, mono) = (faces(&[words("x")])[0], faces(&[code("x")])[0]);
+    assert_ne!(inter, mono);
+    assert_eq!(
+        faces(&[words("("), code("a_b"), words(").")]),
+        [inter, mono, mono, mono, inter, inter]
+    );
+    assert_eq!(faces(&[code("ab"), words(".")]), [mono, mono, inter]);
 }
 
 /// A GIF in a document plays, as it does on GitHub: it was shown still. Each
@@ -30856,6 +31112,7 @@ fn probe_the_cleared_words() {
         Spot {
             rel: "src/load.rs".into(),
             name: "load".into(),
+            kind: "function".into(),
             line: 4,
             end_line: 90,
             score: 9,
@@ -30864,6 +31121,7 @@ fn probe_the_cleared_words() {
         Spot {
             rel: "src/Post.vue".into(),
             name: String::new(),
+            kind: String::new(),
             line: 1,
             end_line: 1,
             score: 4,
@@ -31335,7 +31593,7 @@ fn probe_the_walkthroughs() {
             </svg>"##;
         app.insert_svg(
             crate::richmd::mermaid_key(diagram),
-            crate::richmd::prepare_svg(raw, false),
+            crate::richmd::prepare_svg(raw),
         );
     };
 
@@ -32358,6 +32616,7 @@ fn probe_the_notes_and_progress() {
         y: 260.0,
         insight: None,
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -35838,7 +36097,7 @@ fn readme_frame(app: &App, dir: &std::path::Path, name: &str, size: Size) {
 
 /// [`readme_frame`]'s picture, in the theme set: for a probe that looks at
 /// the light one too.
-fn frame_at_2x(app: &App, dir: &std::path::Path, name: &str, size: Size) {
+pub(crate) fn frame_at_2x(app: &App, dir: &std::path::Path, name: &str, size: Size) {
     frame_pointed(app, dir, name, size, mouse::Cursor::Unavailable);
 }
 
@@ -35892,6 +36151,21 @@ fn frame_of_window(
             },
         );
         ui.operate(renderer, &mut scroll);
+        // A page, at the block it is read at.
+        if v.shows_page().is_some() {
+            let seen = v.page.seen.get();
+            let gone_to = v.page.gone_to.map(|item| (item, -super::OVER));
+            let (item, into) = gone_to.unwrap_or((seen.top, seen.into));
+            let spot = super::spots::to_spot(super::doc_scroll_id(pane), item, into);
+            let mut next: Box<dyn Operation> = Box::new(spot);
+            loop {
+                ui.operate(renderer, &mut black_box(&mut *next));
+                match next.finish() {
+                    Outcome::Chain(then) => next = then,
+                    _ => break,
+                }
+            }
+        }
     }
     let before = std::time::Instant::now() - 2 * super::late::UNSAID;
     for frame in [
@@ -37932,6 +38206,7 @@ fn probe_the_code_menu() {
         y: 16.0,
         insight: crate::InsightKind::for_lang(lang),
         served: true,
+        document: None,
         by_pointer: true,
         line_top: None,
         test: None,
@@ -38087,8 +38362,8 @@ fn show_media(app: &mut App, rel: &str, bytes: Vec<u8>) {
 /// A file that is no text is shown for what it is, and the window's edges
 /// say what there is to say of it: no language, no line and column, no
 /// lines in the margin — a picture's size, the page of a PDF the reader is
-/// on, how large the file is. Its folder is one press away, beside its
-/// name; Diff and Time Travel, with no lines to work on, are faded.
+/// on, how large the file is. Its folder is one press away, among the file's
+/// tools; Diff and Time Travel, with no lines to work on, are faded.
 #[test]
 fn a_file_that_is_no_text_is_shown_with_its_facts() {
     let mut app = reader_app();
@@ -38105,7 +38380,7 @@ fn a_file_that_is_no_text_is_shown_with_its_facts() {
     for gone in ["Plain Text", "Line 1", "Column 1", "File Too Large"] {
         assert!(!seen(&app, gone), "{gone}");
     }
-    // No sentence under it, and no button: the folder is by the name.
+    // No sentence under it, and no button: the folder is an icon at the top.
     let said = super::sheet::reveal_label();
     assert!(!seen(&app, said), "a word at rest");
     let abs = app.active_viewer().unwrap().abs.clone();
@@ -38172,7 +38447,7 @@ fn a_file_that_is_no_text_is_shown_with_its_facts() {
 /// Lay the window out once, so that what measures itself says so — a
 /// media pane its room — and draw the pages of a PDF that came into view,
 /// on this thread.
-fn settle_media(app: &mut App, size: Size) {
+pub(crate) fn settle_media(app: &mut App, size: Size) {
     use crate::editor::media::Body;
     use iced::advanced::renderer::Headless;
     crate::fonts::load();
@@ -38548,63 +38823,6 @@ async fn a_proof_is_walked_once_its_formulas_are_drawn() {
     drop(sim);
     let _ = app.update(Message::Proof(crate::ProofMsg::ToggleMath));
     assert!(shows(&mut sim_of(&app), "+ h : n = 1"));
-}
-
-/// A doc comment's mathematics (`$…$`, as Mathlib's doc comments write
-/// it) is typeset on the API Docs page as it is in a hover: prepared once
-/// the page is shown, the comments with none left to the markdown widget.
-#[test]
-fn a_doc_pages_mathematics_is_typeset() {
-    let mut app = reader_app();
-    let item = |name: &str, doc: &str| clew_protocol::DocItem {
-        name: name.into(),
-        kind: "theorem".into(),
-        signature: format!("theorem {name} : True"),
-        line: 1,
-        doc: doc.into(),
-        public: true,
-        children: Vec::new(),
-        refs: Default::default(),
-    };
-    let mut top = item(
-        "abs_tendsto",
-        "The limit $\\lim_{x\\to+\\infty}|x|=+\\infty$, for \\$5.",
-    );
-    top.children = vec![
-        item("plain", "Costs $5 and $10 with tax."),
-        item("shown", "Displayed:\n\n$$\\sum_{i=0}^n i$$\n"),
-    ];
-    let mut entries = Vec::new();
-    crate::app::tasks::flatten_doc(&top, 0, true, &mut entries);
-    assert!(entries[0].doc_math.is_some(), "inline mathematics");
-    assert!(entries[1].doc_math.is_none(), "money is prose");
-    assert!(entries[2].doc_math.is_some(), "a displayed formula");
-    app.proj.docs.page = Some(crate::DocPage {
-        rel: "Basic.lean".into(),
-        entries,
-    });
-    // Prepared by the update after the page is shown, once.
-    let _ = app.update(Message::Noop);
-    let page = app.proj.docs.page.as_ref().unwrap();
-    assert!(page.entries.iter().all(|e| e.doc_math.is_none()));
-    assert!(
-        page.entries[0]
-            .doc_rich
-            .iter()
-            .any(|s| matches!(s, crate::PreparedSeg::InlineLine(_))),
-        "{:?}",
-        page.entries[0].doc_rich
-    );
-    assert!(page.entries[1].doc_rich.is_empty());
-    assert!(
-        page.entries[2]
-            .doc_rich
-            .iter()
-            .any(|s| matches!(s, crate::PreparedSeg::DisplayMath(..)))
-    );
-    // The page is laid out with them, its heading where it was.
-    let mut sim = sim_elem(super::docs_page(&app, page));
-    assert!(shows(&mut sim, "abs_tendsto"));
 }
 
 /// Where the cursor is on nothing — no goals, no expected type, no

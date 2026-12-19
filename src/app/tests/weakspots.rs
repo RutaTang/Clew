@@ -93,6 +93,65 @@ fn the_page_lists_a_local_projects_weak_spots() {
     assert!(app.proj.ask_spoken, "what waits there is as it was");
 }
 
+/// A paper's weak spots are in its sections: what it refers to and nothing
+/// is, its names set as words and not as code. One in an old encoding is
+/// read for its names all the same; with a file too large to read, what it
+/// may define is not called undefined. Ask is asked of a text.
+#[test]
+fn the_page_lists_a_papers_weak_spots() {
+    const MAIN: &str = "\\documentclass{article}\n\\begin{document}\n\\section{Results}\n\
+        See \\ref{fig:gone}, \\ref{sec:more} and \\cite{knuth, nobody}.\n\
+        \\input{more}\n\\bibliography{refs}\n\\end{document}\n";
+    let mut app = scanned_app("weak-paper");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    std::fs::write(root.join("main.tex"), MAIN).unwrap();
+    std::fs::write(
+        root.join("more.tex"),
+        b"\\section{Caf\xe9}\\label{sec:more}\nText.\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("refs.bib"), "@book{knuth, title={TeX}}\n").unwrap();
+    scan_synchronously(&mut app, root.clone());
+    let listed = |app: &mut App| -> Vec<String> {
+        app.proj.weak.spots = None;
+        let task = app.update(Message::Weak(WeakMsg::Show));
+        for m in run_task(task) {
+            let _ = app.update(m);
+        }
+        let spots = app.proj.weak.spots.clone().expect("measured");
+        spots
+            .iter()
+            .map(|s| {
+                let why: Vec<String> = s.reasons.iter().map(crate::ui::reason_words).collect();
+                format!("{}:{} {}: {}", s.rel, s.line, s.name, why.join(", "))
+            })
+            .collect()
+    };
+    assert_eq!(
+        listed(&mut app),
+        ["main.tex:4 Results: 1 undefined reference, 1 undefined citation"]
+    );
+    let file = std::path::Path::new("main.tex");
+    assert!(!crate::ui::named_in_code(file, "heading"));
+    assert!(!crate::ui::named_in_code(file, "theorem"));
+    assert!(crate::ui::named_in_code(
+        std::path::Path::new("A.lean"),
+        "theorem"
+    ));
+
+    app.llm_config_cache = Some(Some(unreachable_llm()));
+    let _rx = attach_server(&mut app);
+    let _ = app.update(Message::Weak(WeakMsg::AskWhy(0)));
+    let asked = app.proj.ask_turns.last().expect("asked").question.clone();
+    assert!(asked.contains("“Results” at main.tex:4"), "{asked}");
+    assert!(!asked.contains("safer"), "of a text: {asked}");
+
+    let large = "% \n".repeat(3 << 20);
+    std::fs::write(root.join("large.tex"), large).unwrap();
+    scan_synchronously(&mut app, root);
+    assert_eq!(listed(&mut app), [""; 0]);
+}
+
 /// A remote project's files are measured as its host has them, read over
 /// `ReadSources`: none of this machine's same-pathed files is read.
 #[test]
@@ -260,6 +319,7 @@ fn a_list_longer_than_the_page_shows_is_cut_and_said_to_be() {
             .map(|i| Spot {
                 rel: format!("src/f{i:03}.rs"),
                 name: format!("spot{i:03}"),
+                kind: "function".into(),
                 line: 1,
                 end_line: 90,
                 score: (n - i) as u32,
@@ -307,6 +367,7 @@ fn probe_the_weak_spots_page() {
     let project = app.proj.project.as_ref().unwrap();
     let root = project.root.clone();
     let files = crate::app::weakspots::code_files(&project.files);
+    let documents = crate::app::weakspots::documents_of(project);
     let count = files.len();
     let texts: Vec<(String, String, &'static str)> = files
         .into_iter()
@@ -316,11 +377,11 @@ fn probe_the_weak_spots_page() {
                 &abs,
                 crate::app::weakspots::MAX_FILE_BYTES,
             )?;
-            Some((rel, String::from_utf8(bytes).ok()?, lang))
+            Some((rel, crate::app::weakspots::text_of(bytes, lang)?, lang))
         })
         .collect();
     let spots = clew_core::weakspots::rank(
-        crate::app::weakspots::measure_all(texts),
+        crate::app::weakspots::measure_all(texts, documents),
         |_| None,
         // As the app asks: one more than it shows.
         crate::app::weakspots::SHOWN + 1,

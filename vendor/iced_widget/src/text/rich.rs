@@ -12,6 +12,8 @@ use crate::core::{
     Rectangle, Shell, Size, Vector, Widget,
 };
 
+use std::ops::Range;
+
 /// A bunch of [`Rich`] text.
 pub struct Rich<
     'a,
@@ -36,6 +38,8 @@ pub struct Rich<
     class: Theme::Class<'a>,
     hovered_link: Option<usize>,
     on_link_click: Option<Box<dyn Fn(Link) -> Message + 'a>>,
+    /// clew patch: whether the links of two spans are one.
+    is_one_link: Option<fn(&Link, &Link) -> bool>,
 }
 
 impl<'a, Link, Message, Theme, Renderer>
@@ -61,6 +65,7 @@ where
             class: Theme::default(),
             hovered_link: None,
             on_link_click: None,
+            is_one_link: None,
         }
     }
 
@@ -140,8 +145,12 @@ where
     pub fn on_link_click(
         mut self,
         on_link_click: impl Fn(Link) -> Message + 'a,
-    ) -> Self {
+    ) -> Self
+    where
+        Link: PartialEq,
+    {
         self.on_link_click = Some(Box::new(on_link_click));
+        self.is_one_link = Some(Link::eq);
         self
     }
 
@@ -179,6 +188,31 @@ where
     pub fn class(mut self, class: impl Into<Theme::Class<'a>>) -> Self {
         self.class = class.into();
         self
+    }
+}
+
+impl<Link, Message, Theme, Renderer> Rich<'_, Link, Message, Theme, Renderer>
+where
+    Link: Clone + 'static,
+    Theme: Catalog,
+    Renderer: core::text::Renderer,
+{
+    /// clew patch: the spans of the link under the cursor, which are several
+    /// where code, bold or a formula is among its words. Only the one under
+    /// the cursor was underlined.
+    pub fn hovered_link(&self) -> Range<usize> {
+        let spans = self.spans.as_ref().as_ref();
+        let link = |index: usize| spans.get(index)?.link.as_ref();
+        let Some((index, is_one)) = self.hovered_link.zip(self.is_one_link)
+        else {
+            return 0..0;
+        };
+        let is_of_it = |other: &usize| {
+            link(index).zip(link(*other)).is_some_and(|(a, b)| is_one(a, b))
+        };
+        let before = (0..index).rev().take_while(is_of_it).count();
+        let after = (index..spans.len()).take_while(is_of_it).count();
+        index - before..index + after
     }
 }
 
@@ -269,10 +303,10 @@ where
             .downcast_ref::<State<Link, Renderer::Paragraph>>();
 
         let style = theme.style(&self.class);
+        let hovered_link = self.hovered_link();
 
         for (index, span) in self.spans.as_ref().as_ref().iter().enumerate() {
-            let is_hovered_link = self.on_link_click.is_some()
-                && Some(index) == self.hovered_link;
+            let is_hovered_link = hovered_link.contains(&index);
 
             if span.highlight.is_some()
                 || span.underline
@@ -306,33 +340,33 @@ where
                 }
 
                 if span.underline || span.strikethrough || is_hovered_link {
+                    // clew patch: one line under all of a link, where its
+                    // words' is: code in it is smaller.
                     let size = span
                         .size
+                        .filter(|_| !is_hovered_link || hovered_link.len() == 1)
                         .or(self.size)
                         .unwrap_or(renderer.default_size());
-
-                    let line_height = span
-                        .line_height
-                        .unwrap_or(self.line_height)
-                        .to_absolute(size);
 
                     let color = span
                         .color
                         .or(style.color)
                         .unwrap_or(defaults.text_color);
 
-                    let baseline = translation
-                        + Vector::new(
-                            0.0,
-                            size.0 + (line_height.0 - size.0) / 2.0,
-                        );
+                    // clew patch: from the middle of where the span is, not
+                    // from its line's top, half a line of its own down: a
+                    // taller formula on the line makes it taller.
+                    let baseline = |bounds: &Rectangle| {
+                        Point::new(bounds.x, bounds.center_y() + size.0 / 2.0)
+                            + translation
+                    };
 
                     if span.underline || is_hovered_link {
                         for bounds in &regions {
                             renderer.fill_quad(
                                 renderer::Quad {
                                     bounds: Rectangle::new(
-                                        bounds.position() + baseline
+                                        baseline(bounds)
                                             - Vector::new(0.0, size.0 * 0.08),
                                         Size::new(bounds.width, 1.0),
                                     ),
@@ -348,7 +382,7 @@ where
                             renderer.fill_quad(
                                 renderer::Quad {
                                     bounds: Rectangle::new(
-                                        bounds.position() + baseline
+                                        baseline(bounds)
                                             - Vector::new(0.0, size.0 / 2.0),
                                         Size::new(bounds.width, 1.0),
                                     ),
@@ -387,16 +421,29 @@ where
             return;
         };
 
-        let was_hovered = self.hovered_link.is_some();
+        let was_hovered = self.hovered_link;
 
         if let Some(position) = cursor.position_in(layout.bounds()) {
             let state = tree
                 .state
                 .downcast_ref::<State<Link, Renderer::Paragraph>>();
 
+            // clew patch: only where the link's words are. The text engine
+            // answers with the nearest span, so the room beside a line that
+            // ends in a link — broken there, or centred — was the link's.
+            let is_on = |span: usize| {
+                state
+                    .paragraph
+                    .span_bounds(span)
+                    .iter()
+                    .any(|bounds| bounds.contains(position))
+            };
+
             self.hovered_link =
                 state.paragraph.hit_span(position).and_then(|span| {
-                    if self.spans.as_ref().as_ref().get(span)?.link.is_some() {
+                    if self.spans.as_ref().as_ref().get(span)?.link.is_some()
+                        && is_on(span)
+                    {
                         Some(span)
                     } else {
                         None
@@ -406,7 +453,7 @@ where
             self.hovered_link = None;
         }
 
-        if was_hovered != self.hovered_link.is_some() {
+        if was_hovered != self.hovered_link {
             shell.request_redraw();
         }
 

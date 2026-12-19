@@ -39,6 +39,7 @@
 //! - `lsp` — language servers and the Language Servers panel
 //! - `debug` — the DAP debugger
 //! - `docs` — the DOCS tab
+//! - `documents` — what Explain reads of LaTeX's and Typst's documents
 //! - `tutorial`, `updater` — the guided tour and auto-update
 
 mod prelude;
@@ -61,14 +62,15 @@ mod calls;
 mod connect;
 pub(crate) mod content;
 pub(crate) mod data;
-mod debug;
-pub(crate) mod docmath;
+pub(crate) mod debug;
 mod docs;
+pub(crate) mod documents;
 mod editor;
 pub(crate) mod embedding;
 pub(crate) mod explain;
 pub(crate) mod fakerun;
 pub(crate) mod flow;
+pub(crate) mod formulas;
 pub(crate) mod glossary;
 mod graph;
 pub(crate) mod history;
@@ -109,6 +111,7 @@ mod runtime;
 pub use runtime::note_window_system;
 pub(crate) mod choices;
 pub(crate) mod onscreen;
+pub(crate) mod pages;
 pub(crate) mod pickers;
 mod semantic;
 pub(crate) mod server;

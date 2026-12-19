@@ -49,10 +49,24 @@ use crate::viewer::{InlayHints, display_cols};
 /// it (48 px of number, then 20); it scales with the code's size.
 const CODE_GAP: f32 = 20.0;
 
+/// So far from where a thing begins, a peek of it is no longer by the
+/// pointer: half the width of the widest one.
+pub(crate) const FAR: f32 = 280.0;
+
 /// Width of the gutter: the line number right-aligned in the first
 /// [`NUMBER_COLS`], then room before the code that holds the fold arrow.
 fn gutter_width(char_width: f32, font_size: f32) -> f32 {
     number_width(char_width, font_size) + CODE_GAP * font_size / 13.0
+}
+
+/// How much of a view `width` wide its code has: what is right of the gutter,
+/// and left of the minimap where it has one.
+pub(crate) fn code_room(width: f32, char_width: f32, font_size: f32, minimap: bool) -> f32 {
+    let map = match minimap {
+        true => MINIMAP_GAP + MINIMAP_WIDTH + MINIMAP_LANE,
+        false => 0.0,
+    };
+    width - gutter_width(char_width, font_size) - map
 }
 
 /// Width of the column the line number is right-aligned in: the design's
@@ -687,6 +701,8 @@ pub enum HlKind {
     Occurrence,
     /// A matched bracket pair.
     Bracket,
+    /// The word that is read in what stands beside the code: its PDF.
+    Beside,
     /// Diagnostic underline (drawn as an underline, not a fill).
     DiagError,
     DiagWarn,
@@ -783,13 +799,14 @@ pub struct CodeView<'a, Message> {
     on_drag_scroll: Option<Box<dyn Fn(Vector) -> Message + 'a>>,
     /// Right-click: (line, col) hit + window point to place a context menu.
     on_context: Box<dyn Fn(Hit, Point) -> Message + 'a>,
-    /// Hover over a new token: (line, col) hit + window point (for the peek).
+    /// Hover over a new token: (line, col) hit + the token's top left corner,
+    /// which the peek hangs from ([`CodeView::word_corner`]).
     on_hover: Option<Box<dyn Fn(Hit, Point) -> Message + 'a>>,
     /// The cursor left the code area — clear any open peek.
     on_hover_end: Option<Box<dyn Fn() -> Message + 'a>>,
     /// The gutter line the pointer rests on (0-based), or `None` as it
-    /// leaves the gutter, with where the pointer is: what a breakpoint or a
-    /// bookmark there says is shown beside it.
+    /// leaves the gutter, with its row's top left corner: what a breakpoint
+    /// or a bookmark there says is shown under it.
     on_gutter: Option<OnGutter<'a, Message>>,
     /// Gutter fold-arrow click on a header line.
     on_fold: Option<Box<dyn Fn(usize) -> Message + 'a>>,
@@ -950,8 +967,10 @@ impl<'a, Message> CodeView<'a, Message> {
         self
     }
 
-    pub fn on_breakpoint(mut self, f: impl Fn(usize) -> Message + 'a) -> Self {
-        self.on_breakpoint = Some(Box::new(f));
+    /// What a click in the margin sets a breakpoint by: `None` where no
+    /// debugger runs what is written here, and the click is the text's.
+    pub fn on_breakpoint(mut self, f: Option<impl Fn(usize) -> Message + 'a>) -> Self {
+        self.on_breakpoint = f.map(|f| Box::new(f) as Box<dyn Fn(usize) -> Message + 'a>);
         self
     }
 
@@ -973,6 +992,12 @@ impl<'a, Message> CodeView<'a, Message> {
         self.on_run_mark.is_some()
             && self.run_marks.contains(&line)
             && !self.breakpoints.contains(&line)
+    }
+
+    /// Whether a click left of the fold arrow does something of the line's:
+    /// sets a breakpoint, or runs from it.
+    fn margin_takes_clicks(&self) -> bool {
+        self.on_breakpoint.is_some() || self.on_run_mark.is_some()
     }
 
     /// Folding inputs: the row→line projection (`None` when nothing is folded),
@@ -1711,9 +1736,10 @@ struct State<P> {
     last_hover: Option<(usize, usize)>,
     /// Row the mouse currently hovers, to reveal the fold arrow on that line.
     hover_row: Option<usize>,
-    /// The gutter row the pointer is over, where a click sets a breakpoint:
-    /// redrawn as it moves, for the dot shown there before it is set.
-    breakpoint_row: Option<usize>,
+    /// The margin row the pointer is over, where a click sets a breakpoint
+    /// or runs: redrawn as it moves, for the dot shown there before it is
+    /// set and the ▶ lit under it.
+    margin_row: Option<usize>,
     /// The gutter line last reported to `on_gutter` (0-based).
     gutter_line: Option<usize>,
     /// True while dragging the minimap to scroll.
@@ -1745,7 +1771,7 @@ impl<P> Default for State<P> {
             cmd_held: false,
             last_hover: None,
             hover_row: None,
-            breakpoint_row: None,
+            margin_row: None,
             gutter_line: None,
             minimap_drag: false,
             cache: RefCell::new(LineCache::default()),
@@ -1977,13 +2003,16 @@ where
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let breakpoint_row = self.on_breakpoint.as_ref().and_then(|_| {
-                    let p = cursor.position_in(bounds)?;
-                    (p.x < FOLD_ARROW_COL as f32 * state.char_width)
-                        .then(|| (p.y / self.line_height) as usize)
-                });
-                if state.breakpoint_row != breakpoint_row {
-                    state.breakpoint_row = breakpoint_row;
+                let margin_row = self
+                    .margin_takes_clicks()
+                    .then(|| {
+                        let p = cursor.position_in(bounds)?;
+                        (p.x < FOLD_ARROW_COL as f32 * state.char_width)
+                            .then(|| (p.y / self.line_height) as usize)
+                    })
+                    .flatten();
+                if state.margin_row != margin_row {
+                    state.margin_row = margin_row;
                     shell.request_redraw();
                 }
                 // Track the hovered row so the fold arrow can appear on it.
@@ -2032,7 +2061,11 @@ where
                         && state.gutter_line != gutter
                     {
                         state.gutter_line = gutter;
-                        let at = cursor.position().unwrap_or(Point::new(bounds.x, bounds.y));
+                        let row = cursor
+                            .position_in(bounds)
+                            .map_or(0.0, |p| (p.y / self.line_height).floor());
+                        let at =
+                            Point::new(bounds.x.max(viewport.x), bounds.y + row * self.line_height);
                         shell.publish(on_gutter(gutter, at));
                     }
                     let in_gutter = gutter.is_some() && self.on_gutter.is_some();
@@ -2051,8 +2084,11 @@ where
                                 let token = (hit.0, self.hover_token(hit.0, hit.1));
                                 if state.last_hover != Some(token) {
                                     state.last_hover = Some(token);
-                                    let at =
-                                        cursor.position().unwrap_or(Point::new(bounds.x, bounds.y));
+                                    let corner = self.word_corner(state, point, token);
+                                    let at = Point::new(
+                                        (bounds.x + corner.x).max(viewport.x),
+                                        bounds.y + corner.y,
+                                    );
                                     shell.publish(on_hover(hit, at));
                                 }
                             }
@@ -2272,7 +2308,8 @@ where
         // The row of the gutter the pointer is over, where a click sets a
         // breakpoint: shown there, faintly, before it is set — with nothing
         // to see, click-to-set was found only by chance.
-        let hover_gutter_row = (self.on_breakpoint.is_some() || self.on_run_mark.is_some())
+        let hover_gutter_row = self
+            .margin_takes_clicks()
             .then(|| {
                 let point = cursor.position_in(bounds)?;
                 (point.x < FOLD_ARROW_COL as f32 * state.char_width)
@@ -2346,7 +2383,7 @@ where
                         },
                         ..renderer::Quad::default()
                     },
-                    theme::with_alpha(theme::accent(), if theme::is_light() { 0.07 } else { 0.08 }),
+                    theme::read_line(),
                 );
             }
             // Its marks at the gutter's left: a bookmark's ribbon, then a
@@ -2358,7 +2395,8 @@ where
                     refused: self.unverified_breakpoints.contains(&(i + 1)),
                 }),
                 self.shows_run_mark(i + 1),
-                hover_gutter_row == Some(row),
+                hover_gutter_row == Some(row)
+                    && (self.on_breakpoint.is_some() || self.shows_run_mark(i + 1)),
                 bounds.x,
                 y,
                 lh,
@@ -2442,6 +2480,7 @@ where
                     HlKind::FindMatch => theme::with_alpha(theme::find(), 0.28),
                     HlKind::Occurrence => theme::with_alpha(theme::fg(), 0.16),
                     HlKind::Bracket => theme::with_alpha(theme::accent(), 0.35),
+                    HlKind::Beside => theme::with_alpha(theme::accent(), 0.28),
                     HlKind::DiagError => theme::danger(),
                     HlKind::DiagWarn => theme::warning(),
                     HlKind::DiagHint => theme::info(),
@@ -3441,6 +3480,34 @@ impl<Message> CodeView<'_, Message> {
         // The paragraph has inlay chips spliced in; map the visual column back
         // to the source column every Hit consumer expects.
         (line, self.unspliced_col(line, spliced))
+    }
+
+    /// The top left corner, in the view, of the word the pointer is on at
+    /// `point`: the one that starts at `word`, its line and column. Of a word
+    /// so long that its start is far from the pointer, the pointer's own place
+    /// along the line.
+    fn word_corner<P: text::Paragraph<Font = Font> + Glyphs>(
+        &self,
+        state: &State<P>,
+        point: Point,
+        word: Hit,
+    ) -> Point {
+        let (line, from) = word;
+        let row = (point.y / self.line_height) as usize;
+        let (from, to) = self.word_at(line, from).unwrap_or((from, from + 1));
+        let (from, to) = (
+            self.spliced_col(line, from, true),
+            self.spliced_col(line, to, false),
+        );
+        let cache = state.cache.borrow();
+        let shown = self.line_at_row(row).filter(|&shown| shown == line);
+        let left = match shown.and_then(|_| cache.get(self.cache_key(), row)) {
+            Some(shaped) => shaped.span_x(from, to, state.char_width).0,
+            None => self.shape::<P>(line).span_x(from, to, state.char_width).0,
+        };
+        let x = gutter_width(state.char_width, self.font_size) + left;
+        let x = if point.x - x > FAR { point.x } else { x };
+        Point::new(x, row as f32 * self.line_height)
     }
 }
 
@@ -4510,6 +4577,9 @@ mod hit_tests {
     }
 
     fn view(lines: &[crate::highlight::HlLine]) -> CodeView<'_, Msg> {
+        // (Loaded by another test half way through one of these, the code's
+        // own faces moved every glyph from where it had been measured.)
+        crate::fonts::load();
         // A generous width: before the first frame the extent is only the
         // column estimate, and these lines are wider than their columns.
         CodeView::new(
@@ -4526,6 +4596,7 @@ mod hit_tests {
     }
 
     fn gutter() -> f32 {
+        crate::fonts::load();
         gutter_width(measure_char_width::<iced::Renderer>(FONT), FONT)
     }
 
@@ -4838,6 +4909,46 @@ mod hit_tests {
                 Msg::Hover(0, 11)
             ]
         );
+    }
+
+    /// A word is said to be where it begins, wherever on it the pointer came
+    /// in, from whichever side: what is shown of it hangs from the word. And
+    /// a word so long that its start is far from the pointer, where the
+    /// pointer is.
+    #[test]
+    fn a_hovered_word_is_where_it_begins() {
+        use std::cell::RefCell;
+        crate::fonts::load();
+        let long = "x".repeat(90);
+        let src = format!("let total = 1;\n  total + {long}\n");
+        let lines = plain_lines(&src);
+        let corners: RefCell<Vec<Point>> = RefCell::default();
+        let cw = measure_char_width::<iced::Renderer>(FONT);
+        let over = |column: f32, y: f32| {
+            let view = view(&lines).on_hover(|(l, c), at| {
+                corners.borrow_mut().push(at);
+                Msg::Hover(l, c)
+            });
+            let mut sim = iced_test::simulator(view);
+            let p = Point::new(gutter() + column * cw, y);
+            sim.point_at(p);
+            let _ = sim.simulate([Event::Mouse(mouse::Event::CursorMoved { position: p })]);
+            drop(sim);
+            corners.borrow_mut().pop().expect("a word")
+        };
+        // `total`, from its first letter and its last, from over and under.
+        let first = over(4.1, 1.0);
+        assert!((first.x - (gutter() + 4.0 * cw)).abs() < 0.5, "{first:?}");
+        assert_eq!(first.y, 0.0);
+        assert_eq!(over(8.9, LH - 1.0), first);
+        let second = over(6.5, LH * 1.5);
+        assert!((second.x - (gutter() + 2.0 * cw)).abs() < 0.5, "{second:?}");
+        assert_eq!(second.y, LH);
+        // Into the long one a little, and far along it.
+        let near = over(15.0, LH * 1.5);
+        assert!((near.x - (gutter() + 10.0 * cw)).abs() < 0.5, "{near:?}");
+        let far = over(80.5, LH * 1.5);
+        assert!((far.x - (gutter() + 80.5 * cw)).abs() < 0.5, "{far:?}");
     }
 
     /// M4/M5: the gutter line the pointer rests on is reported once, as it
@@ -5359,7 +5470,7 @@ mod font_tests {
             |_| (),
             |_, _| (),
         )
-        .on_breakpoint(|_| ());
+        .on_breakpoint(Some(|_| ()));
         let widget: &mut dyn Widget<(), iced::Theme, Recorder> = &mut view;
         let mut tree = Tree::new(&*widget);
         let mut renderer = Recorder::default();
@@ -5398,6 +5509,80 @@ mod font_tests {
         assert!(faint_rows(over_code).is_empty(), "not over the code");
     }
 
+    /// Where no debugger runs what is written, the margin shows no dot and
+    /// takes no click but on a ▶: the rest of it is the text's, and a click
+    /// there puts the caret on the line.
+    #[test]
+    fn a_margin_with_no_debugger_shows_no_dot() {
+        use iced::advanced::Widget;
+        use iced::advanced::widget::Tree;
+        use iced::mouse::{Cursor, Interaction};
+        let source: String = (1..=20).map(|n| format!("Line {n}.\n")).collect();
+        let lines = crate::highlight::plain_lines(&source);
+        let lh = 20.0;
+        let mut view = crate::codeview::CodeView::new(
+            &lines,
+            20,
+            13.0,
+            lh,
+            iced::Color::WHITE,
+            |_| "press",
+            |_| "drag",
+            |_, _| "menu",
+        )
+        .on_breakpoint(None::<fn(usize) -> &'static str>)
+        .run_marks([3].into(), |_, _| "run");
+        let widget: &mut dyn Widget<&'static str, iced::Theme, Recorder> = &mut view;
+        let mut tree = Tree::new(&*widget);
+        let mut renderer = Recorder::default();
+        let node = widget.layout(
+            &mut tree,
+            &renderer,
+            &iced::advanced::layout::Limits::new(
+                iced::Size::ZERO,
+                iced::Size::new(800.0, f32::INFINITY),
+            ),
+        );
+        let viewport = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(800.0, 400.0));
+        let at = |row: f32| Cursor::Available(iced::Point::new(4.0, row * lh + 5.0));
+        widget.draw(
+            &tree,
+            &mut renderer,
+            &iced::Theme::Dark,
+            &iced::advanced::renderer::Style::default(),
+            iced::advanced::Layout::new(&node),
+            at(6.0),
+            &viewport,
+        );
+        let dots = renderer.quads.iter();
+        let dots = dots.filter(|(b, c)| c.a > 0.05 && b.width < 12.0 && b.width == b.height);
+        assert_eq!(dots.count(), 0, "a dot where none can be set");
+        let mut pressed = |row: f32| {
+            let hand = widget.mouse_interaction(
+                &tree,
+                iced::advanced::Layout::new(&node),
+                at(row),
+                &viewport,
+                &renderer,
+            );
+            let mut said = Vec::new();
+            let mut shell = iced::advanced::Shell::new(&mut said);
+            widget.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                iced::advanced::Layout::new(&node),
+                at(row),
+                &renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut shell,
+                &viewport,
+            );
+            (hand, said)
+        };
+        assert_eq!(pressed(6.0), (Interaction::Idle, vec!["press"]));
+        assert_eq!(pressed(2.0), (Interaction::Pointer, vec!["run"]));
+    }
+
     /// What a click in the gutter does shows in the pointer: a hand over a
     /// fold arrow and over the margin a click sets a breakpoint in, an arrow
     /// over the gutter that takes no click (a line that folds nothing), the
@@ -5424,7 +5609,7 @@ mod font_tests {
         )
         .folds(None, &headers, &collapsed)
         .on_fold(|_| ())
-        .on_breakpoint(|_| ());
+        .on_breakpoint(Some(|_| ()));
         let widget: &mut dyn Widget<(), iced::Theme, Recorder> = &mut view;
         let mut tree = Tree::new(&*widget);
         let renderer = Recorder::default();

@@ -43,6 +43,7 @@ use crate::{tr, trn};
 pub use clew_core::imports::RawImport;
 #[cfg(test)]
 pub use clew_core::imports::imports_of;
+pub(crate) use clew_core::normalized as normalize;
 
 /// Where an import points once resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,6 +214,15 @@ pub struct Resolver {
     /// Each Lua file's name (`util.lua`, `init.lua`) with the files so
     /// named, sorted. See [`Resolver::resolve_lua`].
     lua_files: HashMap<String, Vec<PathBuf>>,
+    /// Each file a LaTeX document can load (`intro.tex`, `thesis.cls`,
+    /// `refs.bib`) by its name, with the files so named, sorted. See
+    /// [`Resolver::resolve_latex`].
+    latex_files: HashMap<String, Vec<PathBuf>>,
+    /// Each Typst package the project holds by its name, with the file its
+    /// `typst.toml` says an import of it reads: a local project's, read off
+    /// disk ([`Resolver::new`]). A template's own example imports it as any
+    /// document does (`#import "@preview/ilm:1.4.1"`).
+    typst_packages: HashMap<String, PathBuf>,
     /// Each Erlang application the project holds by its `src/<app>.app.src`,
     /// with the application's directory — whatever that directory is called.
     erlang_apps: HashMap<String, PathBuf>,
@@ -871,7 +881,40 @@ impl Resolver {
             .collect();
         r = r.with_manifests(&clew_core::imports::source_manifests(root, &rels));
         r.read_swift_manifests(|manifest| std::fs::read_to_string(manifest).ok());
+        r.read_typst_manifests();
         r
+    }
+
+    /// Take the Typst packages the project's `typst.toml`s describe
+    /// ([`Resolver::typst_packages`]).
+    fn read_typst_manifests(&mut self) {
+        let mut manifests: Vec<&PathBuf> = self
+            .files
+            .iter()
+            .filter(|f| f.file_name().is_some_and(|name| name == "typst.toml"))
+            .collect();
+        // (Of two of one name, the one nearer the root.)
+        manifests.sort_by_key(|f| (f.components().count(), f.as_path()));
+        let mut packages: HashMap<String, PathBuf> = HashMap::new();
+        for manifest in manifests.into_iter().take(1000) {
+            let Some(package) = std::fs::read_to_string(manifest)
+                .ok()
+                .and_then(|text| text.parse::<toml::Table>().ok())
+                .and_then(|table| Some(table.get("package")?.as_table()?.clone()))
+            else {
+                continue;
+            };
+            let word = |key: &str| package.get(key).and_then(|v| v.as_str());
+            if let (Some(name), Some(entry), Some(dir)) =
+                (word("name"), word("entrypoint"), manifest.parent())
+            {
+                let file = normalize(&dir.join(entry));
+                if self.has_file(&file) {
+                    packages.entry(name.to_string()).or_insert(file);
+                }
+            }
+        }
+        self.typst_packages = packages;
     }
 
     /// Replace the TypeScript/JavaScript path-mapping configs (for callers that
@@ -1097,10 +1140,17 @@ impl Resolver {
         let mut c_headers: HashMap<String, Vec<PathBuf>> = HashMap::new();
         let mut shell_scripts: HashMap<String, Vec<PathBuf>> = HashMap::new();
         let mut lua_files: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        let mut latex_files: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for file in &file_set {
             let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            if LATEX_LOADABLE.iter().any(|e| name.ends_with(e)) {
+                latex_files
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(file.clone());
+            }
             if name.ends_with(".lua") {
                 lua_files
                     .entry(name.to_string())
@@ -1151,6 +1201,7 @@ impl Resolver {
             .chain(c_headers.values_mut())
             .chain(shell_scripts.values_mut())
             .chain(lua_files.values_mut())
+            .chain(latex_files.values_mut())
         {
             files.sort();
         }
@@ -1203,6 +1254,8 @@ impl Resolver {
             c_headers,
             shell_scripts,
             lua_files,
+            latex_files,
+            typst_packages: HashMap::new(),
             js_packages: HashMap::new(),
             solidity: clew_core::solidity::Layout::of(root, files, &|_| None),
             swift_targets: HashMap::new(),
@@ -1351,6 +1404,8 @@ impl Resolver {
             "bash" => self.resolve_shell(raw, from),
             "lua" => self.resolve_lua(raw, from),
             "swift" => self.resolve_swift(raw),
+            "latex" => self.resolve_latex(raw, from),
+            "typst" => self.resolve_typst(raw, from),
             "html" | "css" | "scss" | "less" => self.resolve_web(raw, from, lang),
             _ => Target::External(raw.module.clone()),
         }
@@ -2266,6 +2321,95 @@ impl Resolver {
             return Target::Internal(file);
         }
         Target::Unresolved(spec.to_string())
+    }
+
+    // --- LaTeX ---
+
+    /// `\input{sections/intro}` is the file `sections/intro.tex` of the
+    /// project (see [`clew_core::latex::file_named`]), and so is a class, a
+    /// package or a bibliography of its own, with its own extension. A
+    /// package or a class no project file is comes with TeX or from CTAN.
+    fn resolve_latex(&self, raw: &RawImport, from: &Path) -> Target {
+        use clew_core::latex::{BIBLIOGRAPHY, CLASS, PACKAGE, PART_OF, PERHAPS, VERBATIM};
+        let (path, extension) = [
+            (PACKAGE, ".sty"),
+            (CLASS, ".cls"),
+            (BIBLIOGRAPHY, ".bib"),
+            (VERBATIM, ""),
+            (PERHAPS, ".tex"),
+            (PART_OF, ".tex"),
+        ]
+        .iter()
+        .find_map(|(mark, extension)| Some((raw.module.strip_prefix(mark)?, *extension)))
+        .unwrap_or((raw.module.as_str(), ".tex"));
+        let path = path.strip_prefix("./").unwrap_or(path);
+        if path.starts_with('/') || path.contains("://") {
+            return Target::External(path.to_string());
+        }
+        let found = clew_core::latex::file_named(
+            path,
+            extension,
+            from,
+            &self.root,
+            |file| self.has_file(file),
+            |name| self.latex_files.get(name).map_or(&[], Vec::as_slice),
+        );
+        if let Some(file) = found {
+            return Target::Internal(file);
+        }
+        let alone = !path.contains('/');
+        let of_tex = match extension {
+            ".sty" | ".cls" => alone,
+            ".bib" => alone && clew_core::latex::is_distributed(path),
+            ".tex" => alone && clew_core::latex::is_distributed(path),
+            _ => false,
+        };
+        match of_tex {
+            true => Target::External(path.strip_suffix(extension).unwrap_or(path).to_string()),
+            false => Target::Unresolved(path.to_string()),
+        }
+    }
+
+    // --- Typst ---
+
+    /// `#import "lib/draw.typ"` is the file at that path from the importer,
+    /// and one that begins with `/` is from the folder Typst is run with as
+    /// its root: the project's, or one between it and the importer. A
+    /// package (`@preview/cetz:0.3.1`) is the project's own where a
+    /// `typst.toml` of its names it.
+    fn resolve_typst(&self, raw: &RawImport, from: &Path) -> Target {
+        use clew_core::{latex::BIBLIOGRAPHY, typst::INCLUDE};
+        let path = [INCLUDE, BIBLIOGRAPHY]
+            .iter()
+            .find_map(|mark| raw.module.strip_prefix(mark))
+            .unwrap_or(&raw.module);
+        if let Some(spec) = path.strip_prefix('@') {
+            let name = spec.split(':').next().unwrap_or(spec);
+            let name = name.rsplit('/').next().unwrap_or(name);
+            return match self.typst_packages.get(name) {
+                Some(file) if file != from => Target::Internal(file.clone()),
+                _ => Target::External(name.to_string()),
+            };
+        }
+        let dir = from.parent().unwrap_or(&self.root);
+        let found = match path.strip_prefix('/') {
+            Some(rest) => {
+                let mut roots: Vec<&Path> = dir
+                    .ancestors()
+                    .take_while(|d| d.starts_with(&self.root))
+                    .collect();
+                roots.reverse();
+                roots
+                    .into_iter()
+                    .map(|root| normalize(&root.join(rest)))
+                    .find(|file| self.has_file(file))
+            }
+            None => Some(normalize(&dir.join(path))).filter(|file| self.has_file(file)),
+        };
+        match found {
+            Some(file) => Target::Internal(file),
+            None => Target::Unresolved(path.to_string()),
+        }
     }
 
     // --- Dafny ---
@@ -3498,6 +3642,12 @@ const JS_EXTS: &[&str] = &[
     "ts", "tsx", "d.ts", "mts", "cts", "js", "jsx", "mjs", "cjs", "json",
 ];
 
+/// What a LaTeX document loads by name, by extension.
+const LATEX_LOADABLE: &[&str] = &[
+    ".tex", ".ltx", ".latex", ".sty", ".cls", ".clo", ".bib", ".bbx", ".cbx", ".lbx", ".tikz",
+    ".pgf", ".def", ".cfg",
+];
+
 /// What a C or C++ `#include` can name: headers, and source files a build
 /// includes whole (`x.inc`, `x.def`, a template's `.tpp`).
 const C_INCLUDABLE: &[&str] = &[
@@ -3636,20 +3786,6 @@ fn c_library(path: &str) -> String {
             .map_or(path, |(stem, _)| stem)
             .to_string(),
     }
-}
-
-fn normalize(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in p.components() {
-        match comp {
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            std::path::Component::CurDir => {}
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
 }
 
 /// Append `.ext` to a path's file name (so `foo` → `foo.ts`, keeping any dots).
@@ -5037,6 +5173,9 @@ impl ImportGraph {
                     // A part reaching its own library: inside the library,
                     // no dependency (with the library's `part`, no cycle).
                     EdgeKind::Enclosing
+                } else if lang == "latex" && r.module.starts_with(clew_core::latex::PART_OF) {
+                    // So with a chapter that names its book.
+                    EdgeKind::Enclosing
                 } else {
                     EdgeKind::Use
                 };
@@ -5065,6 +5204,8 @@ impl ImportGraph {
                 let only_within = match lang {
                     "bash" => e.specifier.starts_with(SHELL_RUN),
                     "erlang" | "elixir" => e.specifier.starts_with(MENTION),
+                    // What a document's own command is given may be no file.
+                    "latex" => e.specifier.starts_with(clew_core::latex::PERHAPS),
                     _ => false,
                 };
                 !only_within || matches!(&e.target, Target::Internal(to) if to != file)
@@ -8826,6 +8967,166 @@ mod resolution_tests {
             [EdgeKind::Inferred]
         );
         assert!(g.cycles().is_empty(), "{:?}", g.cycles());
+    }
+
+    /// LaTeX is run in the main file's folder, whichever file of it loads
+    /// another; a `.sty` elsewhere is found by its name; and what comes with
+    /// TeX is no project's.
+    #[test]
+    fn latex_loads_from_the_main_files_folder() {
+        let root = Path::new("/p");
+        let files: Vec<PathBuf> = [
+            "README.md",
+            "thesis/main.tex",
+            "thesis/refs.bib",
+            "thesis/chapters/intro.tex",
+            "thesis/chapters/method.tex",
+            "thesis/chapters/fig.pgf",
+            "thesis/code/run.py",
+            "sty/notation.sty",
+            "sty/house.cls",
+            "slides/main.tex",
+            "slides/intro.tex",
+        ]
+        .iter()
+        .map(|f| root.join(f))
+        .collect();
+        let r = Resolver::with_meta(root, &files, None, None);
+        let at = |module: &str, from: &str| r.resolve(&ri(module), &root.join(from), "latex");
+        let file = |f: &str| Target::Internal(root.join(f));
+        let main = "thesis/main.tex";
+        let intro = "thesis/chapters/intro.tex";
+        assert_eq!(at("chapters/intro", main), file(intro));
+        assert_eq!(at("./chapters/intro.tex", main), file(intro));
+        // From inside a chapter too: the folder is the book's.
+        assert_eq!(
+            at("chapters/method", intro),
+            file("thesis/chapters/method.tex")
+        );
+        assert_eq!(
+            at("chapters/fig.pgf", main),
+            file("thesis/chapters/fig.pgf")
+        );
+        assert_eq!(at("bibliography:refs", intro), file("thesis/refs.bib"));
+        assert_eq!(at("bibliography:refs.bib", main), file("thesis/refs.bib"));
+        assert_eq!(at("package:notation", main), file("sty/notation.sty"));
+        assert_eq!(at("class:house", main), file("sty/house.cls"));
+        assert_eq!(at("file:code/run.py", main), file("thesis/code/run.py"));
+        // Of two of a name, the nearer.
+        assert_eq!(at("intro", "slides/main.tex"), file("slides/intro.tex"));
+        assert_eq!(at("part-of:../main", intro), file(main));
+        assert_eq!(
+            at("package:amsmath", main),
+            Target::External("amsmath".into())
+        );
+        assert_eq!(
+            at("class:article", main),
+            Target::External("article".into())
+        );
+        assert_eq!(
+            at("glyphtounicode.tex", main),
+            Target::External("glyphtounicode".into())
+        );
+        assert_eq!(
+            at("bibliography:IEEEabrv", main),
+            Target::External("IEEEabrv".into())
+        );
+        assert_eq!(
+            at("chapters/gone", main),
+            Target::Unresolved("chapters/gone".into())
+        );
+        assert_eq!(
+            at("bibliography:gone", main),
+            Target::Unresolved("gone".into())
+        );
+        // What a command of the document's own is given is an import where
+        // there is such a file, and nothing where there is none.
+        let graph = graph_from_sources(
+            root,
+            &[
+                (
+                    main,
+                    "\\olinput{chapters/intro}\n\\olinput{nothing}\n\\input{\\dir/chapters/method}\n",
+                ),
+                (intro, "\\documentclass[../main]{subfiles}\n"),
+                ("thesis/chapters/method.tex", "\\section{Method}\n"),
+            ],
+        );
+        assert_eq!(
+            internal_uses(&graph, &root.join(main)),
+            [root.join(intro), root.join("thesis/chapters/method.tex")]
+        );
+        assert_eq!(graph.imports(&root.join(main)).len(), 2);
+        // A chapter that names its book is a part of it, and no cycle.
+        assert_eq!(
+            kinds(&graph, &root.join(intro), &root.join(main)),
+            [EdgeKind::Enclosing]
+        );
+        assert!(graph.cycles().is_empty(), "{:?}", graph.cycles());
+    }
+
+    /// Typst's paths are the importer's own, or the root's where they begin
+    /// with a slash; a package is the project's own where its `typst.toml`
+    /// names it.
+    #[test]
+    fn typst_loads_by_path_and_by_package() {
+        let dir = clew_core::testutil::TempDir::new("typst-imports");
+        let root = dir.path();
+        let files: Vec<PathBuf> = [
+            (
+                "typst.toml",
+                "[package]\nname = \"ilm\"\nentrypoint = \"src/lib.typ\"\n",
+            ),
+            ("src/lib.typ", ""),
+            ("src/draw.typ", ""),
+            ("template/main.typ", ""),
+            ("template/refs.bib", ""),
+            ("template/parts/one.typ", ""),
+        ]
+        .iter()
+        .map(|(rel, text)| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        })
+        .collect();
+        let r = Resolver::new(root, &files);
+        let at = |module: &str, from: &str| r.resolve(&ri(module), &root.join(from), "typst");
+        let file = |f: &str| Target::Internal(root.join(f));
+        assert_eq!(at("draw.typ", "src/lib.typ"), file("src/draw.typ"));
+        assert_eq!(
+            at("../src/draw.typ", "template/main.typ"),
+            file("src/draw.typ")
+        );
+        assert_eq!(
+            at("/src/draw.typ", "template/main.typ"),
+            file("src/draw.typ")
+        );
+        assert_eq!(
+            at("/parts/one.typ", "template/main.typ"),
+            file("template/parts/one.typ")
+        );
+        assert_eq!(
+            at("include:parts/one.typ", "template/main.typ"),
+            file("template/parts/one.typ")
+        );
+        assert_eq!(
+            at("bibliography:refs.bib", "template/main.typ"),
+            file("template/refs.bib")
+        );
+        assert_eq!(
+            at("@preview/ilm:1.4.1", "template/main.typ"),
+            file("src/lib.typ")
+        );
+        assert_eq!(
+            at("@preview/cetz:0.3.1", "src/lib.typ"),
+            Target::External("cetz".into())
+        );
+        assert_eq!(
+            at("gone.typ", "src/lib.typ"),
+            Target::Unresolved("gone.typ".into())
+        );
     }
 
     /// A Dart library's `part` is its own, as a Rust `mod` is; the part's

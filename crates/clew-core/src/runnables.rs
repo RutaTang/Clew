@@ -66,8 +66,8 @@ pub fn runnables_in(lang: &str, rel: &str, source: &str) -> Vec<Runnable> {
 }
 
 /// The runnables of `source`, in language `lang` (a key), in order.
-/// Rust and Python have them, JavaScript and TypeScript their tests, and
-/// Lean its `main`; other languages none yet.
+/// Rust and Python have them, JavaScript and TypeScript their tests, Lean
+/// its `main` and LaTeX its `\documentclass`; other languages none here.
 pub fn runnables(lang: &str, source: &str) -> Vec<Runnable> {
     runnables_given(lang, source, &Fixtures::default())
 }
@@ -119,6 +119,19 @@ pub fn runnables_given(lang: &str, source: &str, outer: &Fixtures) -> Vec<Runnab
                     name: "main".to_string(),
                     line,
                     span,
+                    scopes: Vec::new(),
+                })
+                .into_iter()
+                .collect();
+        }
+        // A document is compiled from where it begins.
+        "latex" => {
+            return crate::latex::class_line(source)
+                .map(|line| Runnable {
+                    kind: RunnableKind::Main,
+                    name: "main".to_string(),
+                    line,
+                    span: (line, line),
                     scopes: Vec::new(),
                 })
                 .into_iter()

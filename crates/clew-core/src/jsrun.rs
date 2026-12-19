@@ -801,6 +801,10 @@ pub fn run(
 ) -> Result<crate::spawn::RunEnd, String> {
     let mut cmd = crate::spawn::command(&command.program);
     cmd.args(&command.args).current_dir(&command.cwd);
+    // Where it was found itself: what it starts in turn (latexmk its
+    // compiler, a runner's `#!/usr/bin/env node`) is on no `PATH` an app
+    // opened from the Finder has.
+    cmd.env("PATH", crate::linerpc::run_path());
     // Its colours, as in a terminal: the run's output draws them. They
     // were turned off here (`NO_COLOR`) while that output showed an escape
     // code as text; a runner's reds and greens then came out black.

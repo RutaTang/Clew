@@ -120,9 +120,10 @@ impl<K: Hash + Eq> Ordinals<K> {
 /// Whether a symbol kind is a callable (a function or a method) — or a
 /// Lean theorem, a proof read as a function is: what Explain explains and
 /// the outline numbers among a file's same-name functions. A proof file was
-/// explained as a list of its theorems' names.
+/// explained as a list of its theorems' names. So is a document's passage
+/// ([`crate::passages`]), which refers to others as a function calls them.
 pub fn is_callable(kind: &str) -> bool {
-    matches!(kind, "function" | "method" | "theorem")
+    matches!(kind, "function" | "method" | "theorem") || crate::passages::is_passage(kind)
 }
 
 /// The symbol kinds that are types.
@@ -167,7 +168,8 @@ pub fn is_block(lang: &str, symbols: &[Symbol], s: &Symbol) -> bool {
     let lines = s.end_line.saturating_sub(s.line) + 1;
     match kind {
         "trigger" => true,
-        "impl" | "extension" | "macro" => lines > 1,
+        // (An environment is a LaTeX document's: `\\newenvironment`.)
+        "impl" | "extension" | "macro" | "environment" => lines > 1,
         "constant" | "static" => lines >= BLOCK_CONSTANT_LINES,
         "module" => {
             let within = |a: &Symbol, b: &Symbol| b.line <= a.line && a.end_line <= b.end_line;
@@ -700,7 +702,9 @@ pub fn try_extract_located(source: &str, lang_key: &str) -> Result<Vec<Located>,
     let source = &*source;
     // Compile (or fetch) the query before parsing, so a language without an
     // outline costs nothing.
-    crate::highlight::tags_query(lang)?;
+    if !lang.is_document() {
+        crate::highlight::tags_query(lang)?;
+    }
     if lang == Lang::Lean {
         return Ok(lean_located(source));
     }
@@ -716,6 +720,9 @@ pub fn try_extract_located(source: &str, lang_key: &str) -> Result<Vec<Located>,
 pub fn located_in(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
     match lang {
         Lang::Lean => lean_located(source),
+        Lang::Latex | Lang::Bibtex | Lang::Typst => {
+            crate::passages::read(source, tree, lang).located(source)
+        }
         Lang::Erlang | Lang::Haskell | Lang::Elixir => {
             merge_clauses(located_in_tree(tree, source, lang), source, lang)
         }
@@ -2329,6 +2336,7 @@ fn shape_of(def: Node, lang: Lang) -> (usize, Option<(usize, usize)>) {
         // A protocol's requirement has no body.
         Lang::Swift if crate::swift::bodyless(def) => (first(def), None),
         Lang::Swift => (first(def), whole),
+        Lang::Latex | Lang::Bibtex | Lang::Typst => (first(def), whole),
         Lang::Json
         | Lang::Bash
         | Lang::Yaml
@@ -2521,7 +2529,10 @@ fn container_of(def: Node, lang: Lang) -> Option<Container> {
         | Lang::Dafny
         | Lang::Solidity
         | Lang::Lua
-        | Lang::Swift => None,
+        | Lang::Swift
+        | Lang::Latex
+        | Lang::Bibtex
+        | Lang::Typst => None,
     }
 }
 
@@ -2685,6 +2696,17 @@ fn analysis_of(tree: &Tree, source: &str, lang: Lang, scope_rust: bool) -> Analy
             calls: Vec::new(),
             owners: Default::default(),
             context: Default::default(),
+        };
+    }
+    if lang.is_document() {
+        let document = crate::passages::read(source, tree, lang);
+        return Analysis {
+            lang,
+            symbols: document.located(source),
+            calls: document.calls(source),
+            owners: Default::default(),
+            context: document.context(source),
+            imports: document.imports,
         };
     }
     let symbols = located_in(tree, source, lang);
@@ -3238,7 +3260,10 @@ impl<'a> EntryPoints<'a> {
             | Lang::Sql
             | Lang::Lean
             | Lang::Haskell
-            | Lang::Elixir => Marks::default(),
+            | Lang::Elixir
+            | Lang::Latex
+            | Lang::Bibtex
+            | Lang::Typst => Marks::default(),
             // PHPUnit: `testX` methods (and `@test`-annotated ones, read off
             // the docblock above).
             Lang::Php => Marks {
@@ -3776,7 +3801,7 @@ impl<'a> EntryPoints<'a> {
                     mark(k);
                 }
             }
-            Lang::Swift => {}
+            Lang::Swift | Lang::Latex | Lang::Bibtex | Lang::Typst => {}
         }
         found
     }

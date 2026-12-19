@@ -116,6 +116,11 @@ tree-sitter-dafny = "0.1.0"
 tree-sitter-solidity = "1.2.13"
 tree-sitter-lua = "0.5.0"
 tree-sitter-swift = "0.7.4"
+tree-sitter-typst = "0.1.3"
+# A letter without its accent, a ligature as its letters, a sign of mathematics
+# as the letter it is drawn after: what a text and its print have in common
+# (printed/letters.rs). The build ratex-parser brings into the app.
+unicode-normalization = "0.1.26"
 
 # The system proxy settings (net.rs `system_proxies`): what System Settings ›
 # Network › Proxies configures, read with `SCDynamicStoreCopyProxies` when no

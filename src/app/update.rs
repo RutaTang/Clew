@@ -28,6 +28,7 @@ impl App {
         self.keep_road_fresh();
         self.drop_stale_tree_menu();
         self.drop_stale_data_menu();
+        self.drop_stale_page_menu();
         self.drop_stale_picker();
         // What this window's own model calls spent since: counted where it
         // is shown (the server's are counted as their `Usage` comes).
@@ -125,6 +126,21 @@ impl App {
         // And a markdown file's formulas.
         let task = match self.sync_markdown_math() {
             Some(math) => Task::batch([task, math]),
+            None => task,
+        };
+        // The pages read, made, and scrolled to where they are to be.
+        let task = match self.sync_pages() {
+            Some(pages) => Task::batch([task, pages]),
+            None => task,
+        };
+        // Typst's server told which file the one being read is a part of.
+        let task = match self.sync_typst_main() {
+            Some(told) => Task::batch([task, told]),
+            None => task,
+        };
+        // A document's source and its PDF, each where the other is.
+        let task = match self.sync_pdf() {
+            Some(synced) => Task::batch([task, synced]),
             None => task,
         };
         // The margin's History lists the commits of the file being read.
@@ -689,6 +705,21 @@ impl App {
         );
         if !on_top || self.proj.active != menu.pane || ui::data_on_screen(self).is_none() {
             self.proj.data_menu = None;
+        }
+    }
+
+    /// The same of a PDF's page.
+    fn drop_stale_page_menu(&mut self) {
+        let Some(menu) = self.proj.sync.menu else {
+            return;
+        };
+        let on_top = matches!(
+            ui::active_overlay(self),
+            Some(ui::ActiveOverlay::PageMenu(_))
+        );
+        let shown = self.active_viewer().is_some_and(|v| v.media.is_some());
+        if !on_top || self.proj.active != menu.pane || !shown {
+            self.proj.sync.menu = None;
         }
     }
 

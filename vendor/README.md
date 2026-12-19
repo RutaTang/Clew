@@ -65,6 +65,33 @@ the caret's line and column grew and shrank as its digits changed, and
 moved what stood beside it. iced 0.14 has no way to ask for a font feature;
 when it has, ask for `tnum` there and drop this patch.
 
+A sixth patch sets a word that asks for two faces in both (`ShapeWord::build`
+in `src/shape.rs`, `AttrsList::is_in_one_face` in `src/attrs.rs`). The release
+shapes a word of plain ASCII in one go, in the face its first letter asks for:
+code in brackets, `(total)`, was set in the words' own face, and the full stop
+after code or after bold in theirs. The patch takes that way only where one
+face is asked for throughout, and else the one other words go, letter by
+letter. The UI test `a_word_in_two_faces_is_set_in_both` keeps it. When a
+release looks at a word's attributes first, drop this patch with the others.
+
+A seventh patch has a glyph's hitbox where the glyph is on a line made taller
+by another on it (`ShapeLine::layout_to_buffer` in `src/shape.rs`): in the
+middle of the line, as its own line's height is, where it was at the line's
+top. iced draws by it what stands behind a span or along it — the chip under
+code, the line under a link — and beside a tall formula they were above their
+words. `LayoutGlyph::physical` (`src/layout.rs`) leaves it out of where the
+glyph itself is drawn, which was right. The UI test
+`a_line_along_words_goes_on_through_their_formulas` keeps it. When a release
+places the hitbox, drop this patch with the others.
+
+An eighth patch keeps no more than 64 visual lines for the next text laid out
+(`MOST_VISUAL_LINES` in `src/shape.rs`). The release keeps as many as one
+paragraph was ever broken into, and goes through all of them whenever any
+text is laid out: a long paragraph measured once in next to no width, as a
+table's columns are, made every later redraw of the window three to four
+times slower. When a release keeps fewer, or clears only those it uses, drop
+this patch with the others.
+
 ## iced_wgpu 0.14.0
 
 iced 0.14's GPU renderer. On Windows it presents to a window's own swap
@@ -104,7 +131,18 @@ multiplied by how opaque its pixel is, and blends it multiplying again: half
 red over white came out 191, 127, 127 where it is 255, 127, 127, and every
 soft edge of a picture, a badge or an icon had a dark rim. An SVG drawn in one
 colour (`Svg::color`) was right and is as it was. When iced blends an SVG as a
-browser does, drop this patch; with all three gone, delete this copy and the
+browser does, drop this patch.
+
+A fourth patch draws an SVG on as many of the screen's pixels as it was
+rasterized at, from a whole one (`on_whole_pixels` in `src/image/mod.rs`). iced
+rasterizes it at its size rounded up and rounds each edge of where it is drawn
+on its own: one of no whole number of pixels was as often drawn on one fewer
+than it has, and lost the row and the column in its middle — a formula's
+strokes were broken there. A half is rounded up, as iced rounds a quad's and a
+text's, not to the even pixel, which set a picture a pixel off what it stands
+beside on every other row. The UI test
+`a_vector_picture_is_drawn_pixel_for_pixel` keeps it. When iced draws an SVG
+pixel for pixel, drop this patch; with all four gone, delete this copy and the
 patch entry.
 
 The release ships no license file; its manifest declares MIT, and `LICENSE` is
@@ -137,7 +175,35 @@ their own, before the image. And an image says whether it begins a line
 another with nothing between two paragraphs', and Clew drew them all in
 one row. The test `words_before_a_picture_are_kept_and_each_paragraph_is_a_line`
 (`src/editor/mddoc.rs`) keeps it. When iced lays an image out in its line,
-drop this patch; with both gone, delete this copy and the patch entry.
+drop this patch.
+
+A third patch has a link in a rich text under the cursor only where its words
+are (`Rich::update` in `src/text/rich.rs`). iced asks the paragraph which span
+is nearest, so the empty room beside a line that ends in a link — one broken
+there, or a centred one, on both sides — was the link's: the cursor a button's
+over nothing, the link underlined, and a press opened it. And from one link
+straight to the next the underline follows. The UI test
+`a_link_is_where_its_words_are` keeps it. With it, a hovered link is underlined
+whole, in one line, where code, bold or a formula among its words makes it
+several spans (`Rich::hovered_link`): iced underlined the span under the
+cursor alone. And a line under words or through them is placed from the middle
+of where the words are, not from the top of their line, which a formula may
+make taller. The UI test `a_line_along_words_goes_on_through_their_formulas`
+keeps both. When iced looks at where a span is and at its whole link, drop
+this patch.
+
+A fourth patch lets a markdown table's cells be read (`Row::cells` in
+`src/markdown.rs`), as its columns' headers can be: a viewer may draw a table
+of its own, and had nothing to fill it with. Clew's is iced's, scrolled under
+the thin bar its code blocks have (`table` in `src/ui/explain_view.rs`). When
+the field is public, drop this patch.
+
+A fifth patch has the markdown parser read code written by its indent alone,
+four spaces with no fence round it. iced passed its start by and not its end:
+an empty block was drawn, and the code's own lines began the paragraph after
+it. The test `code_is_told_by_its_indent_alone` (`src/editor/mddoc.rs`) keeps
+it. When iced reads both kinds, drop this patch; with all five gone, delete
+this copy and the patch entry.
 
 ## iced_winit 0.14.1
 

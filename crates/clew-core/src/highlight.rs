@@ -140,6 +140,9 @@ languages! {
     Solidity => "solidity",
     Lua => "lua",
     Swift => "swift",
+    Latex => "latex",
+    Bibtex => "bibtex",
+    Typst => "typst",
 }
 
 /// How many languages there are; sizes the per-language caches below.
@@ -179,14 +182,24 @@ impl Lang {
     /// `public` as ordinary identifiers or labels stays C.
     ///
     /// Likewise a `"json"` source written as YAML — a tool's configuration
-    /// file that takes either (`.eslintrc`, `.prettierrc`) — is YAML.
+    /// file that takes either (`.eslintrc`, `.prettierrc`) — is YAML. And a
+    /// `.cls` file that is a class of another kind (Apex's, Visual Basic's)
+    /// is no LaTeX, nor any language of Clew's.
     pub fn for_source(key: &str, source: &str) -> Option<Lang> {
         let lang = Lang::from_key(key)?;
         Some(match lang {
             Lang::C if looks_like_cpp(source) => Lang::Cpp,
             Lang::Json if looks_like_yaml(source) => Lang::Yaml,
+            Lang::Latex if is_another_class(source) => return None,
             lang => lang,
         })
+    }
+
+    /// Whether files of this language are documents — made of sections and
+    /// statements that refer to each other by their labels — and not code:
+    /// read by [`crate::passages`].
+    pub const fn is_document(self) -> bool {
+        matches!(self, Lang::Latex | Lang::Bibtex | Lang::Typst)
     }
 
     /// Human-readable name.
@@ -228,6 +241,9 @@ impl Lang {
             Lang::Solidity => "Solidity",
             Lang::Lua => "Lua",
             Lang::Swift => "Swift",
+            Lang::Latex => "LaTeX",
+            Lang::Bibtex => "BibTeX",
+            Lang::Typst => "Typst",
         }
     }
 
@@ -273,6 +289,14 @@ impl Lang {
             // A LuaRocks package description is a Lua script of assignments.
             Lang::Lua => &["lua", "rockspec"],
             Lang::Swift => &["swift"],
+            // A `.bbl` is the bibliography BibTeX writes out, which a paper
+            // may be sent with in place of its `.bib`.
+            Lang::Latex => &[
+                "tex", "ltx", "latex", "sty", "cls", "clo", "dtx", "ins", "bbx", "cbx", "lbx",
+                "tikz", "bbl",
+            ],
+            Lang::Bibtex => &["bib"],
+            Lang::Typst => &["typ"],
         }
     }
 
@@ -361,10 +385,15 @@ impl Lang {
             Lang::Solidity => &["sol"],
             Lang::Lua => &[],
             Lang::Swift => &[],
+            Lang::Latex => &["tex"],
+            Lang::Bibtex => &["bib", "biblatex"],
+            Lang::Typst => &["typ", "typc"],
         }
     }
 
-    /// The tree-sitter grammar.
+    /// The tree-sitter grammar. LaTeX and BibTeX are read by code of Clew's
+    /// own ([`crate::latex`]), with none: what they have here is another
+    /// language's, of which every tree is an empty one ([`parse`]).
     pub fn grammar(self) -> Language {
         use tree_sitter_typescript as ts;
         match self {
@@ -406,6 +435,8 @@ impl Lang {
             Lang::Solidity => tree_sitter_solidity::LANGUAGE.into(),
             Lang::Lua => tree_sitter_lua::LANGUAGE.into(),
             Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
+            Lang::Latex | Lang::Bibtex => tree_sitter_json::LANGUAGE.into(),
+            Lang::Typst => tree_sitter_typst::LANGUAGE.into(),
         }
     }
 
@@ -488,6 +519,10 @@ impl Lang {
             // The grammar's own query is written in Neovim's capture names,
             // most of which no style of Clew's matches.
             Lang::Swift => &[SWIFT_HIGHLIGHTS],
+            // Drawn by [`crate::latex`].
+            Lang::Latex | Lang::Bibtex => &[],
+            // The crate's query names captures as Helix does (`@markup.heading`).
+            Lang::Typst => &[crate::typst::HIGHLIGHTS],
         }
     }
 
@@ -507,7 +542,10 @@ impl Lang {
             | Lang::Dafny
             | Lang::Solidity
             | Lang::Lua
-            | Lang::Swift => &[],
+            | Lang::Swift
+            | Lang::Latex
+            | Lang::Bibtex
+            | Lang::Typst => &[],
             Lang::Rust
             | Lang::Python
             | Lang::JavaScript
@@ -546,6 +584,8 @@ impl Lang {
             Lang::Vue => &[HTML_SCRIPT, HTML_BLOCKS, VUE_INJECTIONS],
             Lang::Svelte => &[HTML_SCRIPT, HTML_BLOCKS, SVELTE_INJECTIONS],
             Lang::JavaScript | Lang::TypeScript | Lang::Tsx => &[ECMA_INJECTIONS],
+            Lang::Typst => &[tree_sitter_typst::INJECTIONS_QUERY],
+            Lang::Latex | Lang::Bibtex => &[],
             Lang::Rust
             | Lang::Python
             | Lang::Go
@@ -629,8 +669,16 @@ impl Lang {
             Lang::Lua => &[crate::lua::TAGS],
             Lang::Swift => &[SWIFT_TAGS],
             Lang::Bash => &[BASH_TAGS],
-            // A component file's outline is its script's ([`script_view`]).
-            Lang::Yaml | Lang::Toml | Lang::Vue | Lang::Svelte | Lang::Astro => &[],
+            // A component file's outline is its script's ([`script_view`]),
+            // a document's its passages ([`crate::passages`]).
+            Lang::Yaml
+            | Lang::Toml
+            | Lang::Vue
+            | Lang::Svelte
+            | Lang::Astro
+            | Lang::Latex
+            | Lang::Bibtex
+            | Lang::Typst => &[],
         }
     }
 
@@ -668,7 +716,10 @@ impl Lang {
             | Lang::Dafny
             | Lang::Solidity
             | Lang::Lua
-            | Lang::Swift => Family::Alone(self),
+            | Lang::Swift
+            | Lang::Latex
+            | Lang::Bibtex
+            | Lang::Typst => Family::Alone(self),
         }
     }
 
@@ -2274,6 +2325,16 @@ pub(crate) fn without_string_literals(line: &str, quotes: &[char]) -> String {
     out
 }
 
+/// Whether a `.cls` file's `source` is a class of a language that is not
+/// LaTeX: one with no command of LaTeX's anywhere in it.
+fn is_another_class(source: &str) -> bool {
+    let command = |(at, _): (usize, &str)| {
+        source[at + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '@')
+    };
+    let class = source.contains("class ") || source.contains("VERSION 1.0 CLASS");
+    class && !source.match_indices('\\').any(command)
+}
+
 /// Detect the language key from a file path (by extension).
 pub fn detect(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_str()?;
@@ -2294,6 +2355,21 @@ pub fn detect(path: &Path) -> Option<&'static str> {
         .iter()
         .find(|l| l.extensions().contains(&ext.as_str()))
         .map(|l| l.key())
+}
+
+/// Whether the file at `path` is a document's, by its name
+/// ([`Lang::is_document`]): as [`detect`] has it, without asking every
+/// language — it is asked of every file of a project, and of every node of
+/// its graphs.
+pub fn is_document(path: &Path) -> bool {
+    const DOCUMENTS: [Lang; 3] = [Lang::Latex, Lang::Bibtex, Lang::Typst];
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    DOCUMENTS
+        .iter()
+        .flat_map(|lang| lang.extensions())
+        .any(|known| known.eq_ignore_ascii_case(ext))
 }
 
 /// Language key for a markdown fence tag (```rust, ```py, …), accepting the
@@ -2471,10 +2547,13 @@ pub fn tags_for(key: &str) -> Option<(Language, &'static str)> {
 }
 
 /// Whether files of `key` have an outline: a language with an outline
-/// query, or a component file, whose outline is its script's
-/// ([`script_view`]).
+/// query, a component file, whose outline is its script's
+/// ([`script_view`]), or a document, whose outline is its passages
+/// ([`crate::passages`]).
 pub fn has_outline(key: &str) -> bool {
-    tags_for(key).is_some() || matches!(key, "vue" | "svelte" | "astro")
+    tags_for(key).is_some()
+        || matches!(key, "vue" | "svelte" | "astro")
+        || Lang::from_key(key).is_some_and(Lang::is_document)
 }
 
 /// Whether `key` is a language of code — what the symbol index, the call
@@ -2510,6 +2589,8 @@ pub fn parse(source: &str, lang: Lang) -> Option<Tree> {
         Lang::C => without_export_macros(source, true),
         Lang::Kotlin => kotlin_readable(source),
         Lang::Dart => dart_readable(source),
+        // Read with no tree ([`Lang::grammar`]).
+        Lang::Latex | Lang::Bibtex => Some(String::new()),
         _ => None,
     };
     match readable {
@@ -3733,6 +3814,11 @@ pub fn highlight_lines(source: &str, lang_key: Option<&'static str>) -> Vec<HlLi
     let Some(lang) = lang_key.and_then(|key| Lang::for_source(key, source)) else {
         return plain_lines(source);
     };
+    match lang {
+        Lang::Latex => return shaded(source, &crate::latex::shade(source)),
+        Lang::Bibtex => return shaded(source, &crate::latex::shade_bibliography(source)),
+        _ => {}
+    }
     let Some(config) = config_for(lang) else {
         return plain_lines(source);
     };
@@ -3785,6 +3871,62 @@ pub fn highlight_lines(source: &str, lang_key: Option<&'static str>) -> Vec<HlLi
             .unwrap_or_else(|| plain_lines(source)),
         _ => highlight_with(source, config).unwrap_or_else(|| plain_lines(source)),
     }
+}
+
+/// The index of the style named `name` in [`HIGHLIGHT_NAMES`].
+pub(crate) fn style_id(name: &str) -> Option<u8> {
+    let at = HIGHLIGHT_NAMES.iter().position(|n| *n == name)?;
+    u8::try_from(at).ok()
+}
+
+/// `source` in the styles Clew's own readers give it ([`crate::latex`]), the
+/// stretches that are another language's drawn as that language.
+fn shaded(source: &str, shades: &crate::latex::Shades) -> Vec<HlLine> {
+    let mut lines: Vec<HlLine> = Vec::new();
+    let mut current = HlLine::default();
+    let mut push = |lines: &mut Vec<HlLine>, mut text: &str, style: Option<u8>| {
+        while let Some((head, tail)) = text.split_once('\n') {
+            if !head.is_empty() {
+                current.spans.push((clean(head), style));
+            }
+            lines.push(std::mem::take(&mut current));
+            text = tail;
+        }
+        if !text.is_empty() {
+            current.spans.push((clean(text), style));
+        }
+    };
+    let mut styled = |lines: &mut Vec<HlLine>, from: usize, to: usize| {
+        let mut at = from;
+        for run in shades.styles[from..to].chunk_by(|a, b| a == b) {
+            let style = (run[0] != crate::latex::PLAIN).then_some(run[0]);
+            push(lines, &source[at..at + run.len()], style);
+            at += run.len();
+        }
+    };
+    let mut at = 0;
+    for (code, lang) in &shades.code {
+        if code.start < at {
+            continue;
+        }
+        // Its lines whole: what is before its first and after its last is on
+        // lines of the document's own.
+        let Some(first) = source[code.clone()].find('\n') else {
+            continue;
+        };
+        let start = code.start + first + 1;
+        let end = code.start + source[code.clone()].rfind('\n').unwrap_or(first) + 1;
+        styled(&mut lines, at, start);
+        let mut inner = highlight_lines(&source[start..end], Some(lang.key()));
+        inner.resize_with(source[start..end].matches('\n').count(), HlLine::default);
+        lines.append(&mut inner);
+        at = end;
+    }
+    styled(&mut lines, at, source.len());
+    if !current.spans.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
 /// Dafny's highlighting with the signs its grammar reads in its scanner
@@ -3873,6 +4015,10 @@ fn injected<'a>(name: &str) -> Option<&'a HighlightConfiguration> {
         "svg" => Lang::Html,
         name => Lang::from_key(lang_for_fence(name)?)?,
     };
+    // (Drawn by no query: [`shaded`].)
+    if matches!(lang, Lang::Latex | Lang::Bibtex) {
+        return None;
+    }
     config_for(lang)
 }
 
@@ -5056,6 +5202,20 @@ mod tests {
             ),
             ("lua", "local s = \"s{\" -- c{\n", Some("s{"), Some("-- c{")),
             ("swift", "let s = \"s{\" // c{\n", Some("s{"), Some("// c{")),
+            ("latex", "\\verb|s{| % c{\n", Some("s{"), Some("% c{")),
+            // What stands between a bibliography's works is its comment.
+            (
+                "bibtex",
+                "by hand c{\n@misc{a, note = \"s(\"}\n",
+                Some("s("),
+                Some("c{"),
+            ),
+            (
+                "typst",
+                "#let s = \"s{\" // c{\n",
+                Some("s{"),
+                Some("// c{"),
+            ),
         ];
         assert_eq!(cases.len(), Lang::ALL.len(), "a language is missing here");
         for (key, src, string, comment) in cases {

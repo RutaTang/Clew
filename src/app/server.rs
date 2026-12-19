@@ -2234,7 +2234,16 @@ impl App {
                         ReadKind::Refresh { rel } if !self.shows_rel(&rel) => {
                             return Task::none();
                         }
-                        ReadKind::Refresh { .. } => {}
+                        // Gone: said as an open of it says so, and shown as
+                        // it was read last — the PDF a failed run took away.
+                        ReadKind::Refresh { rel } => {
+                            let root = self.proj.project.as_ref().map(|p| p.root.clone());
+                            let abs = root.map(|root| root.join(&rel));
+                            if let Some(abs) = abs.filter(|abs| self.is_gone(abs)) {
+                                self.say_gone(&abs);
+                                return Task::none();
+                            }
+                        }
                     }
                     correlated = true;
                 }

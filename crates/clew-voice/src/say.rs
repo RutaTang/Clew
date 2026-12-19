@@ -703,29 +703,74 @@ fn decide(sentence: &str, context: &str, usual: Option<&str>) -> (&'static str, 
 const CODE_OPEN: char = '\u{E000}';
 const CODE_CLOSE: char = '\u{E001}';
 
-/// `text` as it is said: the marks taken out.
-fn unmarked(text: &str) -> String {
-    text.chars()
-        .filter(|c| !matches!(*c, CODE_OPEN | CODE_CLOSE))
+/// What marks a formula: it begins with this, and ends as code does.
+const FORMULA_OPEN: char = '\u{E002}';
+
+/// The formula `tex`, as a [`Reader`] is given it in an answer's markdown:
+/// marked, so that nothing in it is read as markdown, ends a sentence or
+/// tells a language, and said in words ([`Reader::new`]).
+pub fn formula(tex: &str) -> String {
+    let tex = tex
+        .chars()
+        .filter(|c| *c != '`' && mark(*c).is_none())
+        .map(|c| if c.is_whitespace() { ' ' } else { c });
+    std::iter::once(FORMULA_OPEN)
+        .chain(tex)
+        .chain([CODE_CLOSE])
         .collect()
 }
 
-/// `text`'s own words: what is marked as code left out.
+/// Whether what begins at `c` is said whole, a name in code or a formula
+/// (`true`), or ends there. `None`: `c` marks neither.
+fn mark(c: char) -> Option<bool> {
+    match c {
+        CODE_OPEN | FORMULA_OPEN => Some(true),
+        CODE_CLOSE => Some(false),
+        _ => None,
+    }
+}
+
+/// `text` as it is said: the marks taken out.
+fn unmarked(text: &str) -> String {
+    text.chars().filter(|c| mark(*c).is_none()).collect()
+}
+
+/// `text`'s own words: what is marked as code, or as a formula, left out.
 fn own_words(text: &str) -> String {
     let mut out = String::new();
     let mut code = false;
     for c in text.chars() {
-        match c {
-            CODE_OPEN => code = true,
-            CODE_CLOSE => {
-                code = false;
-                out.push(' ');
+        match mark(c) {
+            Some(opens) => {
+                code = opens;
+                if !opens {
+                    out.push(' ');
+                }
             }
-            _ if !code => out.push(c),
-            _ => {}
+            None if !code => out.push(c),
+            None => {}
         }
     }
     out
+}
+
+/// The cells of a table's `row`: what is between its bars, but for a bar in
+/// a formula (`$|x|$`).
+fn cells(row: &str) -> Vec<&str> {
+    let mut cells = Vec::new();
+    let (mut from, mut whole) = (0, false);
+    for (i, c) in row.char_indices() {
+        match mark(c) {
+            Some(opens) => whole = opens,
+            None if c == '|' && !whole => {
+                cells.push(&row[from..i]);
+                from = i + 1;
+            }
+            None => {}
+        }
+    }
+    cells.push(&row[from..]);
+    cells
 }
 
 /// `markdown` as it would be said, one paragraph, heading or list item a
@@ -771,9 +816,8 @@ fn marked(markdown: &str) -> String {
             if trimmed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) {
                 continue;
             }
-            let cells: Vec<String> = trimmed
-                .trim_matches('|')
-                .split('|')
+            let cells: Vec<String> = cells(trimmed.trim_matches('|'))
+                .into_iter()
                 .map(|c| inline(c.trim()))
                 .filter(|c| !c.is_empty())
                 .collect();
@@ -864,12 +908,21 @@ fn ends_sentence(text: &str) -> bool {
 }
 
 /// One line's inline markdown as said: code as its words, marked
-/// ([`marked`]), a link as its text, an address as "a link", emphasis and
-/// emoji dropped.
+/// ([`marked`]), a formula as it is marked, a link as its text, an address
+/// as "a link", emphasis and emoji dropped.
 fn inline(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while !rest.is_empty() {
+        // A formula: put into words when its sentence is said.
+        if rest.starts_with(FORMULA_OPEN) {
+            let end = rest
+                .find(CODE_CLOSE)
+                .map_or(rest.len(), |i| i + CODE_CLOSE.len_utf8());
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
         // Code: what is between the backticks, said as its words.
         if let Some(after) = rest.strip_prefix('`') {
             let ticks = 1 + after.bytes().take_while(|b| *b == b'`').count();
@@ -1074,12 +1127,10 @@ pub fn sentences(text: &str) -> Vec<String> {
         let mut in_code = false;
         let chars: Vec<(usize, char)> = line.char_indices().collect();
         for (k, &(i, c)) in chars.iter().enumerate() {
-            // Not within a name in code ([`marked`]): its words are said
-            // whole, whatever marks they hold.
-            match c {
-                CODE_OPEN => in_code = true,
-                CODE_CLOSE => in_code = false,
-                _ => {}
+            // Not within a name in code or a formula ([`marked`]): its words
+            // are said whole, whatever marks they hold.
+            if let Some(opens) = mark(c) {
+                in_code = opens;
             }
             if in_code {
                 continue;
@@ -1104,7 +1155,10 @@ pub fn sentences(text: &str) -> Vec<String> {
 fn push_sentence(out: &mut Vec<String>, sentence: &str) {
     const LONG: usize = 220;
     let sentence = sentence.trim();
-    if sentence.is_empty() || !sentence.chars().any(char::is_alphanumeric) {
+    if !sentence
+        .chars()
+        .any(|c| c.is_alphanumeric() || c == FORMULA_OPEN)
+    {
         return;
     }
     if out.is_empty()
@@ -1120,18 +1174,15 @@ fn push_sentence(out: &mut Vec<String>, sentence: &str) {
     let mut piece = String::new();
     let mut in_code = false;
     for part in sentence.split_inclusive([',', ';', '，', '；', '、']) {
-        // Cut only where no name in code is open ([`marked`]).
+        // Cut only where no name in code is open, and no formula
+        // ([`marked`]).
         if !in_code && !piece.is_empty() && piece.chars().count() + part.chars().count() > LONG {
             out.push(piece.trim().to_string());
             piece.clear();
         }
         piece.push_str(part);
-        for c in part.chars() {
-            match c {
-                CODE_OPEN => in_code = true,
-                CODE_CLOSE => in_code = false,
-                _ => {}
-            }
+        if let Some(opens) = part.chars().rev().find_map(mark) {
+            in_code = opens;
         }
     }
     if !piece.trim().is_empty() {
@@ -1142,8 +1193,9 @@ fn push_sentence(out: &mut Vec<String>, sentence: &str) {
 /// Where a long first sentence is cut, so it is heard soon: just after its
 /// first pause (a comma, a semicolon, a colon) that ends words able to stand
 /// alone — about a second and a half said — and leaves words to follow,
-/// outside a name in code. None in a sentence short enough to be said whole
-/// at once. The same as more of the sentence comes: a cut once made stays.
+/// outside a name in code and a formula. None in a sentence short enough to
+/// be said whole at once. The same as more of the sentence comes: a cut once
+/// made stays.
 fn first_clause(sentence: &str) -> Option<usize> {
     /// Weight past which a first sentence is cut: some four seconds said.
     const CUT_PAST: usize = 48;
@@ -1162,10 +1214,9 @@ fn first_clause(sentence: &str) -> Option<usize> {
     let (mut weight, mut in_code) = (0, false);
     let chars: Vec<(usize, char)> = sentence.char_indices().collect();
     for (k, &(i, c)) in chars.iter().enumerate() {
-        match c {
-            CODE_OPEN => in_code = true,
-            CODE_CLOSE => in_code = false,
-            _ => weight += weigh(c),
+        match mark(c) {
+            Some(opens) => in_code = opens,
+            None => weight += weigh(c),
         }
         let wide = matches!(c, '，' | '；' | '：' | '、');
         let pause = wide
@@ -1303,12 +1354,16 @@ fn settled(answer: &str) -> &str {
     }
 }
 
+/// Puts a formula's TeX into words of a language.
+pub type InWords = fn(&str, &str) -> String;
+
 /// The sentences of an answer as it streams in, each handed out once: the
 /// last one only when the answer is over, as the words still coming may be
 /// its own.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Reader {
     given: usize,
+    in_words: InWords,
     /// The language usually spoken: what a sentence whose words do not
     /// tell is said in ([`language_for`]).
     usual: Option<&'static str>,
@@ -1316,16 +1371,37 @@ pub struct Reader {
     /// tells the language of a sentence whose words do not — the same
     /// however the answer comes in, as it holds finished sentences alone.
     context: String,
+    /// The language the last one handed out is said in: what a formula with
+    /// no words beside it is said in after it.
+    last: Option<&'static str>,
 }
 
 impl Reader {
-    /// A reader for an answer in a conversation usually held in `usual`.
-    pub fn new(usual: Option<&str>) -> Reader {
+    /// A reader for an answer in a conversation usually held in `usual`, its
+    /// formulas ([`formula`]) said as `in_words` puts them.
+    pub fn new(usual: Option<&str>, in_words: InWords) -> Reader {
         Reader {
             given: 0,
+            in_words,
             usual: usual.and_then(known_language),
             context: String::new(),
+            last: None,
         }
+    }
+
+    /// `text` as it is said in `lang`: the marks taken out, each formula in
+    /// words.
+    fn said(&self, text: &str, lang: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some((before, marked)) = rest.split_once(FORMULA_OPEN) {
+            let (tex, after) = marked.split_once(CODE_CLOSE).unwrap_or((marked, ""));
+            out.push_str(&unmarked(before));
+            out.push_str(&(self.in_words)(tex, lang));
+            rest = after;
+        }
+        out.push_str(&unmarked(rest));
+        out
     }
 
     /// The answer cut back to `answer` — what came after it taken out, a
@@ -1353,7 +1429,21 @@ impl Reader {
             let text = &all[self.given];
             let own = told_by(text);
             let context = format!("{}{own}\n", self.context);
-            let (mut lang, sure) = decide(&own, &context, self.usual);
+            // A formula with no words beside it tells nothing: it is said as
+            // the sentence before it is, or the first words after it.
+            let formula = text.contains(FORMULA_OPEN) && !own.chars().any(char::is_alphabetic);
+            let told = |so_far: &str| match decide(
+                if formula { so_far } else { &own },
+                so_far,
+                self.usual,
+            ) {
+                (_, false) if formula => (self.usual.unwrap_or("en"), false),
+                told => told,
+            };
+            let (mut lang, sure) = match self.last.filter(|_| formula) {
+                Some(last) => (last, true),
+                None => told(&context),
+            };
             if !sure {
                 // Not told by it, nor by what came before: by the sentences
                 // after it, as each is finished, until one tells — or as
@@ -1362,7 +1452,7 @@ impl Reader {
                 let mut next = self.given + 1;
                 loop {
                     if next > self.given + LOOKAHEAD || (next >= ready && done) {
-                        lang = decide(&own, &ahead, self.usual).0;
+                        lang = told(&ahead).0;
                         break;
                     }
                     if next >= ready {
@@ -1370,18 +1460,18 @@ impl Reader {
                     }
                     ahead.push_str(&told_by(&all[next]));
                     ahead.push('\n');
-                    let (told, sure) = decide(&own, &ahead, self.usual);
-                    if sure {
-                        lang = told;
+                    if let (so, true) = told(&ahead) {
+                        lang = so;
                         break;
                     }
                     next += 1;
                 }
             }
             self.context = context;
+            self.last = Some(lang);
             fresh.push(Sentence {
                 lang,
-                text: unmarked(text),
+                text: self.said(text, lang),
             });
             self.given += 1;
         }
@@ -1421,9 +1511,14 @@ mod tests {
         assert!(!said.contains("not said"));
     }
 
+    /// A formula's words, as these tests have them.
+    fn in_words(tex: &str, lang: &str) -> String {
+        format!("<{lang}:{tex}>")
+    }
+
     /// The sentences an answer's markdown is read in, and their languages.
     fn read(markdown: &str, usual: Option<&str>, done: bool) -> Vec<(String, &'static str)> {
-        Reader::new(usual)
+        Reader::new(usual, in_words)
             .next(markdown, done)
             .into_iter()
             .map(|s| (s.text, s.lang))
@@ -1455,6 +1550,60 @@ mod tests {
         // A word of another script in a sentence of English is a quoted one.
         assert_eq!(langs("The word 你好 means hello.", None), ["en"]);
         assert_eq!(langs("The prefix Это means this.", Some("ru")), ["en"]);
+    }
+
+    /// A formula is said whole, in the language of its sentence: nothing in
+    /// it ends that, parts a table's row or is taken for markdown, and none
+    /// of its letters tells what language it is in.
+    #[test]
+    fn a_formula_is_said_in_the_words_of_its_sentence() {
+        let x = formula(r"P(a. b|c) * `d` \text{the sum of the parts}");
+        let words = r"P(a. b|c) * d \text{the sum of the parts}";
+        for (around, said, lang) in [
+            (["It is ", ". Then it stops."], "It is ", "en"),
+            (["函数返回", "。然后停止。"], "函数返回", "zh"),
+            (["- le terme **", "** est la somme"], "le terme ", "fr"),
+        ] {
+            let read = read(&around.join(&x), None, true);
+            let first = read.first().expect("a sentence");
+            assert!(
+                first.0.starts_with(&format!("{said}<{lang}:{words}>")),
+                "{read:?}"
+            );
+            assert_eq!(first.1, lang, "{read:?}");
+        }
+        let row = format!("| Name | Value |\n|---|---|\n| loss | {x} |");
+        let cells: Vec<String> = read(&row, None, true).into_iter().map(|(s, _)| s).collect();
+        assert_eq!(
+            cells,
+            ["Name, Value.".to_string(), format!("loss, <en:{words}>.")]
+        );
+    }
+
+    /// One on a line of its own has no words to tell its language by: it is
+    /// in the language of those before it, or of the first after it, and in
+    /// the one usually spoken where there are none.
+    #[test]
+    fn a_formula_alone_is_said_in_the_language_around_it() {
+        let x = formula("x");
+        assert_eq!(
+            langs(
+                &format!("这个函数读取设置：\n\n{x}\n\n然后返回。"),
+                Some("en")
+            ),
+            ["zh"; 3]
+        );
+        assert_eq!(
+            langs(
+                &format!("{x}\n\nCette fonction est la somme des termes."),
+                Some("en")
+            ),
+            ["fr"; 2]
+        );
+        assert_eq!(langs(&x, Some("ja")), ["ja"]);
+        assert_eq!(langs(&x, None), ["en"]);
+        // What tells it has not come yet.
+        assert!(read(&format!("{x}\n\nCette fonction"), Some("en"), false).is_empty());
     }
 
     /// An answer is read the same however it comes in: a character at a
@@ -1490,7 +1639,7 @@ mod tests {
                 Some("fr"),
             ] {
                 let whole = read(answer, usual, true);
-                let mut reader = Reader::new(usual);
+                let mut reader = Reader::new(usual, in_words);
                 let mut came = Vec::new();
                 let mut so_far = String::new();
                 for c in answer.chars() {
@@ -1919,7 +2068,7 @@ mod tests {
         );
         // Streamed: the clause is handed out once its pause has come and
         // words follow, before the sentence ends; the rest, once it has.
-        let mut reader = Reader::default();
+        let mut reader = Reader::new(None, in_words);
         assert!(
             reader
                 .next("The area function returns the square of its side", false)
@@ -1959,7 +2108,7 @@ mod tests {
         let texts = |sentences: Vec<Sentence>| -> Vec<String> {
             sentences.into_iter().map(|s| s.text).collect()
         };
-        let mut reader = Reader::default();
+        let mut reader = Reader::new(None, in_words);
         assert!(reader.next("The total", false).is_empty());
         assert!(reader.next("The total is the sum.", false).is_empty());
         assert_eq!(
@@ -1983,7 +2132,7 @@ mod tests {
         // A sentence that does not tell its language waits for one that
         // does — "Sure!" is English as much as anything — and is then said
         // in that one's.
-        let mut reader = Reader::new(Some("fr"));
+        let mut reader = Reader::new(Some("fr"), in_words);
         assert!(reader.next("Sure! The total is", false).is_empty());
         assert_eq!(
             reader
@@ -1997,7 +2146,7 @@ mod tests {
             ]
         );
         // A code block still open says nothing of what is in it.
-        let mut reader = Reader::default();
+        let mut reader = Reader::new(None, in_words);
         assert_eq!(
             texts(reader.next("Like so:\n```rust\nlet x = 1;\nlet y", false)),
             Vec::<String>::new()
@@ -2101,7 +2250,7 @@ mod tests {
         // sentence's own — and the answer's: code never says the language.
         // As the reader hands sentences out, from an answer's markdown:
         let read = |markdown: &str, usual: Option<&str>| -> Vec<&'static str> {
-            Reader::new(usual)
+            Reader::new(usual, in_words)
                 .next(markdown, true)
                 .into_iter()
                 .map(|s| s.lang)
@@ -2139,7 +2288,7 @@ mod tests {
         // A Japanese heading of kanji and one particle, opening an answer
         // still streaming in, is Japanese.
         assert_eq!(
-            Reader::new(Some("en"))
+            Reader::new(Some("en"), in_words)
                 .next("## 環境変数の設定\n環境変数は", false)
                 .into_iter()
                 .map(|s| s.lang)
@@ -2199,7 +2348,7 @@ mod tests {
         assert_eq!(known_language("FR-ca"), Some("fr"));
         assert_eq!(known_language("klingon"), None);
         // Handed out with it.
-        let mut reader = Reader::new(Some("ko"));
+        let mut reader = Reader::new(Some("ko"), in_words);
         assert_eq!(
             reader.next("Le total est calculé. 합계입니다.", true),
             [
@@ -2220,7 +2369,7 @@ mod tests {
     /// the remark said again.
     #[test]
     fn a_reader_goes_on_after_a_remark_is_cut_back() {
-        let mut reader = Reader::new(Some("en"));
+        let mut reader = Reader::new(Some("en"), in_words);
         let remark = "Let me look at the pricing code. Then";
         let said: Vec<String> = reader
             .next(remark, true)

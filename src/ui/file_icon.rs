@@ -135,6 +135,11 @@ fn by_extension(ext: &str) -> Option<FileMark> {
         "dfy" => tile("DF", 0xD9A520),
         "sol" => tile("SO", 0x62a0b0),
         "lean" => tile("LN", 0x4E70B8),
+        "tex" | "ltx" | "latex" | "sty" | "cls" | "clo" | "dtx" | "ins" | "tikz" => {
+            tile("TEX", 0x5F8A1E)
+        }
+        "bib" | "bst" | "bbl" | "bbx" | "cbx" | "lbx" => tile("BIB", 0xA07B45),
+        "typ" => tile("TY", 0x239DAD),
         "hs" | "lhs" => tile("HS", 0x5E5086),
         "cabal" => tile("HS", 0x5E5086),
         "erl" | "hrl" => tile("ER", 0xB83998),
@@ -164,7 +169,7 @@ fn by_extension(ext: &str) -> Option<FileMark> {
         "scss" | "sass" => tile("#", 0xC6538C),
         "less" => tile("#", 0x1D365D),
         "md" | "markdown" | "mdx" | "mdown" => tile("M↓", 0x519ABA),
-        "rst" | "adoc" | "asciidoc" | "org" | "tex" => TEXT,
+        "rst" | "adoc" | "asciidoc" | "org" => TEXT,
         "txt" | "log" | "text" => TEXT,
         "json" | "jsonc" | "json5" | "jsonl" | "ndjson" | "geojson" => {
             mark(Glyph::Braces, Some(0xCBA200))
@@ -504,7 +509,7 @@ mod tests {
             "cabal", "erl", "ex", "sql", "lua", "rockspec", "dart", "r", "jl", "ml", "clj", "elm",
             "nim", "v", "pl", "vue", "svelte", "astro", "sh", "ps1", "bat", "html", "xml", "css",
             "scss", "less", "md", "rst", "txt", "json", "toml", "lock", "proto", "graphql", "wasm",
-            "csv", "xlsx", "parquet", "pdf", "png",
+            "csv", "xlsx", "parquet", "pdf", "png", "tex", "sty", "bib", "typ",
         ];
         let names = [".gitignore", "Dockerfile", "README", "Makefile", "data.xyz"];
         let all = exts
