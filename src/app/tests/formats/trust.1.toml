@@ -1,0 +1,9 @@
+format = 1
+roots = [
+    "/p/shop",
+    "ssh://me@box:/srv/shop",
+]
+
+[lsp."/p/shop"]
+"build:java" = "2c3d"
+python = "0a1b"

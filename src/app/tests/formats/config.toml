@@ -1,0 +1,120 @@
+ask_agent = "claude"
+auto_update = true
+code_text_size = 15.5
+keep_explanations_fresh = false
+language = "fr"
+suggest_questions = false
+theme = "dark"
+theme_dark = "one-dark"
+theme_generation = 2
+theme_light = "one-light"
+view_indent_guides = true
+view_inlay_hints = false
+view_inline_blame = true
+view_lean_math = false
+view_minimap = true
+view_peek_on_rest = true
+view_sync_pdf = false
+
+[acp.agents.claude]
+command = "npx"
+args = ["-y", "claude-agent"]
+share_mcp = true
+
+[acp.agents.claude.env]
+REGION = "here"
+
+[embedding]
+api_key = "k-2"
+base_url = "http://localhost:5678/v1"
+model = "house-vectors"
+source = "local"
+
+[keymap]
+add_note = "cmd+alt+a"
+architecture = "cmd+alt+b"
+call_graph = "cmd+alt+c"
+command_palette = "cmd+alt+d"
+copy_selection = "cmd+alt+e"
+debug_test = "cmd+alt+f"
+explain_all = "cmd+alt+g"
+fake_debug = "cmd+alt+h"
+fake_run = "cmd+alt+i"
+find_in_file = "cmd+alt+j"
+glossary = "cmd+alt+k"
+go_back = "ctrl+alt+left"
+go_forward = "ctrl+shift+right"
+goto_line = "cmd+alt+l"
+import_graph = "cmd+alt+m"
+jump = "cmd+alt+n"
+lsp_servers = "cmd+alt+o"
+open_file = "cmd+alt+p"
+open_symbol = "cmd+alt+q"
+overview = "cmd+alt+r"
+project_maps = "cmd+alt+s"
+project_search = "cmd+alt+t"
+roadmap = "cmd+alt+u"
+run = "cmd+alt+v"
+run_test = "cmd+alt+w"
+select_all = "cmd+alt+x"
+set_up_project = "cmd+alt+y"
+shortcuts = "cmd+alt+z"
+show_info = "ctrl+alt+a"
+start_debug = "ctrl+alt+b"
+stats = "ctrl+alt+c"
+terminal = "alt+`"
+time_travel = "ctrl+alt+d"
+toggle_ask = "ctrl+alt+e"
+toggle_diff = "ctrl+alt+f"
+toggle_split = "ctrl+alt+\\"
+trace_value = "ctrl+alt+g"
+tutorial = "ctrl+alt+h"
+type_graph = "ctrl+alt+i"
+voice = "ctrl+alt+j"
+walkthrough = "ctrl+alt+k"
+weak_spots = "ctrl+alt+l"
+zoom_in = "ctrl+alt+="
+zoom_out = "ctrl+alt+m"
+zoom_reset = "ctrl+alt+n"
+"plugin:made-up/open" = "cmd+alt+shift+p"
+
+[llm]
+api_key = "k-1"
+base_url = "http://localhost:1234/v1"
+model = "house-model"
+provider = "custom"
+
+[mcp.servers.docs]
+url = "https://mcp.example.com/v1"
+allow = ["search"]
+approve = "read_only"
+enabled = false
+oauth_client_id = "clew"
+oauth_client_secret = "s-1"
+timeout_secs = 300
+
+[mcp.servers.docs.headers]
+X-Team = "tea"
+
+[mcp.servers.files]
+command = "npx"
+args = ["-y", "server-files"]
+cwd = "/p/shop"
+
+[mcp.servers.files.env]
+ROOT = "/p"
+
+[prices.house-model]
+cached = 0.25
+input = 1.5
+output = 6.0
+
+[voice]
+language = "fr"
+model = "base.en"
+speak = "always"
+speed = 1.25
+wake = true
+
+[voice.voices]
+supertonic-3 = 5

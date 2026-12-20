@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "levels": {
+    "system": {
+      "hash": 7,
+      "language": "French",
+      "stages": [
+        [
+          "The Cart",
+          [
+            {
+              "stop": "cart",
+              "weight": "key",
+              "why": "What is sold."
+            },
+            {
+              "stop": "price",
+              "weight": "normal",
+              "why": ""
+            }
+          ]
+        ],
+        [
+          "The Till",
+          [
+            {
+              "stop": "till",
+              "weight": "skim",
+              "why": "Glue."
+            }
+          ]
+        ]
+      ]
+    }
+  }
+}

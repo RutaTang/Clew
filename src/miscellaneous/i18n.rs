@@ -328,11 +328,7 @@ const CONFIG_KEY: &str = "language";
 pub fn init() -> LangPref {
     static APPLIED: std::sync::Once = std::sync::Once::new();
     APPLIED.call_once(|| {
-        let pref = clew_core::globalconfig::get(CONFIG_KEY)
-            .as_ref()
-            .and_then(|v| v.as_str())
-            .and_then(LangPref::parse)
-            .unwrap_or(LangPref::System);
+        let pref = saved();
         set_pref(pref);
         // macOS's own parts of the window follow it from the next launch,
         // also when it was chosen in another copy of clew or in config.toml.
@@ -340,6 +336,15 @@ pub fn init() -> LangPref {
         tell_macos(pref);
     });
     pref()
+}
+
+/// The preference config.toml holds.
+pub(crate) fn saved() -> LangPref {
+    clew_core::globalconfig::get(CONFIG_KEY)
+        .as_ref()
+        .and_then(|v| v.as_str())
+        .and_then(LangPref::parse)
+        .unwrap_or(LangPref::System)
 }
 
 /// Speak what `pref` resolves to, and keep it for the next launch.
@@ -1724,6 +1729,41 @@ mod tests {
         });
     }
 
+    /// Why a file is left alone is said whole, its path as it is: on a Mac,
+    /// the one to clew's own folder has a space in it.
+    #[test]
+    fn why_a_file_is_left_alone_is_translated() {
+        use clew_core::statefile::StoreError;
+        let path = std::path::Path::new("/Users/me/Library/Application Support/clew/trust.toml");
+        let newer = || StoreError::NewerSchema {
+            found: 2,
+            supported: 1,
+        };
+        with_lang(Lang::Fr, || {
+            let fr = catalog(Lang::Fr);
+            let at = path.display();
+            assert_eq!(
+                message(&newer().at(path)),
+                format(fr["{path} was written by a newer Clew"], &[("path", &at)])
+            );
+            let misfit = "its contents are not what Clew keeps there";
+            assert_eq!(
+                message(&StoreError::Unparseable(misfit.into()).at(path)),
+                format(
+                    fr["{path} cannot be parsed: {e}"],
+                    &[("path", &at), ("e", &fr[misfit])]
+                )
+            );
+            assert_eq!(
+                message(&std::io::Error::from(newer()).to_string()),
+                format(
+                    fr["the file {e}. It was left untouched, not overwritten"],
+                    &[("e", &fr["was written by a newer Clew"])]
+                )
+            );
+        });
+    }
+
     /// What git says reaches the reader in their language where clew knows
     /// it: inside clew's own message, and line by line where git wrote
     /// several (joined with "; "); a line clew does not know stays as git
@@ -2017,6 +2057,7 @@ mod tests {
                     "Err(",
                     "SayError::Voice(",
                     "SayError::Sentence(",
+                    "StoreError::Unparseable(",
                     "Halt::Engine(",
                     "Halt::Batch(",
                     "msg =",

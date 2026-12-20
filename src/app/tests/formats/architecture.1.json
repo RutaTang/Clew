@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "levels": {
+    "system": {
+      "abouts": [
+        [
+          "till",
+          "takes the money"
+        ]
+      ],
+      "hash": 7,
+      "how": [
+        "It sells.",
+        "Then it posts."
+      ],
+      "key": [
+        "cart"
+      ],
+      "language": "French",
+      "path": [
+        [
+          "cart",
+          "adds up"
+        ]
+      ]
+    }
+  }
+}

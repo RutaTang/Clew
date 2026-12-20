@@ -4,6 +4,8 @@
 //! the async task bodies and LLM-input builders in `app::tasks`. Re-exported
 //! from the crate root so `crate::<Type>` holds.
 
+use clew_core::statefile::StoreError;
+
 use crate::app::prelude::*;
 use crate::*;
 
@@ -63,32 +65,28 @@ pub struct LspStagedCommand {
 /// or understood is an `Err` naming why — shown to the user, never mistaken
 /// for an empty store (which the next save would have written over it).
 pub struct LoadedProjectState {
-    pub history: Option<Result<History, String>>,
+    pub history: Option<Result<History, StoreError>>,
     /// The files the trail read that are no longer there: left out of it
     /// from the start, not only once one is gone to again.
     pub gone: Vec<PathBuf>,
-    pub bookmarks: Option<Result<Vec<Bookmark>, String>>,
-    pub notes: Option<Result<Vec<notes::Note>, String>>,
+    pub bookmarks: Option<Result<Vec<Bookmark>, StoreError>>,
+    pub notes: Option<Result<Vec<notes::Note>, StoreError>>,
     /// `Err` = a malformed `lsp.toml`, surfaced rather than replaced by
     /// defaults (which could resolve a different server than configured).
     pub lsp_config: Option<Result<lsp::config::ProjectLspConfig, String>>,
-    pub reading_target: Option<Result<Option<inactive::Target>, String>>,
-    pub walk_library: Option<Result<Vec<walkthrough::Walkthrough>, String>>,
-    /// The derived caches, from clew's own data dir (local AND remote).
-    pub explain: explain::Cache,
-    /// Why a stored explanation cache that EXISTS was not used (not a plain
-    /// file, over the read cap, written by a newer clew) — shown with the
-    /// other stores' problems. The file is left as it is: every later save
-    /// refuses to write over it (`explain::edit`).
-    pub explain_problem: Option<String>,
-    pub overview: Option<overview::Loaded>,
+    pub reading_target: Option<Result<Option<inactive::Target>, StoreError>>,
+    pub walk_library: Option<Result<Vec<walkthrough::Walkthrough>, StoreError>>,
+    /// The derived caches, from clew's own data dir (local AND remote). Of
+    /// the explanations, the file that is not used is named too: there are
+    /// two (`explain::load_checked`).
+    pub explain: Result<explain::Cache, (PathBuf, StoreError)>,
+    pub overview: Result<Option<overview::Cached>, StoreError>,
     pub stats: Option<stats::StatsReport>,
     pub embed: embed::Index,
-    /// Why a stored semantic index that EXISTS was not used (not a plain
-    /// file, over the read cap, unreadable) — shown with the other stores'
-    /// problems. Without it, a refused index was rebuilt (and re-billed) at
-    /// every open with nothing but a stderr line to say why.
-    pub embed_problem: Option<String>,
+    /// Why a stored semantic index that EXISTS was not used — shown with the
+    /// other stores' problems. Without it, a refused index was rebuilt (and
+    /// re-billed) at every open with nothing but a stderr line to say why.
+    pub embed_unused: Option<embed::Unused>,
     /// The read itself failed (it panicked), so nothing above was read — as
     /// opposed to stores that are simply absent. Reported, and the wholesale
     /// trail write stays off for the session (`InFlight::state_unread`): what
@@ -115,12 +113,11 @@ impl LoadedProjectState {
             lsp_config: None,
             reading_target: None,
             walk_library: None,
-            explain: explain::Cache::new(),
-            explain_problem: None,
-            overview: None,
+            explain: Ok(explain::Cache::new()),
+            overview: Ok(None),
             stats: None,
             embed: embed::Index::default(),
-            embed_problem: None,
+            embed_unused: None,
             unread: Some(why),
         }
     }
@@ -128,21 +125,10 @@ impl LoadedProjectState {
     /// Read everything a project open needs from disk. Blocking: runs on the
     /// blocking pool (and directly in tests, to mirror that job exactly).
     pub(crate) fn read(root: &Path, store: Option<&Path>, local: bool) -> Self {
-        fn checked<T>(r: Result<T, clew_core::statefile::StoreError>) -> Result<T, String> {
-            r.map_err(|e| e.to_string())
-        }
-        let (embed, embed_problem) = store
+        let (embed, embed_unused) = store
             .map(|s| embed::load_checked(s, root))
             .unwrap_or_default();
-        let (explain, explain_problem) = match store.map(|s| (s, explain::load_checked(s, root))) {
-            Some((_, Ok(cache))) => (cache, None),
-            Some((s, Err(e))) => (
-                explain::Cache::new(),
-                Some(format!("{} {e}", explain::cache_path(s).display())),
-            ),
-            None => (explain::Cache::new(), None),
-        };
-        let history = local.then(|| checked(history::load_checked(root)));
+        let history = local.then(|| history::load_checked(root));
         let gone = match &history {
             Some(Ok(trail)) => {
                 let mut seen = std::collections::HashSet::new();
@@ -158,17 +144,18 @@ impl LoadedProjectState {
         LoadedProjectState {
             history,
             gone,
-            bookmarks: local.then(|| checked(bookmarks::load_checked(root))),
-            notes: local.then(|| checked(notes::load_checked(root))),
+            bookmarks: local.then(|| bookmarks::load_checked(root)),
+            notes: local.then(|| notes::load_checked(root)),
             lsp_config: local.then(|| lsp::config::ProjectLspConfig::load(root)),
-            reading_target: local.then(|| checked(reading::load_target_checked(root))),
+            reading_target: local.then(|| reading::load_target_checked(root)),
             walk_library: local.then(|| walkthrough::load_library_checked(root)),
-            explain,
-            explain_problem,
-            overview: store.and_then(overview::load),
+            explain: store.map_or(Ok(explain::Cache::new()), |s| {
+                explain::load_checked(s, root)
+            }),
+            overview: store.map_or(Ok(None), overview::load),
             stats: store.and_then(stats::load).map(|c| c.report),
             embed,
-            embed_problem,
+            embed_unused,
             unread: None,
         }
     }

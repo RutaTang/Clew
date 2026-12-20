@@ -9,6 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
+use clew_core::kept::{self, Format, Held};
+use clew_core::statefile::StoreError;
 use serde::{Deserialize, Serialize};
 
 use crate::tr;
@@ -537,82 +539,29 @@ fn store_path() -> Option<PathBuf> {
 /// kilobytes; past this the file is not one.
 const MAX_STORE_BYTES: u64 = 1024 * 1024;
 
+/// How `connections.toml` is kept. An entry is the same one for as long as
+/// it goes to the same place.
+const FORMAT: Format = Format {
+    told_by: &["host", "user", "port"],
+    max_bytes: MAX_STORE_BYTES,
+    toml: true,
+    ..Format::numbered_in("format")
+};
+
 /// Saved connections for display. A missing file is an empty list; a file
-/// that exists but cannot be read or parsed is ALSO shown as empty — but only
-/// here: [`upsert`] and [`remove`] refuse to write over it (see
-/// [`load_checked`]).
+/// that exists but cannot be used is ALSO shown as empty — but only here:
+/// [`upsert`] and [`remove`] refuse to write over it, or a hand edit with a
+/// typo, a merge conflict or a newer clew's list would be lost to one new
+/// host. The window says so as it starts (`Unused::at_start`).
 pub fn load() -> Vec<SavedConnection> {
-    load_checked().unwrap_or_else(|e| {
-        eprintln!("[clew] {e}");
-        Vec::new()
+    load_checked().unwrap_or_default()
+}
+
+/// [`load`]; or the file, and why it must be left alone.
+pub fn load_checked() -> Result<Vec<SavedConnection>, (PathBuf, StoreError)> {
+    store_path().map_or(Ok(Vec::new()), |path| {
+        kept::read_or_default::<Store>(path, &FORMAT).map(|store| store.connections)
     })
-}
-
-/// Saved connections, telling "no file yet" (an empty list) apart from "a
-/// file clew cannot use" (an error).
-///
-/// The distinction is what keeps a hand edit with a typo, a merge conflict or
-/// a newer clew's format from being destroyed: this used to read all of those
-/// as "no connections", and the next save wrote that empty list plus the one
-/// new host over the user's file. Opened without following a symlink and
-/// read under a size cap, like every other state file.
-pub fn load_checked() -> Result<Vec<SavedConnection>, String> {
-    use std::io::Read;
-    let Some(path) = store_path() else {
-        return Ok(Vec::new());
-    };
-    match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => {
-            return Err(tr!(
-                "cannot read {path}: {error}",
-                path = path.display(),
-                error = e
-            ));
-        }
-        Ok(_) => {}
-    }
-    let file = clew_core::statefile::open_plain(&path)
-        .ok_or_else(|| tr!("{path} is not a plain file", path = path.display()))?;
-    let mut text = String::new();
-    file.take(MAX_STORE_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| {
-            tr!(
-                "cannot read {path}: {error}",
-                path = path.display(),
-                error = e
-            )
-        })?;
-    if text.len() as u64 > MAX_STORE_BYTES {
-        return Err(tr!(
-            "{path} is too large to be a connection list",
-            path = path.display()
-        ));
-    }
-    toml::from_str::<Store>(&text)
-        .map(|s| s.connections)
-        .map_err(|e| {
-            tr!(
-                "{path} could not be parsed: {error}",
-                path = path.display(),
-                error = e
-            )
-        })
-}
-
-/// Persist the connection list wholesale, creating the data directory if
-/// needed. Correct only when the caller's list IS the whole truth (a fresh
-/// read it has not shared with anyone); mutations must go through [`upsert`]
-/// or [`remove`] instead. Written atomically (temp + rename), so a second clew
-/// process can never observe a half-written file.
-pub fn save(connections: &[SavedConnection]) -> Result<(), String> {
-    let path = store_path().ok_or(tr!("no data directory"))?;
-    let store = Store {
-        connections: connections.to_vec(),
-    };
-    let text = toml::to_string_pretty(&store).map_err(|e| e.to_string())?;
-    clew_core::statefile::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Serializes the read-modify-write below across this process's windows.
@@ -625,11 +574,11 @@ static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Apply one change to what is on disk RIGHT NOW and persist it, returning the
 /// merged list.
 ///
-/// The re-read is the whole point. `save` writes a window's in-memory Vec
-/// wholesale, so the last window to save erased every entry the other window
-/// had added or deleted since it loaded — and because the losing window kept
-/// rendering its own stale copy, nothing looked wrong until the next launch.
-/// Callers must adopt the returned list for exactly that reason.
+/// The re-read is the whole point. A window writing its in-memory Vec
+/// wholesale erased every entry the other window had added or deleted since
+/// it loaded — and because the losing window kept rendering its own stale
+/// copy, nothing looked wrong until the next launch. Callers must adopt the
+/// returned list for exactly that reason.
 ///
 /// Two clew PROCESSES are covered too, by the file lock this is wrapped in.
 /// That matters more here than for the per-project stores: `connections.toml`
@@ -655,15 +604,24 @@ fn edit(change: impl FnOnce(&mut Vec<SavedConnection>)) -> Result<Vec<SavedConne
     // A file that exists but cannot be used is left exactly as it is: writing
     // "what we could read (nothing) + this change" over it would erase every
     // host in it.
-    let mut merged = load_checked().map_err(|e| {
-        tr!(
-            "{error}. Clew won't overwrite the file. Fix or remove it, then try again",
-            error = e
-        )
+    let held = kept::read(&path, &FORMAT).map_err(|e| {
+        let error = crate::i18n::message(&e.at(&path));
+        match e {
+            StoreError::NewerSchema { .. } => tr!(
+                "{error}. Clew won't overwrite the file. Update Clew, then try again",
+                error = error
+            ),
+            _ => tr!(
+                "{error}. Clew won't overwrite the file. Fix or remove it, then try again",
+                error = error
+            ),
+        }
     })?;
-    change(&mut merged);
-    save(&merged)?;
-    Ok(merged)
+    let (mut merged, original) = Held::<Store>::parts(held);
+    change(&mut merged.connections);
+    kept::write(&path, &merged, original.as_ref(), &FORMAT)
+        .map_err(|e| crate::i18n::message(&e.to_string()))?;
+    Ok(merged.connections)
 }
 
 /// Add (or update) one connection, de-duplicated by `user@host` + port and
@@ -1380,7 +1338,6 @@ mod tests {
             let garbage = "[[connection]]\nhost = \"a.example.com\"\n<<<<<<< HEAD\n";
             std::fs::write(&path, garbage).unwrap();
 
-            assert!(load_checked().is_err());
             assert!(load().is_empty(), "display still degrades to empty");
             let err = upsert(host("b.example.com")).unwrap_err();
             assert!(err.contains("Clew won't overwrite the file"), "{err}");
@@ -1476,8 +1433,8 @@ mod tests {
         with_data_dir("clew-connect-unlockable", || {
             let path = store_path().unwrap();
             let dir = path.parent().unwrap().to_path_buf();
-            save(&[host("a.example.com")]).unwrap();
-            let before = std::fs::read_to_string(&path).unwrap();
+            let before = "[[connection]]\nhost = \"a.example.com\"\nuser = \"root\"\n";
+            std::fs::write(&path, before).unwrap();
             // No new file can be made in the data directory, so neither can
             // the lock file beside the store.
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();

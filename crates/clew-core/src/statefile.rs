@@ -525,15 +525,33 @@ impl std::fmt::Display for StoreError {
         match self {
             StoreError::Refused(e) => write!(f, "cannot be read: {e}"),
             StoreError::Unparseable(e) => write!(f, "cannot be parsed: {e}"),
-            StoreError::NewerSchema { found, supported } => write!(
-                f,
-                "was written by a newer Clew (schema {found}, but this version understands {supported})"
-            ),
+            StoreError::NewerSchema { .. } => f.write_str("was written by a newer Clew"),
         }
     }
 }
 
 impl std::error::Error for StoreError {}
+
+impl StoreError {
+    /// What is wrong with the file at `path`, which it names whole.
+    pub fn at(&self, path: &Path) -> String {
+        let path = path.display();
+        match self {
+            StoreError::Refused(e) => format!("{path} cannot be read: {e}"),
+            StoreError::Unparseable(e) => format!("{path} cannot be parsed: {e}"),
+            StoreError::NewerSchema { .. } => format!("{path} was written by a newer Clew"),
+        }
+    }
+}
+
+/// What is wrong with `text`, which did not read as TOML, and in which line.
+/// Never the line itself, as the error's own words have it: in a file of
+/// settings, it may be the one with a key in it.
+pub fn toml_problem(text: &str, e: &toml::de::Error) -> String {
+    let before = e.span().and_then(|at| text.get(..at.start));
+    let line = before.unwrap_or_default().matches('\n').count() + 1;
+    format!("{} at line {line}", e.message())
+}
 
 impl From<StoreError> for std::io::Error {
     /// Of kind `InvalidData` when the store's own content is what refuses the
@@ -555,7 +573,8 @@ impl From<StoreError> for std::io::Error {
             },
             _ => std::io::ErrorKind::InvalidData,
         };
-        std::io::Error::new(kind, format!("{e}. It was left untouched, not overwritten"))
+        let said = format!("the file {e}. It was left untouched, not overwritten");
+        std::io::Error::new(kind, said)
     }
 }
 
@@ -694,7 +713,9 @@ fn toml_edit_key(op: &clew_protocol::StateMerge) -> Result<&str, StoreError> {
     Ok(key)
 }
 
-fn parse_toml_store(text: &str) -> Result<toml::Table, StoreError> {
+/// The text of a store that is one TOML table (`.clew/reading.toml`): an
+/// error for one this clew cannot read, or of a later clew's.
+pub fn parse_toml_store(text: &str) -> Result<toml::Table, StoreError> {
     if text.len() as u64 > MAX_TOML_STATE_BYTES {
         return Err(StoreError::Refused(ReadError::TooLarge {
             cap: MAX_TOML_STATE_BYTES,
@@ -702,7 +723,7 @@ fn parse_toml_store(text: &str) -> Result<toml::Table, StoreError> {
         }));
     }
     let table: toml::Table =
-        toml::from_str(text).map_err(|e| StoreError::Unparseable(e.to_string()))?;
+        toml::from_str(text).map_err(|e| StoreError::Unparseable(toml_problem(text, &e)))?;
     let version = table
         .get("schema_version")
         .and_then(|v| v.as_integer())

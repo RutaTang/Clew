@@ -252,6 +252,19 @@ pub fn save(agent: &AgentConfig) -> Result<(), String> {
     })
 }
 
+/// Let the agent `name` use the user's MCP servers, or no longer: that key
+/// of its entry alone, the rest as written.
+pub fn set_share_mcp(name: &str, share: bool) -> Result<(), String> {
+    edit_agents(|agents| {
+        if let Some(toml::Value::Table(entry)) = agents.get_mut(name) {
+            entry.remove("share_mcp");
+            if share {
+                entry.insert("share_mcp".into(), true.into());
+            }
+        }
+    })
+}
+
 /// Remove the agent `name`.
 pub fn remove(name: &str) -> Result<(), String> {
     edit_agents(|agents| {
@@ -314,5 +327,25 @@ mod tests {
         let (agents, _) = load();
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].name, "gemini");
+        // Let it use the user's servers, then not: one key of its entry,
+        // beside what a later clew keeps there.
+        let entry = || {
+            let root = crate::globalconfig::read().unwrap().unwrap();
+            root["acp"]["agents"]["gemini"].clone()
+        };
+        edit_agents(|agents| {
+            let gemini = agents["gemini"].as_table_mut().unwrap();
+            gemini.insert("later".into(), 3.into());
+        })
+        .unwrap();
+        let before = entry();
+        set_share_mcp("gemini", true).unwrap();
+        assert!(load().0[0].share_mcp);
+        assert_eq!(entry()["later"].as_integer(), Some(3));
+        set_share_mcp("gemini", false).unwrap();
+        assert_eq!(entry(), before);
+        // One that is gone is not made again.
+        set_share_mcp("claude", true).unwrap();
+        assert_eq!(load().0.len(), 1);
     }
 }

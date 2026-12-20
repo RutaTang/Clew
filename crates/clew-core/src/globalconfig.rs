@@ -20,9 +20,14 @@
 //!     hard to see: nothing is ever torn, entries just vanish.
 //!
 //! [`edit`] closes both — it is the one writer, and every other function here
-//! (`update`, `update_fields`, `update_opt`, `set_keys`) goes through it: it
-//! holds an exclusive lock across the whole read-modify-write, and propagates
-//! a parse error instead of defaulting.
+//! (`update`, `update_fields`, `set_keys`) goes through it: it holds an
+//! exclusive lock across the whole read-modify-write, and propagates a parse
+//! error instead of defaulting.
+//!
+//! The file has no number, as the others clew keeps have
+//! ([`crate::kept`]): a writer changes the keys it knows and leaves the rest
+//! of a section as it is, a later clew's, so a key never takes another
+//! meaning — one that must is given another name.
 
 use std::path::PathBuf;
 
@@ -42,9 +47,10 @@ pub fn read() -> Result<Option<toml::Table>, String> {
         Ok(None) => return Ok(None),
         Err(e) => return Err(format!("{} is unreadable: {e}", path.display())),
     };
-    toml::from_str(&text)
-        .map(Some)
-        .map_err(|e| format!("{} is not valid TOML: {e}", path.display()))
+    toml::from_str(&text).map(Some).map_err(|e| {
+        let problem = crate::statefile::toml_problem(&text, &e);
+        format!("{} is not valid TOML: {problem}", path.display())
+    })
 }
 
 /// Byte cap for the global config. It holds a handful of small sections; a
@@ -149,19 +155,6 @@ pub fn update_fields(
     Ok(kept)
 }
 
-/// Replace one `[section]`, or remove it entirely when `value` is `None` (an
-/// empty override set should leave no section behind).
-pub fn update_opt(name: &str, value: Option<toml::Table>) -> Result<(), String> {
-    edit(|root| match value {
-        Some(table) => {
-            root.insert(name.to_string(), toml::Value::Table(table));
-        }
-        None => {
-            root.remove(name);
-        }
-    })
-}
-
 /// Set top-level keys (the appearance and updater preferences are scalars at
 /// the root, not sections).
 pub fn set_keys(pairs: Vec<(String, toml::Value)>) -> Result<(), String> {
@@ -235,6 +228,20 @@ mod tests {
                 broken,
                 "the user's bytes must survive for them to fix"
             );
+        });
+    }
+
+    /// What is wrong with it is said with the line's number, never the line:
+    /// it is shown on the screen, and may be the one with the key.
+    #[test]
+    fn a_malformed_config_is_said_without_its_keys() {
+        with_data_dir("clew-globalconfig-quoted", || {
+            let path = path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "[llm]\napi_key = \"sk-secret\nmodel = \"m\"\n").unwrap();
+            let err = read().unwrap_err();
+            assert!(err.ends_with(" at line 2"), "{err}");
+            assert!(!err.contains("sk-secret") && !err.contains('\n'), "{err}");
         });
     }
 

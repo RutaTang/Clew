@@ -3,7 +3,7 @@
 
 use clew_plugin_sdk::{
     host, project, settings, Action, Board, Cell, Chart, Choice, Diagram, DiagramCard, Empty, Fact,
-    Figure, Graph, Ink, Invocation, Item, Level, Location, Outcome, Pane, Panel, PanelColumn,
+    Figure, Graph, Ink, Invocation, Item, Kept, Level, Location, Outcome, Pane, Panel, PanelColumn,
     PanelRow, Plot, Plugin, Profile, Range, Row, Series, Shape, Stat, Table, Tile, Tiles, Tool,
     TreeRow, View,
 };
@@ -18,6 +18,21 @@ fn opened() -> u32 {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0)
 }
+
+/// The runs counted, as the plugin's third version keeps them: the number
+/// alone in its first, as "store" saves it; "2 runs" in its second; and
+/// "runs: 2" in this one.
+const RUNS: Kept = Kept {
+    key: "runs",
+    steps: &[
+        |number| Ok([&number[..], b" runs"].concat()),
+        |words| {
+            let words = String::from_utf8(words).map_err(|e| e.to_string())?;
+            let number = words.strip_suffix(" runs").ok_or("no runs in it")?;
+            Ok(format!("runs: {number}").into_bytes())
+        },
+    ],
+};
 
 /// Two functions and the table both use, with a line and a card that
 /// cannot be drawn.
@@ -211,6 +226,21 @@ impl Plugin for Views {
                     + 1;
                 host::save("runs", runs.to_string().as_bytes())?;
                 Ok(Outcome::Say(format!("run {runs}")))
+            }
+            // The runs as this version keeps them, saved again as it does.
+            "kept-runs" => {
+                let runs = RUNS.load()?.ok_or("no runs")?;
+                RUNS.save(&runs)?;
+                Ok(Outcome::Say(String::from_utf8_lossy(&runs).into_owned()))
+            }
+            // Saved without looking: refused over a later version's.
+            "runs-again" => RUNS.save(b"runs: 0").map(|()| Outcome::Nothing),
+            // What it is given, kept in a first format and read back.
+            "note" => {
+                const NOTE: Kept = Kept { key: "note", steps: &[] };
+                NOTE.save(context.input.unwrap_or_default().as_bytes())?;
+                let note = NOTE.load()?.unwrap_or_default();
+                Ok(Outcome::Say(String::from_utf8_lossy(&note).into_owned()))
             }
             "spin" => {
                 let mut n: u64 = 0;

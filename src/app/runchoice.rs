@@ -10,6 +10,8 @@
 //! (`clew_core::derived::dir`), as its breakpoints are, never in the
 //! project's `.clew/`.
 
+use clew_core::kept::{self, Format};
+use clew_core::statefile::StoreError;
 use serde::{Deserialize, Serialize};
 
 use crate::app::debug::has_debugger;
@@ -19,7 +21,7 @@ use crate::*;
 
 /// What a row runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RunTarget {
     /// A file's own program, as its margin ▶ runs it — whatever a launch
     /// file names. By its path in the project.
@@ -93,7 +95,6 @@ impl RunTarget {
 
 /// What the reader gives a run, as typed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Given {
     /// Its arguments, as a shell line names them.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -199,7 +200,6 @@ pub(crate) fn words(line: &str) -> Vec<String> {
 /// Something of the reader's kept for a row: what its target is given, or
 /// a configuration added beside it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Kept {
     pub id: u64,
     pub target: RunTarget,
@@ -213,76 +213,56 @@ pub struct Kept {
 }
 
 /// The file, in the project's derived directory.
-const FILE: &str = "runs.json";
-/// Its layout; a file of another one is not this build's to read or write.
-const VERSION: u32 = 1;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct RunsFile {
-    version: u32,
     kept: Vec<Kept>,
 }
 
-/// What is kept in `dir`: nothing when there is no file yet; an error when
-/// there is one this build cannot read — another clew's layout, a hand
-/// edit, a disk error — which is then never written over.
-pub(crate) fn load(dir: &Path) -> std::io::Result<Vec<Kept>> {
-    let bytes = match std::fs::read(dir.join(FILE)) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
+impl clew_core::kept::Kept for RunsFile {
+    const FILE: &'static str = "runs.json";
+    const FORMAT: Format = Format {
+        told_by: &["id"],
+        ..Format::numbered_in("version")
     };
-    // Empty: what a crash can leave of a file written as it struck.
-    if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Vec::new());
-    }
-    let file = serde_json::from_slice::<RunsFile>(&bytes)
-        .map_err(|e| std::io::Error::other(format!("{FILE}: {e}")))?;
-    if file.version != VERSION {
-        return Err(std::io::Error::other(format!(
-            "{FILE} is version {}, not {VERSION}",
-            file.version
-        )));
-    }
-    Ok(file
-        .kept
-        .into_iter()
-        .filter(|k| match &k.target {
+}
+
+impl RunsFile {
+    /// What of it has a row. A path that would leave the project has none,
+    /// and nothing is kept for the launch file's configurations and the
+    /// package's scripts: one written into the file is not read out of it.
+    fn shown(self) -> Vec<Kept> {
+        let has_row = |k: &Kept| match &k.target {
             RunTarget::File { rel } | RunTarget::Test { rel, .. } => {
                 clew_core::statefile::safe_rel(rel)
             }
             RunTarget::Cargo { manifest, .. } => clew_core::statefile::safe_rel(manifest),
-            // Nothing is kept for these: one written into the file is
-            // not read out of it.
             RunTarget::Launch { .. } | RunTarget::Script { .. } => false,
-        })
-        .collect())
+        };
+        self.kept.into_iter().filter(has_row).collect()
+    }
 }
 
-/// Serializes [`change`]'s read, change and write across this process's
-/// windows.
-static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// What is kept in `dir`: nothing where there is no file yet, and why not
+/// where there is one this clew must leave alone.
+pub(crate) fn load(dir: &Path) -> Result<Vec<Kept>, StoreError> {
+    let file = kept::load::<RunsFile>(dir)?.unwrap_or_default();
+    Ok(file.shown())
+}
 
 /// Make `change` to what is kept in `dir`, in the file as it stands —
-/// another window's changes since this one read it are kept — and give
-/// back what is kept then.
+/// another window's changes since this one read it are kept — and give back
+/// what is kept then; made to `mine`, this window's own, where the file
+/// cannot be changed, and the `Err` says why ([`kept::edit`]).
 pub(crate) fn change(
     dir: &Path,
+    mine: &[Kept],
     change: impl FnOnce(&mut Vec<Kept>),
-) -> std::io::Result<Vec<Kept>> {
-    let _serialized = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clew_core::derived::ensure_private_dir(dir)?;
-    let _held = clew_core::statefile::lock(&dir.join(FILE))?;
-    let mut kept = load(dir)?;
-    change(&mut kept);
-    let file = RunsFile {
-        version: VERSION,
-        kept: kept.clone(),
+) -> (Vec<Kept>, std::io::Result<()>) {
+    let mine = RunsFile {
+        kept: mine.to_vec(),
     };
-    let bytes = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
-    clew_core::statefile::write_atomic(&dir.join(FILE), &bytes)?;
-    Ok(kept)
+    let (file, saved) = kept::edit(dir, mine, |file| change(&mut file.kept));
+    (file.shown(), saved)
 }
 
 /// The file a run is asked of, where it is not the one being read: what
@@ -475,33 +455,29 @@ impl App {
         };
         match load(&dir) {
             Ok(kept) => self.proj.run_kept = kept,
+            // Said with the project's others (`on_project_state_loaded`).
             Err(e) => {
-                self.status = tr!(
-                    "Could not read the saved run configurations: {error}",
-                    error = e
-                );
+                let file = dir.join(<RunsFile as kept::Kept>::FILE);
+                self.proj.inflight.unused.add(&file, &e);
             }
         }
     }
 
     /// Make `edit` to what is kept, on disk where the project has a data
     /// directory, and in this window either way.
-    fn keep_runs(&mut self, edit: impl Fn(&mut Vec<Kept>)) {
-        if let Some(dir) = self.proj.derived_dir.clone() {
-            match change(&dir, &edit) {
-                Ok(kept) => {
-                    self.proj.run_kept = kept;
-                    return;
-                }
-                Err(e) => {
-                    self.status = tr!(
-                        "Could not save the run configurations ({error}). They'll last only for this session.",
-                        error = e
-                    );
-                }
-            }
+    fn keep_runs(&mut self, edit: impl FnOnce(&mut Vec<Kept>)) {
+        let Some(dir) = self.proj.derived_dir.clone() else {
+            edit(&mut self.proj.run_kept);
+            return;
+        };
+        let (kept, saved) = change(&dir, &self.proj.run_kept, edit);
+        self.proj.run_kept = kept;
+        if let Err(e) = saved {
+            self.status = tr!(
+                "Could not save the run configurations ({error}). They'll last only for this session.",
+                error = crate::i18n::message(&e.to_string())
+            );
         }
-        edit(&mut self.proj.run_kept);
     }
 
     /// What `target`'s own row is called.
@@ -1337,7 +1313,8 @@ mod tests {
                 ..Default::default()
             },
         };
-        let kept = change(dir.path(), |k| k.push(own.clone())).unwrap();
+        let (kept, saved) = change(dir.path(), &[], |k| k.push(own.clone()));
+        saved.unwrap();
         assert_eq!(kept, std::slice::from_ref(&own));
         // Another window's change since: kept, with this one's.
         let demo = Kept {
@@ -1354,24 +1331,57 @@ mod tests {
                 ..Default::default()
             },
         };
-        let kept = change(dir.path(), |k| k.push(demo.clone())).unwrap();
+        let (kept, saved) = change(dir.path(), &[], |k| k.push(demo.clone()));
+        saved.unwrap();
         assert_eq!(kept, [own.clone(), demo.clone()]);
-        assert_eq!(load(dir.path()).unwrap(), [own, demo]);
-        // A file of another layout is said to be one, and left as it is.
-        std::fs::write(dir.path().join(FILE), r#"{"version":9,"kept":[]}"#).unwrap();
-        let err = load(dir.path()).unwrap_err().to_string();
-        assert!(err.contains("version 9"), "{err}");
-        assert!(change(dir.path(), |k| k.clear()).is_err());
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join(FILE)).unwrap(),
-            r#"{"version":9,"kept":[]}"#
-        );
+        assert_eq!(load(dir.path()).unwrap(), [own.clone(), demo]);
+        // A later clew's file is left as it is, and what is set meanwhile is
+        // this window's alone.
+        let file = dir.path().join("runs.json");
+        let later = r#"{"version":2,"kept":[]}"#;
+        std::fs::write(&file, later).unwrap();
+        assert!(matches!(
+            load(dir.path()),
+            Err(StoreError::NewerSchema { found: 2, .. })
+        ));
+        let (kept, saved) = change(dir.path(), std::slice::from_ref(&own), |k| {
+            k[0].given.args = "--port 9090".into();
+        });
+        assert!(saved.is_err());
+        assert_eq!(kept[0].given.args, "--port 9090");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), later);
         // A path that would leave the project is not a row.
         std::fs::write(
-            dir.path().join(FILE),
+            &file,
             r#"{"version":1,"kept":[{"id":1,"target":{"kind":"file","rel":"../out.py"}}]}"#,
         )
         .unwrap();
         assert_eq!(load(dir.path()).unwrap(), []);
+    }
+
+    /// What a later clew added to a configuration stays with it when it is
+    /// changed here, inside what it runs and what it is given too.
+    #[test]
+    fn what_a_later_clew_added_to_a_configuration_is_kept() {
+        let dir = clew_core::testutil::TempDir::new("runs-later");
+        let file = dir.path().join("runs.json");
+        std::fs::write(
+            &file,
+            r#"{"version":1,"order":[3],"kept":[{"id":3,"pinned":true,"name":"fast",
+                "target":{"kind":"file","rel":"main.py","module":"app"},
+                "given":{"args":"-v","shell":"zsh"}}]}"#,
+        )
+        .unwrap();
+        let (_, saved) = change(dir.path(), &[], |k| k[0].given.args = "-q".into());
+        saved.unwrap();
+        let now: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            now,
+            serde_json::json!({"version": 1, "order": [3], "kept": [{
+                "id": 3, "pinned": true, "name": "fast",
+                "target": {"kind": "file", "rel": "main.py", "module": "app"},
+                "given": {"args": "-q", "shell": "zsh"}}]})
+        );
     }
 }

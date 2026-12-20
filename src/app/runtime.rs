@@ -43,6 +43,7 @@ impl App {
                 None => Task::none(),
             }
         };
+        app.say_unused_at_start(crate::app::state::Unused::at_start());
         // Silently check for a newer release in the background (once per process).
         let check = app.startup_update_check();
         // And the plugins kept up to date for theirs.
@@ -56,6 +57,16 @@ impl App {
             app,
             Task::batch([open_task, check, plugins, ledger, recent]),
         )
+    }
+
+    /// Say which of clew's own files the window started without. With a
+    /// folder on its way, whose progress the status line says, they are said
+    /// with the folder's own (`on_project_state_loaded`).
+    pub(crate) fn say_unused_at_start(&mut self, unused: crate::app::state::Unused) {
+        match unused.said() {
+            Some(said) if self.status.is_empty() => self.status = said,
+            _ => self.unused = unused,
+        }
     }
 
     /// The transport this window starts on. `CLEW_SSH` selects a remote host
@@ -230,6 +241,7 @@ impl App {
             // Nothing said until there is something to say: with no folder
             // open, the welcome page offers one, and the Files view says
             // there is none — the status bar said it a third time.
+            unused: Default::default(),
             status: String::new(),
             status_seen: String::new(),
             status_since: None,

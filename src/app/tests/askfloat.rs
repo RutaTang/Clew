@@ -376,7 +376,7 @@ fn ask_keeps_its_sessions() {
     assert!(again.proj.ask_sessions.is_empty());
     assert!(again.proj.ask_turns.is_empty());
     assert!(
-        crate::app::ask_sessions::load(&derived).is_empty(),
+        crate::app::ask_sessions::load(&derived).unwrap().is_empty(),
         "forgotten on disk too"
     );
 
@@ -391,6 +391,7 @@ fn ask_keeps_its_sessions() {
 /// A project's sessions, read afresh from its data, their names sorted.
 fn kept_titles(derived: &std::path::Path) -> Vec<String> {
     let mut titles: Vec<String> = crate::app::ask_sessions::load(derived)
+        .unwrap()
         .into_iter()
         .map(|s| s.title)
         .collect();
@@ -422,7 +423,7 @@ fn two_windows_keep_each_others_sessions() {
     assert_ne!(one.proj.ask_session, two.proj.ask_session, "two ids");
     assert_eq!(
         two.proj.ask_sessions,
-        crate::app::ask_sessions::load(&derived),
+        crate::app::ask_sessions::load(&derived).unwrap(),
         "the window's menu is what is kept"
     );
 
@@ -434,7 +435,9 @@ fn two_windows_keep_each_others_sessions() {
     answered(&mut two, "And its keys?", "The user's own.");
     assert_eq!(kept_titles(&derived), ["How is a host connected?"]);
     assert_eq!(
-        crate::app::ask_sessions::load(&derived)[0].turns.len(),
+        crate::app::ask_sessions::load(&derived).unwrap()[0]
+            .turns
+            .len(),
         2,
         "one session, two turns"
     );
@@ -464,7 +467,7 @@ fn leaving_a_session_keeps_the_question_the_server_is_answering() {
     let _ = app.update(Message::Ask(AskMsg::NewSession));
     assert!(app.proj.ask_turns.is_empty(), "a new session's empty card");
     assert!(app.proj.link.agent_stream.is_none(), "the turn stopped");
-    let kept = crate::app::ask_sessions::load(&derived);
+    let kept = crate::app::ask_sessions::load(&derived).unwrap();
     assert_eq!(kept.len(), 1, "the session of its first question: {kept:?}");
     assert_eq!(kept[0].turns[0].question, "Where is the origin?");
     assert!(
@@ -480,8 +483,51 @@ fn leaving_a_session_keeps_the_question_the_server_is_answering() {
         stream,
         outcome: clew_protocol::StreamOutcome::Stopped,
     }));
-    assert_eq!(crate::app::ask_sessions::load(&derived), kept);
+    assert_eq!(crate::app::ask_sessions::load(&derived).unwrap(), kept);
     assert!(app.proj.ask_turns.is_empty());
+}
+
+/// Conversations a later clew kept are not this one's to write over: said
+/// as the project opens, and asked in all the same, for the run. What it
+/// asks in those it can read keeps what a later clew wrote of them.
+#[test]
+fn a_later_clews_sessions_are_kept() {
+    let mut app = scanned_app("ask-sessions-later");
+    let derived = app.proj.derived_dir.clone().expect("a derived dir");
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let file = derived.join("ask-sessions.json");
+    let theirs = r#"{"version":2,"threads":[{"id":1,"title":"Where?"}]}"#;
+    std::fs::write(&file, theirs).unwrap();
+    scan_synchronously(&mut app, root.clone());
+    assert_eq!(
+        app.status,
+        "Some saved state is from a newer Clew and was left as is (ask-sessions.json). \
+         Update Clew to use it."
+    );
+    answered(&mut app, "Where is the origin?", "In `origin.rs`.");
+    assert_eq!(app.proj.ask_sessions.len(), 1, "in the menu, for the run");
+    assert_eq!(
+        app.status,
+        "Could not save Ask sessions: the file was written by a newer Clew. \
+         It was left untouched, not overwritten"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+
+    // Of the format this clew writes, with more in it than it knows of.
+    let more = r#"{"version":1,"pinned":[7],"sessions":[{"id":7,"title":"Where?","updated":5,
+        "colour":"red","turns":[{"question":"Where?","answer":"Here.","model":"m"}]}]}"#;
+    std::fs::write(&file, more).unwrap();
+    scan_synchronously(&mut app, root);
+    let _ = app.update(Message::Ask(AskMsg::SwitchSession(7)));
+    answered(&mut app, "And why?", "Because.");
+    let now: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let session = &now["sessions"][0];
+    assert_eq!(now["pinned"], serde_json::json!([7]));
+    assert_eq!(session["colour"], "red");
+    assert_eq!(session["turns"][0]["model"], "m");
+    assert_eq!(session["turns"][1]["question"], "And why?");
+    assert_eq!(session["turns"][1].get("model"), None);
 }
 
 /// Going back to the oldest session of a full menu while an answer streams
@@ -505,7 +551,7 @@ fn going_back_to_the_oldest_session_keeps_it() {
         })
         .collect();
     save(&derived, &full).unwrap();
-    app.proj.ask_sessions = load(&derived);
+    app.proj.ask_sessions = load(&derived).unwrap();
     app.proj.ask_session = None;
     // A new session's first answer, streaming from the provider here.
     let stream = app.mint_request_id();
@@ -525,7 +571,7 @@ fn going_back_to_the_oldest_session_keeps_it() {
     let _ = app.update(Message::Ask(AskMsg::SwitchSession(1)));
     assert_eq!(app.proj.ask_session, Some(1));
     assert_eq!(app.proj.ask_turns[0].question, "q1");
-    let kept = load(&derived);
+    let kept = load(&derived).unwrap();
     assert_eq!(kept.len(), MAX_SESSIONS);
     assert!(kept.iter().any(|s| s.id == 1), "the one on screen is kept");
     assert!(

@@ -1,0 +1,17 @@
+format = 1
+
+[[connection]]
+host = "box.example.com"
+identity = "/keys/id_ed25519"
+name = "Build Box"
+port = 2222
+send_ai_keys = true
+user = "me"
+
+[[connection]]
+host = "10.0.0.7"
+identity = "/keys/id_ed25519"
+name = ""
+port = 2222
+send_ai_keys = false
+user = "me"

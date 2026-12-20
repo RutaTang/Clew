@@ -1,0 +1,29 @@
+{
+  "base_url": "https://api.openai.com/v1",
+  "entries": [
+    {
+      "hash": 7,
+      "node": {
+        "File": "/p/shop/src/cart.rs"
+      },
+      "vec": [
+        0.5,
+        -0.25,
+        1.0
+      ]
+    },
+    {
+      "hash": 7,
+      "node": {
+        "Folder": "/p/shop/src"
+      },
+      "vec": [
+        0.1,
+        0.0,
+        -1.0
+      ]
+    }
+  ],
+  "format": 1,
+  "model": "text-embedding-3-small"
+}

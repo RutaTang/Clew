@@ -106,6 +106,7 @@ pub mod inactive;
 pub mod incremental;
 pub mod jsontree;
 pub mod jsrun;
+pub mod kept;
 pub mod langtests;
 pub mod latex;
 pub(crate) mod lean;

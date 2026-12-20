@@ -916,7 +916,7 @@ impl Plugins {
         let Some(data) = clew_core::lsp::store::data_root() else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let store = Store::load_checked(&data)?;
+        let store = Store::load_checked(&data).map_err(|(list, why)| why.at(&list))?;
         let mut installed = Vec::new();
         let mut unreadable = Vec::new();
         for (id, record) in store.plugin {
@@ -4241,12 +4241,12 @@ impl App {
                             true => tr!(
                                 "{plugin} could not be turned on: {reason}",
                                 plugin = plugin,
-                                reason = why.clone()
+                                reason = crate::i18n::message(&why)
                             ),
                             false => tr!(
                                 "{plugin} could not be turned off: {reason}",
                                 plugin = plugin,
-                                reason = why.clone()
+                                reason = crate::i18n::message(&why)
                             ),
                         };
                         self.plugins.failure = Some(why);

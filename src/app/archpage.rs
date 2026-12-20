@@ -9,8 +9,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use clew_core::kept::Kept;
+
 use crate::app::prelude::*;
-use crate::app::state::ArchZoom;
+use crate::app::state::{ArchZoom, Unused};
 use crate::archhow;
 use crate::archlevel::{self, Frame, Level, Step};
 use crate::*;
@@ -46,6 +48,9 @@ pub struct ArchPage {
     /// What the model wrote of each level, by its key
     /// ([`archhow::key`]); `None` until read from the store.
     pub(crate) written: Option<BTreeMap<String, archhow::Written>>,
+    /// The store is one this clew must leave alone: what the model writes is
+    /// the run's alone, and is written only where asked for.
+    pub(crate) unkept: bool,
     /// The level the model is writing of, by its key, and the level as it
     /// was asked of: what its answer is read by.
     pub(crate) writing: Option<(String, Arc<Level>)>,
@@ -190,13 +195,29 @@ impl App {
         if self.proj.arch.written.is_some() {
             return;
         }
-        let written = self
-            .proj
-            .derived_dir
-            .as_deref()
-            .map(archhow::load)
-            .unwrap_or_default();
+        let (written, kept) = self.load_levels();
         self.proj.arch.written = Some(written);
+        self.proj.arch.unkept = !kept;
+    }
+
+    /// What the model wrote of the project's levels, as its store keeps it,
+    /// and whether more can be kept there: one to be left alone is said.
+    pub(crate) fn load_levels<T>(&mut self) -> (BTreeMap<String, T>, bool)
+    where
+        levels::Levels<T>: Kept + Default,
+    {
+        let Some(store) = &self.proj.derived_dir else {
+            return (BTreeMap::new(), true);
+        };
+        match levels::load(store) {
+            Ok(levels) => (levels, true),
+            Err(e) => {
+                let mut unused = Unused::default();
+                unused.add(&store.join(levels::Levels::<T>::FILE), &e);
+                self.status = unused.said().unwrap_or_default();
+                (BTreeMap::new(), false)
+            }
+        }
     }
 
     /// Zoom the diagram to `zoom`, within its bounds, about the point
@@ -247,7 +268,9 @@ impl App {
     /// yet." until its ✦ was pressed, each one. Not while another level is
     /// being written (its answer, paid for, would be dropped: it is written
     /// once that one lands), nor again where writing this one failed — its
-    /// ✦ tries again. What is written is kept: a level is written once.
+    /// ✦ tries again. What is written is kept: a level is written once, and
+    /// not unasked where it could not be ([`ArchPage::unkept`]), which would
+    /// pay for it again at every run.
     pub(crate) fn auto_write_arch_level(&mut self) -> Task<Message> {
         self.load_arch_written();
         let page = &self.proj.arch;
@@ -255,7 +278,8 @@ impl App {
             return Task::none();
         }
         let key = page.key();
-        if page.written.as_ref().is_some_and(|w| w.contains_key(&key))
+        if page.unkept
+            || page.written.as_ref().is_some_and(|w| w.contains_key(&key))
             || page.failed.as_ref().is_some_and(|(k, _)| *k == key)
         {
             return Task::none();
@@ -354,17 +378,20 @@ impl App {
                 written.hash = hash;
                 written.language = Some(language);
                 self.load_arch_written();
-                let all = self.proj.arch.written.get_or_insert_with(BTreeMap::new);
-                all.insert(key, written);
-                let saved = match &self.proj.derived_dir {
-                    Some(store) => archhow::save(store, all),
-                    None => Ok(()),
+                let mut mine = self.proj.arch.written.take().unwrap_or_default();
+                let (all, saved) = match &self.proj.derived_dir {
+                    Some(store) => levels::keep(store, mine, key, written),
+                    None => {
+                        mine.insert(key, written);
+                        (mine, Ok(()))
+                    }
                 };
+                self.proj.arch.written = Some(all);
                 self.status = match saved {
                     Ok(()) => tr!("Architecture explained").into(),
                     Err(e) => tr!(
                         "Architecture explained, but it couldn't be saved: {error}",
-                        error = e
+                        error = crate::i18n::message(&e.to_string())
                     ),
                 };
             }

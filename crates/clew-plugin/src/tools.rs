@@ -466,7 +466,8 @@ fn status(data: &Path) -> String {
     // a new one in place of plugins it cannot see.
     let store = match Store::load_checked(data) {
         Ok(store) => Some(store),
-        Err(why) => {
+        Err((list, why)) => {
+            let why = why.at(&list);
             lines.push(format!(
                 "Clew could not read its list of installed plugins ({why}); ask the user to look at Settings → Plugins."
             ));

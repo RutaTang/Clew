@@ -4,6 +4,7 @@ pub mod aloud;
 pub mod archhow;
 pub mod fakerun;
 pub mod formula;
+pub mod levels;
 pub mod overview;
 pub mod render;
 pub mod richmd;

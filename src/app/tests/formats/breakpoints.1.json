@@ -1,0 +1,14 @@
+{
+  "breakpoints": [
+    {
+      "condition": "total > 5",
+      "line": 12,
+      "rel": "src/cart.rs"
+    },
+    {
+      "line": 3,
+      "rel": "src/main.rs"
+    }
+  ],
+  "version": 1
+}

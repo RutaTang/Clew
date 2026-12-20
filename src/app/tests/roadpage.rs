@@ -563,7 +563,9 @@ fn a_route_planned_is_what_the_level_is_read_by() {
     assert!(!map.roads.iter().any(|e| e.to == users), "{:?}", map.roads);
     let derived = app.proj.derived_dir.clone().expect("a derived dir");
     assert!(
-        crate::roadplan::load(&derived).contains_key(&key),
+        levels::load::<roadplan::Route>(&derived)
+            .unwrap()
+            .contains_key(&key),
         "kept for the next run"
     );
     // The route goes on where it was left: users read, orders next.
@@ -664,6 +666,50 @@ fn a_route_is_planned_unasked_once_the_project_is_explained() {
         app.proj.road.planning_here(),
         "so the level is planned anew"
     );
+}
+
+/// Where the routes kept are a later clew's, none is planned unasked: it
+/// could not be kept, and would be paid for at every run. The status line
+/// says why. Asked for, it is planned, for this run, and the file is left as
+/// it was.
+#[test]
+fn a_route_is_not_planned_unasked_where_it_cannot_be_kept() {
+    let mut app = two_packages("road-page-unkept");
+    app.llm_available = true;
+    app.llm_config_cache = Some(Some(unreachable_llm()));
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.explain_cache_mut().insert(
+        explain::Node::File(root.join("src/data/users.py")),
+        explain::Cached {
+            calls: Vec::new(),
+            summary: "Finds users.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+            language: None,
+        },
+    );
+    let derived = app.proj.derived_dir.clone().expect("a derived dir");
+    let store = derived.join("roadmap.json");
+    let later = r#"{"format":2,"roads":[]}"#;
+    std::fs::write(&store, later).unwrap();
+    let _ = app.update(Message::Road(RoadMsg::Show));
+    assert!(app.proj.road.planning.is_none(), "it could not be kept");
+    assert!(
+        app.status
+            .contains("from a newer Clew and was left as is (roadmap.json)"),
+        "{}",
+        app.status
+    );
+
+    let _ = app.update(Message::Road(RoadMsg::Plan));
+    assert!(app.proj.road.planning_here(), "asked for");
+    let key = app.proj.road.key();
+    let one = r#"{"stages": [{"name": "All", "stops": [{"stop": 1}]}]}"#;
+    planned(&mut app, &key, Ok(one.into()));
+    assert!(app.proj.road.planned_here(), "for this run");
+    assert!(app.status.contains("couldn't be saved"), "{}", app.status);
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), later);
 }
 
 /// What the architecture page had written that a level turns on is what

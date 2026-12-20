@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "servers": {
+    "https://mcp.example.com/v1": {
+      "access_token": "t-1",
+      "client_id": "clew",
+      "client_secret": "s-1",
+      "expires_at": 1766188800,
+      "issuer": "https://login.example.com",
+      "redirect_uri": "http://127.0.0.1:4321/callback",
+      "refresh_token": "t-2",
+      "scope": "read write",
+      "token_endpoint": "https://login.example.com/token"
+    }
+  }
+}

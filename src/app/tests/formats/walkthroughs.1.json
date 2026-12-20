@@ -1,0 +1,54 @@
+[
+  {
+    "about": "How a page is made.",
+    "links": [
+      {
+        "calls": true,
+        "from": 0,
+        "to": 1,
+        "when": "if the cart holds something"
+      }
+    ],
+    "made": 1766188800,
+    "scope": "How is a page made?",
+    "steps": [
+      {
+        "file": "src/main.rs",
+        "line": 12,
+        "narration": "Opens the **port** and waits.",
+        "symbol": "main",
+        "title": "The server starts"
+      },
+      {
+        "depth": 1,
+        "file": "src/cart.rs",
+        "line": null,
+        "narration": "",
+        "stop": {
+          "caller": [
+            "main",
+            "src/main.rs",
+            14
+          ],
+          "of": 5,
+          "ordinal": 2,
+          "reason": "breakpoint"
+        },
+        "symbol": null,
+        "title": "The total"
+      }
+    ],
+    "title": "From a Click to the Page",
+    "walked": {
+      "at": 1,
+      "stops": [
+        0,
+        1
+      ],
+      "trail": [
+        0,
+        1
+      ]
+    }
+  }
+]

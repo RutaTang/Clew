@@ -10,60 +10,21 @@ use crate::tr_noop;
 
 /// Every such message, as its crate writes it.
 pub(crate) const MESSAGES: &[&str] = &[
-    tr_noop!("Node.js cannot run JSX by itself: add tsx to the project ({add}), then run again."),
-    tr_noop!("Node.js cannot run JSX by itself: add tsx to the project ({add}), then debug again."),
-    tr_noop!(
-        "Node.js loads an import only by its file's full name, so it cannot load {import}: add tsx to the project ({add}), then run again."
-    ),
-    tr_noop!(
-        "Node.js loads an import only by its file's full name, so it cannot load {import}: add tsx to the project ({add}), then debug again."
-    ),
-    tr_noop!(
-        "Node.js {major}.{minor} cannot run TypeScript by itself (22.6 and later can): update Node.js or add tsx to the project ({add}), then run again."
-    ),
-    tr_noop!(
-        "Node.js {major}.{minor} cannot run TypeScript by itself (22.6 and later can): update Node.js or add tsx to the project ({add}), then debug again."
-    ),
-    tr_noop!("The package has no script named {script}."),
-    tr_noop!(
-        "{runner} is not installed in this project: install its dependencies ({install}), then run again."
-    ),
-    tr_noop!("{other} wasn't found here."),
-    tr_noop!("{pm} wasn't found here. Install Node.js, then run again."),
-    tr_noop!("LaTeX wasn't found here. Install TeX Live, MiKTeX or Tectonic."),
-    tr_noop!("Typst wasn't found here. Install it from typst.app."),
-    tr_noop!("{rel} could not be read"),
-    tr_noop!("{rel} has no tests to run"),
-    tr_noop!("{rel} has no program to run"),
-    tr_noop!("{rel} has no program to debug"),
-    tr_noop!(
-        "{rel} is built by its project's own build (make, Meson, Bazel): name its program in .clew/launch.json to run it."
-    ),
-    tr_noop!("Only a program or a test is debugged here: this task is run, not debugged."),
-    tr_noop!("No {manifest} was found above {name}, so it has no build to run it."),
-    tr_noop!("No {manifest} was found above {name}, so its tests have no project to run in."),
-    tr_noop!(
-        "This project's tests run by CTest from a CMake build: build it, then run the test again."
-    ),
-    tr_noop!("CTest lists no test of {name}: build the project again, then debug it."),
-    tr_noop!("CTest's list of tests could not be read."),
-    tr_noop!("These tests are in more than one program: debug them one at a time."),
-    tr_noop!(
-        "This build runs its tests where the debugger can't reach them, so they run without it."
-    ),
-    tr_noop!("The build ended before its JVM started under the debugger. See its output."),
-    tr_noop!("The tests ended before their host waited for the debugger. See their output."),
-    tr_noop!("{rel} is not JavaScript or TypeScript"),
-    tr_noop!(
-        "clew's own {what} is missing from the {arg1} install — without it the server would run the project's copy; remove the server and install it again"
-    ),
     tr_noop!("'{arg1}' not found in archive"),
     tr_noop!("'{binary}' was not found on PATH. To fix this, {arg1}, or choose where it is"),
     tr_noop!(
         "'{tool}' is required to install this server but was not found on PATH. Install it, or choose a server program of your own"
     ),
     tr_noop!("1 unreadable entry (first: {error})"),
+    tr_noop!("A doc example is run by rustdoc, with no debugger."),
     tr_noop!("ACP agent `{name}`: {why}"),
+    tr_noop!("Built the tests of {name}, but couldn't list them."),
+    tr_noop!("CMake could not build {target} (its output is above)."),
+    tr_noop!("CMake could not configure the build (its output is above)."),
+    tr_noop!("CTest lists no test of {name}: build the project again, then debug it."),
+    tr_noop!("CTest's list of tests could not be read."),
+    tr_noop!("Cargo built, and reported no program to run."),
+    tr_noop!("Cargo could not be started: {why}"),
     tr_noop!("Clew cannot use {other}:// proxies"),
     tr_noop!("Clew has no model to answer with. Add an API key in Clew's settings ({arg1})"),
     tr_noop!(
@@ -74,37 +35,72 @@ pub(crate) const MESSAGES: &[&str] = &[
         "Clew needs the user name and password in environment variables ({PERCENT_ENCODING}) because it cannot read proxy passwords from the keychain. It then uses those variables instead of all of the system's proxy settings, so set {arg1}"
     ),
     tr_noop!("EmbeddingGemma is not downloaded. Download it in Settings → Embeddings"),
+    tr_noop!("Flutter found no device to run this app on."),
     tr_noop!("GHCi cannot pause a running program"),
     tr_noop!("GHCi is gone: {e}"),
     tr_noop!("Invalid pattern: {e}"),
+    tr_noop!("LaTeX wasn't found here. Install TeX Live, MiKTeX or Tectonic."),
     tr_noop!("MCP server `{name}`: {why}"),
     tr_noop!(
         "No Clew window has this project open, so the test run did not start. Ask the user to open {arg1} in Clew, then try again."
     ),
+    tr_noop!("No {manifest} was found above {name}, so it has no build to run it."),
+    tr_noop!("No {manifest} was found above {name}, so its tests have no project to run in."),
     tr_noop!("Node did not answer in time"),
     tr_noop!("Node did not open its inspector within {arg1} s"),
     tr_noop!("Node's inspector did not answer"),
     tr_noop!("Node's inspector did not answer: {e}"),
     tr_noop!("Node's inspector refused the connection: {arg1}"),
+    tr_noop!("Node.js cannot run JSX by itself: add tsx to the project ({add}), then debug again."),
+    tr_noop!("Node.js cannot run JSX by itself: add tsx to the project ({add}), then run again."),
     tr_noop!("Node.js exited before its debugger started listening: {said}"),
+    tr_noop!(
+        "Node.js loads an import only by its file's full name, so it cannot load {import}: add tsx to the project ({add}), then debug again."
+    ),
+    tr_noop!(
+        "Node.js loads an import only by its file's full name, so it cannot load {import}: add tsx to the project ({add}), then run again."
+    ),
+    tr_noop!(
+        "Node.js {major}.{minor} cannot run TypeScript by itself (22.6 and later can): update Node.js or add tsx to the project ({add}), then debug again."
+    ),
+    tr_noop!(
+        "Node.js {major}.{minor} cannot run TypeScript by itself (22.6 and later can): update Node.js or add tsx to the project ({add}), then run again."
+    ),
     tr_noop!("Not interpreted (no breakpoints there): {arg1}\n"),
+    tr_noop!("Only a Rust program or test is debugged here."),
+    tr_noop!("Only a program or a test is debugged here: this task is run, not debugged."),
     tr_noop!("TLS with the proxy {name} failed: {arg1}"),
     tr_noop!("The MCP server failed: {why}"),
+    tr_noop!("The build ended before its JVM started under the debugger. See its output."),
+    tr_noop!("The build failed."),
+    tr_noop!("The build was stopped."),
     tr_noop!("The other {arg1} functions of the cycle, by signature:\n"),
+    tr_noop!("The package has no script named {script}."),
     tr_noop!("The project's TypeScript {v} (runs the project's own code)"),
     tr_noop!("The test run did not finish in time."),
+    tr_noop!("The tests ended before their host waited for the debugger. See their output."),
     tr_noop!("The tool failed: {content}"),
     tr_noop!(
         "The user did not answer in Clew, so the install was withdrawn. Ask them whether they want it, then try again."
+    ),
+    tr_noop!("These tests are in more than one program: debug them one at a time."),
+    tr_noop!(
+        "This build runs its tests where the debugger can't reach them, so they run without it."
     ),
     tr_noop!(
         "This call was not run because at most {MAX_CALLS_PER_STEP} tool calls run per step. Request it again in your next step if you still need it."
     ),
     tr_noop!(
+        "This project's tests run by CTest from a CMake build: build it, then run the test again."
+    ),
+    tr_noop!(
         "This script lists the packages it needs (# /// script), and uv isn't installed to install them, so it runs with the project's Python. Install uv to run it with its own packages."
     ),
     tr_noop!("TypeScript {v} (installed in {place})"),
+    tr_noop!("Typst wasn't found here. Install it from typst.app."),
     tr_noop!("WAV format {tag} at {bits} bits is not supported"),
+    tr_noop!("When built, there are no tests in {name}."),
+    tr_noop!("When built, there is no test named {name}."),
     tr_noop!("Xdebug closed the connection"),
     tr_noop!(
         "Xdebug did not connect within {arg1} s. Is it Xdebug 3, and is it enabled for {arg2}?"
@@ -135,6 +131,8 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!(
         "`{symbol}` does not appear on line {line1} of {rel}. Pass the line the symbol is on, as shown by read/search/outline"
     ),
+    tr_noop!("a TOML string edit must name exactly one key"),
+    tr_noop!("a TOML string edit needs a nonempty key name and no entry values"),
     tr_noop!(
         "a TypeScript program needs Node 22.6 or later, which strips its types, but this host has {major}.{minor}. Run its compiled JavaScript instead"
     ),
@@ -157,7 +155,9 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("a text could not be read: {e}"),
     tr_noop!("a {n}-byte message exceeds the {MAX_FRAME_BYTES}-byte limit"),
     tr_noop!("an empty `command`"),
+    tr_noop!("an envelope without an `entries` array"),
     tr_noop!("an index must be a whole number"),
+    tr_noop!("an object without a numeric `schema_version`"),
     tr_noop!("an offset past {MAX_LOG_SKIP} commits"),
     tr_noop!("an x-mcp-header outside the schema's plain properties"),
     tr_noop!("answered the CONNECT to {authority} with {status_line}: {what}"),
@@ -189,20 +189,6 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("cannot make a scratch directory: {last}"),
     tr_noop!("cannot make the staged command executable: {e}"),
     tr_noop!("cannot make {arg1}: {e}"),
-    tr_noop!("cannot write {arg1}: {e}"),
-    tr_noop!("no free port for the debugger: {e}"),
-    tr_noop!("dotnet could not build {project} (its output is above)."),
-    tr_noop!("CMake could not configure the build (its output is above)."),
-    tr_noop!("The build was stopped."),
-    tr_noop!("Flutter found no device to run this app on."),
-    tr_noop!("CMake could not build {target} (its output is above)."),
-    tr_noop!("{target} was built, but its program wasn't found in {folder}."),
-    tr_noop!("{file} did not compile (the compiler's output is above)."),
-    tr_noop!(
-        "{name} has no main function to run: run its tests with Run Test, or open the program's own file."
-    ),
-    tr_noop!("{name} is a library or a test project, so it has no program to run."),
-    tr_noop!("{expression} is not bound here"),
     tr_noop!("cannot open {rel}: {e}"),
     tr_noop!("cannot reach Node's inspector: {e}"),
     tr_noop!("cannot reach the JVM's agent: {e}"),
@@ -216,7 +202,11 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("cannot resolve path: {e}"),
     tr_noop!("cannot run {arg1}: {e}"),
     tr_noop!("cannot run {program_name}: {e}"),
+    tr_noop!("cannot write {arg1}: {e}"),
     tr_noop!("chose a login method Clew did not offer ({other})"),
+    tr_noop!(
+        "clew's own {what} is missing from the {arg1} install — without it the server would run the project's copy; remove the server and install it again"
+    ),
     tr_noop!(
         "clew-server download failed checksum verification (expected {expected}, got {actual})"
     ),
@@ -258,6 +248,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!(
         "did not look up {name} because the system's resolver is still looking up {arg1} other names"
     ),
+    tr_noop!("dotnet could not build {project} (its output is above)."),
     tr_noop!("download failed: {e}"),
     tr_noop!("download {arg1} (SHA-256 {arg2}) into Clew's data directory"),
     tr_noop!("embedding index {idx} appears twice"),
@@ -276,7 +267,6 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("entry {arg1} is not an object"),
     tr_noop!("expected a name after ."),
     tr_noop!("expected {expected} embeddings, got {arg1}"),
-    tr_noop!("explain.json {e}. It was left untouched, not overwritten"),
     tr_noop!("failed to launch {arg1}: {e}"),
     tr_noop!(
         "file watching is unavailable for {arg1} ({e}). Changes made outside Clew will not appear until you reopen the project"
@@ -312,6 +302,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("installing the {language} server failed"),
     tr_noop!("invalid Content-Length {v}"),
     tr_noop!("it accepts only {schemes} logins, which Clew does not support"),
+    tr_noop!("it could not be asked: {e}"),
     tr_noop!("it did not answer in time"),
     tr_noop!("it is a {other} package"),
     tr_noop!("it is larger than {cap} bytes"),
@@ -322,6 +313,8 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("it stopped reading its input (nothing accepted for {limit})"),
     tr_noop!("it threw java.lang.ArithmeticException: / by zero"),
     tr_noop!("it was written by a newer Clew (schema {current}, but this client writes {writing})"),
+    tr_noop!("it would be too large to be read again ({size} MiB)"),
+    tr_noop!("its `{arg1}` is not a format's number"),
     tr_noop!(
         "its configuration defines a filter driver named {arg1}, which cannot be switched off"
     ),
@@ -329,6 +322,7 @@ pub(crate) const MESSAGES: &[&str] = &[
         "its configuration defines {arg1} filter drivers to switch off, more than the {arg2} that git can handle in reasonable time"
     ),
     tr_noop!("its content is not valid {arg1}"),
+    tr_noop!("its contents are not what Clew keeps there"),
     tr_noop!(
         "its filter drivers cannot be switched off because there is no scratch directory ({e})"
     ),
@@ -349,7 +343,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("missing checksum for the clew-server build ({e})"),
     tr_noop!("more than {MAX_HEADER_LINES} header lines in one message"),
     tr_noop!("needs a `command` or a `url`"),
-    tr_noop!("no model folder: {e}"),
+    tr_noop!("neither an array nor a versioned envelope"),
     tr_noop!("no MCP server `{name}` in the configuration"),
     tr_noop!("no answer in {limit}"),
     tr_noop!("no audio could be made from the text"),
@@ -360,6 +354,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("no control socket {name}: {e}"),
     tr_noop!("no debug adapter for {other}"),
     tr_noop!("no field {name} there"),
+    tr_noop!("no free port for the debugger: {e}"),
     tr_noop!("no history for {rel} because it is a symlink, not a file of the project"),
     tr_noop!(
         "no history for {rel} because that is the project itself. Ask for a file or folder in it"
@@ -372,6 +367,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("no managed server '{arg1}'"),
     tr_noop!("no method {name} takes these arguments"),
     tr_noop!("no method {name} taking {arg1} arguments"),
+    tr_noop!("no model folder: {e}"),
     tr_noop!("no outline for {rel} (unsupported language)"),
     tr_noop!("no output name for a single-file artifact"),
     tr_noop!("no phrase to listen for"),
@@ -399,6 +395,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("nothing was installed for {language}: {refusal}"),
     tr_noop!("on the remote host: {e}"),
     tr_noop!("only HTTPS URLs are allowed: {url}"),
+    tr_noop!("only HTTPS addresses are asked"),
     tr_noop!("only HTTPS download URLs are allowed"),
     tr_noop!("path resolves outside the project"),
     tr_noop!("process {proc} stopped reading stdin (queue overflow), so it was killed"),
@@ -432,6 +429,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!(
         "refused to run this project's lsp.toml command for {language} because it is not approved. Open a {language} file in Clew and approve it there"
     ),
+    tr_noop!("refused to start a language server in {folder}: not a folder of the project"),
     tr_noop!(
         "refused {arg1} bytes of input for process {proc} (the limit is {MAX_PROC_INPUT_BYTES}), so the process was stopped"
     ),
@@ -442,8 +440,10 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("request failed: {arg1}"),
     tr_noop!("request failed: {m}"),
     tr_noop!("request timed out"),
+    tr_noop!("resolving the native adapter failed"),
     tr_noop!("resolving the {language} server failed"),
     tr_noop!("resolving the {lang} adapter failed"),
+    tr_noop!("rustdoc lists no doc example there."),
     tr_noop!("search error: {e}"),
     tr_noop!(
         "server {arg1} is not a plain name. It can use only ASCII letters, digits and . - _ +, must start with a letter or digit, and can be at most {arg2} characters long"
@@ -481,6 +481,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the authorization server does not support PKCE (S256)"),
     tr_noop!("the authorization server has no {key}"),
     tr_noop!("the authorization server's metadata names another issuer ({named}, not {issuer})"),
+    tr_noop!("the build stopped unexpectedly"),
     tr_noop!(
         "the clew-speak installed with Clew is older than Clew and cannot listen for the wake phrase"
     ),
@@ -531,6 +532,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the endpoint returned no vector"),
     tr_noop!("the endpoint returned vectors of different lengths ({arg1} and {arg2})"),
     tr_noop!("the file at this path was replaced"),
+    tr_noop!("the file {e}. It was left untouched, not overwritten"),
     tr_noop!("the install approval is malformed, so Clew did not run the install"),
     tr_noop!(
         "the install changed after it was approved (was .clew/lsp.toml edited?), so Clew did not run it. Review the new prompt and approve that instead"
@@ -554,9 +556,8 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the model could not be loaded: {e}"),
     tr_noop!("the model could not be loaded: {file}: {e}"),
     tr_noop!("the model failed: {e}"),
-    tr_noop!("the model has no {name}"),
     tr_noop!("the model has no dict"),
-    tr_noop!("the model's folder cannot be read: {e}"),
+    tr_noop!("the model has no {name}"),
     tr_noop!("the model made no answer"),
     tr_noop!("the model made no answer: {e}"),
     tr_noop!("the model made no vector"),
@@ -566,6 +567,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the model runtime could not start: {e}"),
     tr_noop!("the model runtime is missing"),
     tr_noop!("the model runtime is too old"),
+    tr_noop!("the model's folder cannot be read: {e}"),
     tr_noop!("the node did not answer in time"),
     tr_noop!("the node did not connect within {arg1} s"),
     tr_noop!("the node did not connect: {e}"),
@@ -612,6 +614,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!(
         "the semantic index {arg1} is {arg2} MiB, over the {arg3} MiB read limit, so it will be ignored and rebuilt"
     ),
+    tr_noop!("the semantic index {arg1} was written by a newer Clew, so it was ignored"),
     tr_noop!("the server answered HTTP {status}"),
     tr_noop!("the server answered HTTP {status}: {body}"),
     tr_noop!("the server asked for something Clew does not support ({arg1})"),
@@ -644,12 +647,14 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("the speaker's sample format ({other}) is not supported"),
     tr_noop!("the speech model failed: {e}"),
     tr_noop!("the staged command has mode {mode}, not 0500, so Clew did not run it"),
+    tr_noop!("the state edit's format does not match the file extension"),
     tr_noop!("the state operation on .clew/{rel} failed unexpectedly"),
     tr_noop!("the state worker is gone: {rel}"),
     tr_noop!("the stream ended inside a message"),
     tr_noop!("the stream opened more than {arg1} tool calls"),
     tr_noop!("the stream sent a line over {arg1} MB"),
     tr_noop!("the streamed response exceeded {arg1} MB"),
+    tr_noop!("the task stopped unexpectedly"),
     tr_noop!("the token endpoint gave a malformed {field}"),
     tr_noop!("the tokenizer could not be read: {e}"),
     tr_noop!(
@@ -705,9 +710,6 @@ pub(crate) const MESSAGES: &[&str] = &[
         "this server speaks only the old HTTP+SSE transport (MCP 2024-11-05), which Clew does not support. Use its Streamable HTTP endpoint, or run it over stdio"
     ),
     tr_noop!("through the proxy {proxy}: {why}"),
-    tr_noop!("it could not be asked: {e}"),
-    tr_noop!("only HTTPS addresses are asked"),
-    tr_noop!("{address} is not the address of a service"),
     tr_noop!("timed out because the SOCKS proxy {name} did not finish its handshake"),
     tr_noop!(
         "timed out because the download stayed below {arg1} KiB/s for {arg2} s (after the first {arg3} s)"
@@ -731,31 +733,30 @@ pub(crate) const MESSAGES: &[&str] = &[
         "version {arg1} is not a plain version. It can use only ASCII letters, digits and . - _ +, must start with a letter or digit, and can be at most {arg2} characters long"
     ),
     tr_noop!("waiting for {name}: {e}"),
-    tr_noop!(
-        "was written by a newer Clew (schema {found}, but this version understands {supported})"
-    ),
+    tr_noop!("was written by a newer Clew"),
     tr_noop!("writing to it failed: {e}"),
     tr_noop!("x-mcp-header `{header}` appears twice"),
     tr_noop!("x-mcp-header of `{arg1}` is not a header name"),
     tr_noop!("x-mcp-header on `{arg1}`, which is not a string, integer or boolean"),
     tr_noop!("xz decode failed: {e}"),
-    tr_noop!("zig could not build {arg1}:\n{arg2}"),
     tr_noop!("zig could not build {arg1} by its project's build.zig:\n{arg2}"),
+    tr_noop!("zig could not build {arg1}:\n{arg2}"),
     tr_noop!(
         "{STEPS_LEFT_WARNING} exploration steps remain. Gather only what is still missing, then call `answer`."
     ),
+    tr_noop!("{address} is not the address of a service"),
     tr_noop!("{arg1} (requires {arg2} on PATH)"),
     tr_noop!("{arg1} (showing the first {MAX_NODES} of {arg2})"),
     tr_noop!("{arg1} answered before it was ready"),
     tr_noop!("{arg1} answered {p}, not a probability"),
-    tr_noop!("{arg1} cannot be read ({e}). Fix or remove it"),
-    tr_noop!("{arg1} cannot be read: {e}"),
     tr_noop!("{arg1} could not be run as Python 3"),
     tr_noop!("{arg1} did not answer in time"),
     tr_noop!("{arg1} ended while checking whether you had finished speaking"),
     tr_noop!(
         "{arg1} has not been allowed to build this project (it runs {runs}). Open a {arg2} file in Clew to allow it"
     ),
+    tr_noop!("{arg1} has several programs ({arg2}), and no default-run to say which to run."),
+    tr_noop!("{arg1} is a library, with no program to run."),
     tr_noop!("{arg1} is not a directory"),
     tr_noop!("{arg1} is not a project state file"),
     tr_noop!("{arg1} is not an Erlang source file (.erl)"),
@@ -764,7 +765,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("{arg1} is not installed on the remote host. Install it there: {arg2}"),
     tr_noop!("{arg1} is not loaded"),
     tr_noop!("{arg1} is not running"),
-    tr_noop!("{arg1} is not valid TOML: {e}"),
+    tr_noop!("{arg1} is not valid TOML: {problem}"),
     tr_noop!("{arg1} is outside the project. Clew serves only the project's files"),
     tr_noop!("{arg1} made at line {arg2}"),
     tr_noop!("{arg1} more tools past the first {MAX_TOOLS}"),
@@ -795,10 +796,11 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("{cwd} is not a folder"),
     tr_noop!("{c} is not understood here"),
     tr_noop!("{edit_id} is not an edit id"),
+    tr_noop!("{expression} is not bound here"),
     tr_noop!(
         "{e}. A {arg1}:// proxy gets the address that Clew looks up on this computer. For a name that only the proxy's side of the network knows, use {instead}:// instead, which passes the name to the proxy"
     ),
-    tr_noop!("{e}. It was left untouched, not overwritten"),
+    tr_noop!("{file} did not compile (the compiler's output is above)."),
     tr_noop!("{host} has no address"),
     tr_noop!("{host} is not a host name TLS can verify: {e}"),
     tr_noop!("{issuer} publishes no authorization server metadata"),
@@ -806,8 +808,12 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("{mime} ({arg1} MB, too large)"),
     tr_noop!("{module} did not compile. See the output"),
     tr_noop!("{name} did not finish within {arg1} s and was stopped"),
+    tr_noop!(
+        "{name} has no main function to run: run its tests with Run Test, or open the program's own file."
+    ),
     tr_noop!("{name} in the archive is not the file it should be"),
     tr_noop!("{name} in the archive is not the size it should be"),
+    tr_noop!("{name} is a library or a test project, so it has no program to run."),
     tr_noop!("{name} needs an object to call it on"),
     tr_noop!("{name} was cancelled and stopped"),
     tr_noop!("{name} was cancelled before it started"),
@@ -820,12 +826,25 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("{op} is not defined on these values"),
     tr_noop!("{op} is not understood here"),
     tr_noop!("{other} is not supported"),
+    tr_noop!("{other} wasn't found here."),
+    tr_noop!("{path} cannot be parsed: {e}"),
+    tr_noop!("{path} cannot be read: {e}"),
     tr_noop!("{path} does not exist"),
     tr_noop!("{path} is not a regular file"),
+    tr_noop!("{path} was written by a newer Clew"),
+    tr_noop!("{pm} wasn't found here. Install Node.js, then run again."),
     tr_noop!("{program} is not a full path"),
     tr_noop!("{program} is not on PATH"),
+    tr_noop!("{rel} could not be read"),
+    tr_noop!("{rel} has no program to debug"),
+    tr_noop!("{rel} has no program to run"),
+    tr_noop!("{rel} has no tests to run"),
     tr_noop!("{rel} has only {arg1} lines (asked for line {line1})"),
     tr_noop!("{rel} has only {total} lines (asked to start at {start})"),
+    tr_noop!(
+        "{rel} is built by its project's own build (make, Meson, Bazel): name its program in .clew/launch.json to run it."
+    ),
+    tr_noop!("{rel} is not JavaScript or TypeScript"),
     tr_noop!("{rel} is not a notebook Clew can parse"),
     tr_noop!("{rel} is not a path inside the project"),
     tr_noop!("{rel} is not changed by the current work ({label})"),
@@ -834,8 +853,12 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("{rel}: not a readable notebook"),
     tr_noop!("{rel}: too large ({arg1} MB, limit {arg2} MB)"),
     tr_noop!("{rev} is not a revision"),
+    tr_noop!(
+        "{runner} is not installed in this project: install its dependencies ({install}), then run again."
+    ),
     tr_noop!("{sha} is not a commit id"),
     tr_noop!("{so_far} is not a folder"),
+    tr_noop!("{target} was built, but its program wasn't found in {folder}."),
     tr_noop!("{token} is not understood here"),
     tr_noop!("{url} is not a URL: {e}"),
     tr_noop!("{url}: a range other than `bytes=N-` was asked for: {value}"),
@@ -857,21 +880,6 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!(
         "{who} endpoint redirected to {location}, which Clew didn't follow to keep the API key safe. Set the Base URL in Settings to the real endpoint"
     ),
-    tr_noop!("Built the tests of {name}, but couldn't list them."),
-    tr_noop!("Cargo built, and reported no program to run."),
-    tr_noop!("Cargo could not be started: {why}"),
-    tr_noop!("The build failed."),
-    tr_noop!("When built, there are no tests in {name}."),
-    tr_noop!("When built, there is no test named {name}."),
-    tr_noop!("refused to start a language server in {folder}: not a folder of the project"),
-    tr_noop!("rustdoc lists no doc example there."),
-    tr_noop!("the task stopped unexpectedly"),
-    tr_noop!("{arg1} has several programs ({arg2}), and no default-run to say which to run."),
-    tr_noop!("{arg1} is a library, with no program to run."),
-    tr_noop!("A doc example is run by rustdoc, with no debugger."),
-    tr_noop!("Only a Rust program or test is debugged here."),
-    tr_noop!("resolving the native adapter failed"),
-    tr_noop!("the build stopped unexpectedly"),
 ];
 
 /// Parts the code puts into those messages (why a connection timed out,

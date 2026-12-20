@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use clew_protocol::LanguageChoices;
 use serde::{Deserialize, Serialize};
 
+use crate::kept::{self, Format, Held};
+use crate::statefile::StoreError;
+
 /// On-disk shape of `<data_root>/languages.toml`: each project's choices,
 /// by project key.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -27,6 +30,13 @@ struct Record {
 /// not a file clew wrote.
 const MAX_CHOICES_BYTES: u64 = 4 * 1024 * 1024;
 
+/// How `languages.toml` is kept.
+const FORMAT: Format = Format {
+    max_bytes: MAX_CHOICES_BYTES,
+    toml: true,
+    ..Format::numbered_in("format")
+};
+
 /// Serializes [`save`] within this process (multi-window).
 static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -34,29 +44,19 @@ fn path() -> Option<PathBuf> {
     Some(crate::lsp::store::data_root()?.join("languages.toml"))
 }
 
-/// The record as it is on disk: `Ok` empty when there is none yet, `Err`
-/// when it cannot be read or parsed — never taken for an empty one by a
-/// writer, which would drop every other project's choices.
-fn load_checked() -> Result<Record, String> {
-    let path = path().ok_or("no data directory")?;
-    match crate::statefile::read_capped_checked(&path, MAX_CHOICES_BYTES) {
-        Ok(None) => Ok(Record::default()),
-        Ok(Some(text)) => {
-            toml::from_str(&text).map_err(|e| format!("{} is not valid TOML: {e}", path.display()))
-        }
-        Err(e) => Err(format!("{} cannot be read: {e}", path.display())),
-    }
+/// The file, and why it must be left alone, where it cannot be used.
+pub fn unused() -> Option<(PathBuf, StoreError)> {
+    kept::read_or_default::<Record>(path()?, &FORMAT).err()
 }
 
 /// The user's choices for the project at `root` on `host` (`None` = this
 /// machine): none, when they made none or the record cannot be read.
 pub fn load(host: Option<&str>, root: &Path) -> LanguageChoices {
-    load_checked()
-        .ok()
-        .and_then(|mut record| {
-            record
-                .projects
-                .remove(&crate::derived::project_key(host, root))
+    path()
+        .and_then(|path| kept::read::<Record>(&path, &FORMAT).ok().flatten())
+        .and_then(|mut held| {
+            let key = crate::derived::project_key(host, root);
+            held.value.projects.remove(&key)
         })
         .unwrap_or_default()
 }
@@ -64,7 +64,8 @@ pub fn load(host: Option<&str>, root: &Path) -> LanguageChoices {
 /// Record `choices` for the project at `root` on `host`, replacing what was
 /// there; choices of none are no entry. Re-reads the record under a lock and
 /// writes it back atomically, so two windows saving at once each keep the
-/// other's projects.
+/// other's projects; one that cannot be read is never taken for an empty
+/// one, which would drop them all.
 pub fn save(host: Option<&str>, root: &Path, choices: &LanguageChoices) -> Result<(), String> {
     let _serialized = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = path().ok_or("no data directory")?;
@@ -73,15 +74,15 @@ pub fn save(host: Option<&str>, root: &Path, choices: &LanguageChoices) -> Resul
     }
     let _exclusive = crate::statefile::lock(&path)
         .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
-    let mut record = load_checked()?;
+    let held = kept::read(&path, &FORMAT).map_err(|e| e.at(&path))?;
+    let (mut record, original) = Held::<Record>::parts(held);
     let key = crate::derived::project_key(host, root);
     if *choices == LanguageChoices::default() {
         record.projects.remove(&key);
     } else {
         record.projects.insert(key, choices.clone());
     }
-    let text = toml::to_string(&record).map_err(|e| e.to_string())?;
-    crate::statefile::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())
+    kept::write(&path, &record, original.as_ref(), &FORMAT).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -176,7 +177,7 @@ mod tests {
         let file = data.path().join("languages.toml");
         std::fs::write(&file, "projects = [not toml").unwrap();
         let err = save(None, Path::new("/p"), &LanguageChoices::default()).unwrap_err();
-        assert!(err.contains("not valid TOML"), "{err}");
+        assert!(err.contains("cannot be parsed"), "{err}");
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "projects = [not toml"

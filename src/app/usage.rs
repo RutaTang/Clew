@@ -302,7 +302,11 @@ fn save_own_price_if_latest(model: &str, price: Option<Price>, turn: u64) -> Res
         };
         match price {
             Some(price) => {
-                let mut entry = toml::Table::new();
+                // What else is in it is a later Clew's.
+                let mut entry = match prices.remove(&model) {
+                    Some(toml::Value::Table(entry)) => entry,
+                    _ => toml::Table::new(),
+                };
                 entry.insert("input".into(), price.input.into());
                 entry.insert("cached".into(), price.cached.into());
                 entry.insert("output".into(), price.output.into());

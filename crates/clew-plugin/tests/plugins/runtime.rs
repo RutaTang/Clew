@@ -563,6 +563,65 @@ fn a_plugin_keeps_its_own_store_between_calls() {
     assert!(matches!(refused, Failure::Plugin(_)));
 }
 
+/// What a plugin keeps has a format, and its number is saved with it: what
+/// an earlier version saved is brought along a step at a time, and what a
+/// later one saved is neither read nor written over. In its first format it
+/// is saved as it is, whatever its bytes are.
+#[test]
+fn what_a_plugin_keeps_has_a_format() {
+    let dir = data("kept");
+    let runtime = Runtime::new(Some(dir.to_path_buf())).unwrap();
+    let loaded = views(&runtime);
+    let host: Arc<dyn Host> = Arc::new(FakeHost::default());
+    let run = |command: &str, input: Option<&str>| {
+        let mut context = at(None, None);
+        context.input = input.map(str::to_string);
+        loaded.run(host.clone(), command, &context, quick())
+    };
+    let say = |said: &str| Outcome::Say(said.into());
+    let store = clew_plugin::runtime::store_dir(&dir, "views").unwrap();
+    let (runs, note) = (store.join("72756e73.bin"), store.join("6e6f7465.bin"));
+
+    // Its first version's, through both steps, and then its own.
+    run("store", None).unwrap();
+    assert_eq!(run("store", None).unwrap(), say("run 2"));
+    assert_eq!(std::fs::read(&runs).unwrap(), b"2");
+    assert_eq!(run("kept-runs", None).unwrap(), say("runs: 2"));
+    assert_eq!(std::fs::read(&runs).unwrap(), b"clew-format 3\nruns: 2");
+    assert_eq!(run("kept-runs", None).unwrap(), say("runs: 2"));
+    // Its second's, through the step that is left.
+    std::fs::write(&runs, "clew-format 2\n5 runs").unwrap();
+    assert_eq!(run("kept-runs", None).unwrap(), say("runs: 5"));
+    // One a step cannot bring along is said to be, and left as it is.
+    std::fs::write(&runs, "clew-format 2\nfive").unwrap();
+    let Failure::Plugin(why) = run("kept-runs", None).unwrap_err() else {
+        panic!("not the plugin's own words");
+    };
+    assert_eq!(why, "\"runs\" cannot be read: no runs in it");
+    assert_eq!(std::fs::read(&runs).unwrap(), b"clew-format 2\nfive");
+    // A later version's is neither read nor written over.
+    let later = "clew-format 4\n[5]";
+    std::fs::write(&runs, later).unwrap();
+    for command in ["kept-runs", "runs-again"] {
+        let Failure::Plugin(why) = run(command, None).unwrap_err() else {
+            panic!("not the plugin's own words");
+        };
+        assert_eq!(why, "\"runs\" was saved by a later version of this plugin");
+        assert_eq!(std::fs::read_to_string(&runs).unwrap(), later);
+    }
+
+    assert_eq!(run("note", Some("mine")).unwrap(), say("mine"));
+    assert_eq!(std::fs::read(&note).unwrap(), b"mine");
+    // Bytes that begin as a later format does are still its own. (What is
+    // said is said on one line.)
+    let said = later.replace('\n', " ");
+    assert_eq!(run("note", Some(later)).unwrap(), say(&said));
+    assert_eq!(
+        std::fs::read(&note).unwrap(),
+        [b"clew-format 1\n", later.as_bytes()].concat()
+    );
+}
+
 #[test]
 fn a_graph_comes_back_checked() {
     let runtime = Runtime::new(None).unwrap();

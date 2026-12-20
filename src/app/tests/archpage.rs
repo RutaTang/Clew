@@ -164,7 +164,9 @@ fn what_the_model_writes_of_a_level_is_kept() {
     );
     let derived = app.proj.derived_dir.clone().expect("a derived dir");
     assert!(
-        crate::archhow::load(&derived).contains_key(&key),
+        levels::load::<archhow::Written>(&derived)
+            .unwrap()
+            .contains_key(&key),
         "kept for the next run"
     );
     // What is written folds away and back; asked again, it unfolds to
@@ -261,6 +263,55 @@ fn a_level_is_written_unasked_once_the_project_is_explained() {
     let _ = app.update(Message::Arch(ArchMsg::Up(0)));
     assert_eq!(app.proj.arch.key(), system);
     assert!(app.proj.arch.writing.is_none(), "written once");
+}
+
+/// Where what is kept of the levels is a later clew's, nothing is written of
+/// one unasked: it could not be kept, and would be paid for at every run. The
+/// status line says why. Asked for, it is written, for this run, and the file
+/// is left as it was.
+#[test]
+fn a_level_is_not_written_unasked_where_it_cannot_be_kept() {
+    let mut app = two_packages("arch-page-unkept");
+    app.llm_available = true;
+    app.llm_config_cache = Some(Some(unreachable_llm()));
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.explain_cache_mut().insert(
+        explain::Node::Folder(root.join("src/web")),
+        explain::Cached {
+            calls: Vec::new(),
+            summary: "Takes the requests.".into(),
+            prompt_hash: 1,
+            detail: None,
+            basis: None,
+            language: None,
+        },
+    );
+    let derived = app.proj.derived_dir.clone().expect("a derived dir");
+    let store = derived.join("architecture.json");
+    let later = r#"{"format":2,"pages":[]}"#;
+    std::fs::write(&store, later).unwrap();
+    let _ = app.update(Message::Arch(ArchMsg::Show));
+    assert!(app.proj.arch.writing.is_none(), "it could not be kept");
+    assert!(
+        app.status
+            .contains("from a newer Clew and was left as is (architecture.json)"),
+        "{}",
+        app.status
+    );
+
+    let _ = app.update(Message::Arch(ArchMsg::Write));
+    assert!(app.proj.arch.writing_here(), "asked for");
+    let stamp = app.stamp();
+    let _ = app.update(Message::Arch(ArchMsg::Written {
+        stamp,
+        seq: app.proj.arch.seq,
+        key: app.proj.arch.key(),
+        hash: incremental::content_hash(b"prompt"),
+        result: Ok(r#"{"how": "Requests come in through web.", "path": [], "abouts": []}"#.into()),
+    }));
+    assert!(app.proj.arch.written_here().is_some(), "for this run");
+    assert!(app.status.contains("couldn't be saved"), "{}", app.status);
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), later);
 }
 
 /// The size a probe draws the window at: `PROBE_SIZE`, as "1440x900",
@@ -474,7 +525,7 @@ fn probe_the_overview_page() {
     // Nothing written is kept: the probe reads, never writes.
     app.proj.derived_dir = None;
     let store = json.parent().unwrap();
-    let Some(crate::overview::Loaded::Current(cached)) = crate::overview::load(store) else {
+    let Ok(Some(cached)) = crate::overview::load(store) else {
         panic!("no overview of the current shape at {}", json.display());
     };
     let _ = app.install_overview(cached.overview);
@@ -737,7 +788,7 @@ fn probe_the_written_architecture_page() {
     }));
     settle_imports(&mut app, indexed);
     app.proj.derived_dir = Some(store.clone());
-    if let Some(crate::overview::Loaded::Current(cached)) = crate::overview::load(&store) {
+    if let Ok(Some(cached)) = crate::overview::load(&store) {
         let _ = app.install_overview(cached.overview);
     }
     let _ = app.update(Message::Arch(ArchMsg::Show));

@@ -41,6 +41,9 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::kept::{self, Format, Held, Original};
+use crate::statefile::StoreError;
+
 /// How long the user has to finish signing in in the browser.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -55,6 +58,12 @@ const EXPIRY_MARGIN_SECS: u64 = 60;
 
 /// The store's file in clew's data directory.
 const STORE_FILE: &str = "mcp-oauth.json";
+/// How it is kept.
+const FORMAT: Format = Format {
+    max_bytes: MAX_RESPONSE_BYTES,
+    secret: true,
+    ..Format::numbered_in("format")
+};
 
 /// What a `WWW-Authenticate: Bearer …` challenge said.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -184,20 +193,20 @@ fn store_path() -> Option<std::path::PathBuf> {
     Some(crate::lsp::store::data_root()?.join(STORE_FILE))
 }
 
-/// The store as it is on disk: empty when there is no file yet, and an
-/// error when there is one that cannot be read or understood — which must
-/// never be taken for empty, or the next write would drop every other
-/// server's sign-in.
-fn read_store() -> Result<Store, String> {
+/// The store as it is on disk: none when there is no file yet, and an error
+/// when there is one that cannot be read or understood — which must never be
+/// taken for none, or the next write would drop every other server's
+/// sign-in.
+fn read_store() -> Result<Option<Held<Store>>, String> {
     let Some(path) = store_path() else {
-        return Ok(Store::default());
+        return Ok(None);
     };
-    match crate::statefile::read_capped_checked(&path, MAX_RESPONSE_BYTES) {
-        Ok(Some(text)) => serde_json::from_str(&text)
-            .map_err(|e| format!("{} cannot be read ({e}). Fix or remove it", path.display())),
-        Ok(None) => Ok(Store::default()),
-        Err(e) => Err(format!("{} cannot be read: {e}", path.display())),
-    }
+    kept::read(&path, &FORMAT).map_err(|e| e.at(&path))
+}
+
+/// The file, and why it must be left alone, where it cannot be used.
+pub fn unused() -> Option<(std::path::PathBuf, StoreError)> {
+    kept::read_or_default::<Store>(store_path()?, &FORMAT).err()
 }
 
 /// Hold the store (this process's lock, then the file's) while `f` runs.
@@ -215,9 +224,9 @@ fn with_store_locked<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, Stri
 /// over a store that could be read.
 fn edit_store<T>(f: impl FnOnce(&mut Store) -> T) -> Result<T, String> {
     with_store_locked(|| {
-        let mut store = read_store()?;
+        let (mut store, original) = Held::parts(read_store()?);
         let out = f(&mut store);
-        write_store(&store)?;
+        write_store(&store, original.as_ref())?;
         Ok(out)
     })
 }
@@ -226,19 +235,21 @@ fn edit_store<T>(f: impl FnOnce(&mut Store) -> T) -> Result<T, String> {
 /// at: written, it read as unreadable for good — every other server's
 /// sign-in gone, signing in and out refused — and only removing the file by
 /// hand undid it. What makes it that large is a server's answer.
-fn write_store(store: &Store) -> Result<(), String> {
+fn write_store(store: &Store, original: Option<&Original>) -> Result<(), String> {
     let path = store_path().ok_or("no data directory")?;
-    let text = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-    if text.len() as u64 > MAX_RESPONSE_BYTES {
-        return Err("too much sign-in data to save. Sign out of an MCP server".into());
+    match kept::write(&path, store, original, &FORMAT) {
+        // It was read a moment ago: only its size is refused.
+        Err(e) if crate::statefile::is_refusal(&e) => {
+            Err("too much sign-in data to save. Sign out of an MCP server".into())
+        }
+        written => written.map_err(|e| e.to_string()),
     }
-    crate::statefile::write_atomic_secret(&path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// The stored sign-in of the server at `url`.
 pub fn session(url: &str) -> Option<Session> {
     let key = canonical_resource(url).ok()?;
-    read_store().ok()?.servers.get(&key).cloned()
+    read_store().ok()??.value.servers.remove(&key)
 }
 
 /// Whether the server at `url` has a stored sign-in.
@@ -309,7 +320,7 @@ pub fn refresh(url: &str, refused: Option<&str>) -> Result<String, String> {
 }
 
 fn refresh_locked(key: &str, seen: &str) -> Result<String, String> {
-    let mut store = read_store()?;
+    let (mut store, original) = Held::<Store>::parts(read_store()?);
     let session = store
         .servers
         .get(key)
@@ -346,7 +357,7 @@ fn refresh_locked(key: &str, seen: &str) -> Result<String, String> {
     }
     let access = updated.access_token.clone();
     store.servers.insert(key.to_string(), updated);
-    write_store(&store)?;
+    write_store(&store, original.as_ref())?;
     Ok(access)
 }
 

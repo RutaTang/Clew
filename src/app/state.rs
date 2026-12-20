@@ -3,6 +3,8 @@
 //! left or the transport switches) with its per-transport [`ProjectLink`],
 //! and the per-domain state sub-structs they are made of.
 
+use clew_core::statefile::StoreError;
+
 use crate::app::prelude::*;
 use crate::*;
 
@@ -69,6 +71,9 @@ pub struct InFlight {
     /// was in flight: their in-memory copy is newer than what the load read,
     /// so the load leaves them alone.
     pub state_touched: HashSet<&'static str>,
+    /// The files read as the project was opened that were left alone: said
+    /// with those that load finds.
+    pub unused: Unused,
     /// Languages whose language server was asked for before `lsp.toml` had
     /// loaded, or before the user's choices for the project had; started
     /// once both have, against the project's real config.
@@ -85,6 +90,87 @@ pub struct InFlight {
     /// abort-on-drop handles, so a Stop — or the project left — drops the
     /// call, which cancels it on the server.
     pub mcp_calls: HashMap<(u64, u64), iced::task::Handle>,
+}
+
+/// The files of the project's saved state this clew leaves alone, and why
+/// (`clew_core::kept`): said together, in the status line.
+#[derive(Default, Debug)]
+pub struct Unused {
+    /// Those of a later clew, by their names.
+    newer: Vec<String>,
+    /// Those that cannot be read: which, and why.
+    unread: Vec<String>,
+}
+
+impl Unused {
+    /// `file`, by its path, is left alone for `why`.
+    pub(crate) fn add(&mut self, file: &Path, why: &StoreError) {
+        match why {
+            StoreError::NewerSchema { .. } => {
+                let name = file.file_name().unwrap_or(file.as_os_str());
+                self.newer.push(name.to_string_lossy().into_owned());
+            }
+            why => self.add_unread(crate::i18n::message(&why.at(file))),
+        }
+    }
+
+    /// One more that cannot be read, which and why said in `problem`.
+    pub(crate) fn add_unread(&mut self, problem: String) {
+        self.unread.push(problem);
+    }
+
+    /// These, and then `more`.
+    pub(crate) fn and(mut self, more: Unused) -> Unused {
+        self.newer.extend(more.newer);
+        self.unread.extend(more.unread);
+        self
+    }
+
+    /// Of clew's own files, not a project's. Read as none, they were as good
+    /// as lost — no folders to go back to, no hosts, no plugins — and
+    /// nothing said they are still there.
+    pub(crate) fn at_start() -> Unused {
+        let mut unused = Unused::default();
+        let Some(data) = clew_core::lsp::store::data_root() else {
+            return unused;
+        };
+        if let Err(settings) = clew_core::globalconfig::read() {
+            unused.add_unread(crate::i18n::message(&settings));
+        }
+        let found = [
+            crate::app::recent::store().and_then(|at| crate::app::recent::load_checked(&at).err()),
+            crate::connect::load_checked().err(),
+            clew_core::trust::Trust::load_checked().err(),
+            lsp::choices::unused(),
+            clew_core::mcp::oauth::unused(),
+            clew_plugin::store::Store::load_checked(&data).err(),
+            clew_plugin::tokens::unused(&data),
+        ];
+        for (file, why) in found.into_iter().flatten() {
+            unused.add(&file, &why);
+        }
+        unused
+    }
+
+    /// What the status line says of them: nothing where there is none.
+    pub(crate) fn said(&self) -> Option<String> {
+        let newer = (!self.newer.is_empty()).then(|| {
+            tr!(
+                "Some saved state is from a newer Clew and was left as is ({files}). Update Clew to use it.",
+                files = self.newer.join(", ")
+            )
+        });
+        let unread = (!self.unread.is_empty()).then(|| {
+            tr!(
+                "Some saved state could not be read and was left as is ({problems}). Fix or remove the file to use it.",
+                problems = self.unread.join("; ")
+            )
+        });
+        match (newer, unread) {
+            (Some(newer), Some(unread)) => Some(crate::i18n::sentences(&newer, &unread)),
+            (newer, unread) => newer.or(unread),
+        }
+    }
 }
 
 /// The explanation cache, shared copy-on-write. A project's cache runs to
@@ -658,9 +744,6 @@ pub struct OverviewState {
     /// The overview as written and checked (`overview::parse`): what the
     /// project does, why it exists, how it works, and its walkthroughs.
     pub content: Option<Arc<crate::overview::Overview>>,
-    /// An overview written in an older shape is in the store: not shown,
-    /// and said to be written again.
-    pub outdated: bool,
     /// Generate was asked for while the call graph was being read: it
     /// starts when the graph lands, its paths from the entry points in the
     /// prompt (`on_project_calls_built`).
@@ -2152,6 +2235,9 @@ pub struct App {
     /// been typed of one (`app::readkeys`). `None` while they are not up.
     pub(crate) code_jump: Option<crate::app::readkeys::CodeJump>,
     pub modifiers: keyboard::Modifiers,
+    /// The files it started without that are not said yet
+    /// (`App::say_unused_at_start`).
+    pub(crate) unused: Unused,
     pub status: String,
     /// What the status line said as the last message was handled, and since
     /// when (`App::note_status`): a notice goes once it has been read

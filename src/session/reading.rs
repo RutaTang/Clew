@@ -26,10 +26,10 @@ fn store_path(root: &Path) -> PathBuf {
 }
 
 /// Decode a store file's text (shared by disk and protocol paths): `Ok(None)`
-/// when it names no target, an error when it is not TOML at all.
+/// when it names no target, an error when it is not TOML at all, or a newer
+/// clew's.
 pub fn try_target_from_text(text: &str) -> Result<Option<Target>, StoreError> {
-    let table: toml::Table =
-        toml::from_str(text).map_err(|e| StoreError::Unparseable(e.to_string()))?;
+    let table = clew_core::statefile::parse_toml_store(text)?;
     Ok(table
         .get("target")
         .and_then(|v| v.as_str())

@@ -17,6 +17,7 @@ mod documents;
 mod embedding;
 mod everylang;
 mod fakerun;
+mod formats;
 mod graph_search;
 mod importmap;
 mod insight;
@@ -12409,10 +12410,10 @@ fn breakpoints_are_kept_for_the_next_run() {
     assert_eq!(next.debug.breakpoints[&lib].len(), 2);
 }
 
-/// A breakpoints file this clew cannot read (another version's, a hand
-/// edit) is never written over: read as none, one new breakpoint replaced
-/// every one it held. The breakpoint is still set for the session, and
-/// the status line says it was not kept.
+/// A breakpoints file this clew cannot read (a later one's, a hand edit) is
+/// never written over: read as none, one new breakpoint replaced every one
+/// it held. The breakpoint is still set for the session, and the status line
+/// says it was not kept.
 #[test]
 fn an_unreadable_breakpoints_file_is_left_as_it_is() {
     let mut app = scanned_app("breakpoints-unreadable");
@@ -12426,29 +12427,49 @@ fn an_unreadable_breakpoints_file_is_left_as_it_is() {
         line: 4,
     }));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
-    assert!(app.status.contains("version 2"), "{}", app.status);
+    assert!(
+        app.status.contains("was written by a newer Clew"),
+        "{}",
+        app.status
+    );
     assert!(app.debug.breakpoints[&root.join("src/lib.rs")].contains_key(&4));
-    // One of this version holding what this build does not know (a field
-    // added without a new version) is left as it is too: written again, it
-    // lost that field from every breakpoint.
-    let newer = r#"{"version":1,"breakpoints":[{"rel":"src/lib.rs","line":1,"hit":3}]}"#;
-    std::fs::write(&file, newer).unwrap();
+    // It sets none on the next open, which says so — and of a damaged one
+    // beside it, what is wrong there: each with what to do.
+    let runs = dir.join("runs.json");
+    std::fs::write(&runs, "{").unwrap();
+    scan_synchronously(&mut app, root.clone());
+    assert!(app.debug.breakpoints.is_empty());
+    let (newer, damaged) = app.status.split_once(" to use it. ").expect("two");
+    assert_eq!(
+        newer,
+        "Some saved state is from a newer Clew and was left as is (breakpoints.json). Update Clew"
+    );
+    assert!(
+        damaged.starts_with("Some saved state could not be read and was left as is (")
+            && damaged.contains("runs.json cannot be parsed: ")
+            && damaged.ends_with("). Fix or remove the file to use it."),
+        "{damaged}"
+    );
+    std::fs::remove_file(&runs).unwrap();
+    // One of this format holding what this clew has no name for (a field
+    // added without a new number) is its own to change, and keeps that.
+    let more = r#"{"version":1,"breakpoints":[{"rel":"src/lib.rs","line":1,"hit":3}]}"#;
+    std::fs::write(&file, more).unwrap();
+    scan_synchronously(&mut app, root.clone());
+    assert!(app.debug.breakpoints[&root.join("src/lib.rs")].contains_key(&1));
     let _ = app.update(Message::Debug(DebugMsg::BreakpointToggle {
         path: root.join("src/lib.rs"),
         line: 6,
     }));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
-    // Still, what it holds is set again on the next open: refused, none of
-    // the project's breakpoints came back, and nothing said why.
-    app.debug.breakpoints.clear();
-    app.restore_breakpoints();
-    assert!(app.debug.breakpoints[&root.join("src/lib.rs")].contains_key(&1));
-    // Another version's sets none, and says so.
-    std::fs::write(&file, theirs).unwrap();
-    app.debug.breakpoints.clear();
-    app.restore_breakpoints();
-    assert!(app.debug.breakpoints.is_empty());
-    assert!(app.status.contains("version 2"), "{}", app.status);
+    let now: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        now["breakpoints"],
+        serde_json::json!([
+            {"rel": "src/lib.rs", "line": 1, "hit": 3},
+            {"rel": "src/lib.rs", "line": 6}
+        ])
+    );
     // An empty one — what a crash can leave — holds nothing to lose: it is
     // written over, where refused, no breakpoint was kept again.
     std::fs::write(&file, "").unwrap();
@@ -26428,12 +26449,11 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
                 lsp_config: None,
                 reading_target: None,
                 walk_library: None,
-                explain: explain::Cache::new(),
-                explain_problem: None,
-                overview: None,
+                explain: Ok(explain::Cache::new()),
+                overview: Ok(None),
                 stats: None,
                 embed: embed::Index::default(),
-                embed_problem: None,
+                embed_unused: None,
                 unread: None,
             }),
         }),
@@ -36806,16 +36826,19 @@ fn a_refused_semantic_index_is_reported_at_open() {
     let _ = std::fs::remove_dir_all(&store);
     std::fs::create_dir_all(store.join("embeddings.json")).unwrap();
     let state = LoadedProjectState::read(&root, Some(&store), true);
-    let problem = state.embed_problem.clone().expect("the refusal is named");
-    assert!(problem.contains("not a plain file"), "{problem}");
+    let problem = state.embed_unused.as_ref().expect("the refusal is named");
+    assert!(
+        problem.to_string().contains("not a plain file"),
+        "{problem}"
+    );
     let _ = app.on_project_state_loaded(state);
     assert!(app.status.contains("not a plain file"), "{}", app.status);
 }
 
-/// An explanation cache this build cannot understand (a newer clew's node
-/// kind) is reported at open rather than read as empty — and the window's
-/// next save leaves it as it is, saying so, instead of writing its own
-/// entries over every summary in it.
+/// An explanation cache this build cannot understand (a node of a kind it
+/// does not know) is reported at open rather than read as empty — and the
+/// window's next save leaves it as it is, saying so, instead of writing its
+/// own entries over every summary in it.
 #[test]
 fn an_explanation_cache_this_build_cannot_read_is_reported_and_kept() {
     let mut app = scanned_app("explain-problem");
@@ -36826,13 +36849,12 @@ fn an_explanation_cache_this_build_cannot_read_is_reported_and_kept() {
     let text = r#"[[{"Symbol":{"file":"/x"}},{"summary":"paid for","prompt_hash":1}]]"#;
     std::fs::write(store.join("explain.json"), text).unwrap();
     let state = LoadedProjectState::read(&root, Some(&store), true);
-    let problem = state.explain_problem.clone().expect("the refusal is named");
-    assert!(
-        problem.contains("explain.json") && problem.contains("cannot be parsed"),
-        "{problem}"
-    );
     let _ = app.on_project_state_loaded(state);
-    assert!(app.status.contains("explain.json"), "{}", app.status);
+    assert!(
+        app.status.contains("explain.json cannot be parsed"),
+        "{}",
+        app.status
+    );
 
     let (merged, saved) = explain::edit(&store, &root, |disk| {
         disk.insert(

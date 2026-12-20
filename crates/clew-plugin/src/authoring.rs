@@ -325,6 +325,7 @@ mod tests {
             "project::read",
             "permissions",
             "plugin_build",
+            "Kept",
         ] {
             assert!(GUIDE.contains(needed), "GUIDE.md says nothing of {needed}");
         }
