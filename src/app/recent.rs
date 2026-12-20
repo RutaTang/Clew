@@ -6,11 +6,14 @@
 //! Only folders on this machine: a remote host's are its own, reached by
 //! connecting to it. Kept in clew's own data directory (`recent.json`),
 //! never in a project; a file this build cannot read is left as it is and
-//! read as no folders. Each function takes the file's path (the app's
+//! read as no folders, which the window says as it starts
+//! (`Unused::at_start`). Each function takes the file's path (the app's
 //! `recent_store`), so a test keeps its own and none is shared.
 
 use std::path::{Path, PathBuf};
 
+use clew_core::kept::{self, Format};
+use clew_core::statefile::StoreError;
 use serde::{Deserialize, Serialize};
 
 /// The file, in clew's data directory.
@@ -19,6 +22,11 @@ const FILE: &str = "recent.json";
 pub(crate) const KEPT: usize = 5;
 /// The most of the file read: a few paths.
 const MAX_BYTES: u64 = 64 * 1024;
+/// How the file is kept.
+const FORMAT: Format = Format {
+    max_bytes: MAX_BYTES,
+    ..Format::numbered_in("format")
+};
 
 #[derive(Serialize, Deserialize, Default)]
 struct RecentFile {
@@ -30,6 +38,12 @@ pub(crate) fn store() -> Option<PathBuf> {
     Some(clew_core::lsp::store::data_root()?.join(FILE))
 }
 
+/// The folders in the file, there or not; or the file, and why it must be
+/// left alone.
+pub(crate) fn load_checked(store: &Path) -> Result<Vec<PathBuf>, (PathBuf, StoreError)> {
+    kept::read_or_default::<RecentFile>(store.to_path_buf(), &FORMAT).map(|file| file.folders)
+}
+
 /// The folders opened here before, newest first — those there now. Off
 /// the UI thread: each is looked at on disk, and one on a network share no
 /// longer reachable waits for its timeout. One deleted is taken out of the
@@ -37,14 +51,8 @@ pub(crate) fn store() -> Option<PathBuf> {
 /// reach only for now — on a drive not plugged in, a share offline, a
 /// folder it may not read — is kept for when it is back ([`deleted`]).
 pub(crate) fn load_from(store: &Path) -> Vec<PathBuf> {
-    let Some(text) = clew_core::statefile::read_capped(store, MAX_BYTES) else {
-        return Vec::new();
-    };
-    let Ok(file) = serde_json::from_str::<RecentFile>(&text) else {
-        return Vec::new();
-    };
-    let (live, away): (Vec<PathBuf>, Vec<PathBuf>) = file
-        .folders
+    let (live, away): (Vec<PathBuf>, Vec<PathBuf>) = load_checked(store)
+        .unwrap_or_default()
         .into_iter()
         .partition(|p| p.is_absolute() && p.is_dir());
     let gone: Vec<PathBuf> = away.into_iter().filter(|p| deleted(p)).collect();
@@ -97,8 +105,8 @@ pub(crate) fn forget_in(store: &Path, root: &Path) {
 }
 
 /// Read, change and write the list, under the file's lock: two windows,
-/// or two clews, opening folders at once each keep theirs. Written over
-/// only where it reads as this build's, or is not there.
+/// or two clews, opening folders at once each keep theirs. Best effort, as
+/// all of it is: nothing is said of one that could not be written.
 fn edit(store: &Path, change: impl FnOnce(&mut Vec<PathBuf>)) {
     // The data directory holds the API keys' config too: made private, as
     // everything else that makes it does.
@@ -107,25 +115,9 @@ fn edit(store: &Path, change: impl FnOnce(&mut Vec<PathBuf>)) {
     {
         return;
     }
-    let Ok(_lock) = clew_core::statefile::lock(store) else {
-        return;
-    };
-    let mut folders = match clew_core::statefile::read_capped(store, MAX_BYTES) {
-        Some(text) => match serde_json::from_str::<RecentFile>(&text) {
-            Ok(f) => f.folders,
-            Err(_) => return,
-        },
-        None if store.exists() => return,
-        None => Vec::new(),
-    };
-    let before = folders.clone();
-    change(&mut folders);
-    if folders == before {
-        return;
-    }
-    if let Ok(bytes) = serde_json::to_vec_pretty(&RecentFile { folders }) {
-        let _ = clew_core::statefile::write_atomic(store, &bytes);
-    }
+    let (_, _) = kept::edit_file(store, &FORMAT, RecentFile::default(), |file| {
+        change(&mut file.folders)
+    });
 }
 
 /// What a recent folder is called on the welcome screen: its name, and

@@ -587,7 +587,7 @@ impl VoicePrefs {
     /// Write `pref` as it is now — that setting alone, into `[voice]` as
     /// it stands on disk: another window's settings, changed since this one
     /// read them, are kept.
-    fn save(&self, pref: Pref) -> Result<(), String> {
+    pub(super) fn save(&self, pref: Pref) -> Result<(), String> {
         clew_core::globalconfig::edit(|root| {
             if !root.get("voice").is_some_and(|v| v.is_table()) {
                 root.insert("voice".into(), toml::Table::new().into());

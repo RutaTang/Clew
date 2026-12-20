@@ -5,6 +5,8 @@
 //!
 //! Its messages, [`ProjectMsg`], arrive through `App::update_project`.
 
+use clew_core::kept::Kept;
+
 use crate::app::prelude::*;
 use crate::*;
 
@@ -440,11 +442,7 @@ impl App {
         let store = self.proj.derived_dir.clone();
         // Ask's sessions in this project, kept beside its other derived
         // files; the card starts on a new one.
-        self.proj.ask_sessions = store
-            .as_deref()
-            .map(crate::app::ask_sessions::load)
-            .unwrap_or_default();
-        self.proj.ask_session = None;
+        self.restore_ask_sessions();
         self.refresh_embeddings();
         // A project open re-reads the AI config (another window may have
         // saved Settings).
@@ -861,13 +859,15 @@ impl App {
     pub(crate) fn on_project_state_loaded(&mut self, state: LoadedProjectState) -> Task<Message> {
         self.proj.inflight.state_loading = false;
         let touched = std::mem::take(&mut self.proj.inflight.state_touched);
-        let mut problems: Vec<String> = Vec::new();
+        // With what was found so as the window and the project were opened.
+        let mut unused =
+            std::mem::take(&mut self.unused).and(std::mem::take(&mut self.proj.inflight.unused));
         let mut tasks: Vec<Task<Message>> = Vec::new();
         if let Some(why) = &state.unread {
             // Nothing was read: the stored trail is still on disk, and what
             // is in memory is only this session's visits.
             self.proj.inflight.state_unread = true;
-            problems.push(tr!("the project's saved state ({error})", error = why));
+            unused.add_unread(tr!("the project's saved state ({error})", error = why));
         }
 
         self.proj.gone_files.extend(state.gone);
@@ -893,7 +893,7 @@ impl App {
                         tasks.push(task);
                     }
                 }
-                Err(e) => problems.push(format!("history.json {e}")),
+                Err(e) => unused.add(Path::new("history.json"), &e),
             }
         }
         if let Some(loaded) = state.bookmarks
@@ -901,7 +901,7 @@ impl App {
         {
             match loaded {
                 Ok(list) => self.proj.bookmarks = list,
-                Err(e) => problems.push(format!("{} {e}", bookmarks::REL)),
+                Err(e) => unused.add(Path::new(bookmarks::REL), &e),
             }
         }
         if let Some(loaded) = state.notes
@@ -909,7 +909,7 @@ impl App {
         {
             match loaded {
                 Ok(list) => self.proj.notes = list,
-                Err(e) => problems.push(format!("{} {e}", notes::REL)),
+                Err(e) => unused.add(Path::new(notes::REL), &e),
             }
         }
         if let Some(loaded) = state.walk_library
@@ -917,7 +917,7 @@ impl App {
         {
             match loaded {
                 Ok(library) => self.proj.walk.library = library,
-                Err(e) => problems.push(e),
+                Err(e) => unused.add(Path::new(walkthrough::LIBRARY_REL), &e),
             }
         }
         if let Some(loaded) = state.reading_target
@@ -932,7 +932,7 @@ impl App {
                         self.redim_open_panes();
                     }
                 }
-                Err(e) => problems.push(format!("reading.toml {e}")),
+                Err(e) => unused.add(Path::new("reading.toml"), &e),
             }
         }
         // A malformed lsp.toml is surfaced, not silently replaced by defaults
@@ -946,16 +946,17 @@ impl App {
                         tasks.push(self.refresh_server_panel());
                     }
                 }
-                Err(e) => problems.push(e),
+                Err(e) => unused.add_unread(e),
             }
         }
         // Derived caches: whatever this session already produced is newer.
-        if let Some(problem) = state.explain_problem {
-            problems.push(problem);
-        }
-        if !state.explain.is_empty() {
+        let explained = state.explain.unwrap_or_else(|(path, why)| {
+            unused.add(&path, &why);
+            explain::Cache::new()
+        });
+        if !explained.is_empty() {
             if self.proj.explain.cache.is_empty() {
-                self.set_explain_cache(state.explain);
+                self.set_explain_cache(explained);
                 // Code the index found changed since the last session,
                 // before there were explanations here to bring up to date.
                 if !self.proj.explain.changed_sources.is_empty() {
@@ -963,13 +964,13 @@ impl App {
                 }
             } else {
                 let cache = self.explain_cache_mut();
-                for (node, cached) in state.explain {
+                for (node, cached) in explained {
                     cache.entry(node).or_insert(cached);
                 }
             }
         }
         match state.overview {
-            Some(overview::Loaded::Current(cached))
+            Ok(Some(cached))
                 if self.proj.overview.content.is_none() && !self.proj.overview.generating =>
             {
                 self.proj.overview.prompt_hash = Some(cached.prompt_hash);
@@ -979,10 +980,8 @@ impl App {
                 tasks.push(self.install_overview(cached.overview));
                 self.refresh_architecture();
             }
-            Some(overview::Loaded::Outdated) if self.proj.overview.content.is_none() => {
-                self.proj.overview.outdated = true;
-            }
-            _ => {}
+            Ok(_) => {}
+            Err(e) => unused.add(Path::new(<overview::Cached as Kept>::FILE), &e),
         }
         if let Some(report) = state.stats
             && self.proj.stats.report.is_none()
@@ -1001,15 +1000,14 @@ impl App {
         if self.semantic_view_showing() {
             tasks.push(self.keep_embed_index());
         }
-        if let Some(problem) = state.embed_problem {
-            problems.push(problem);
+        match state.embed_unused {
+            Some(embed::Unused::Newer(path, why)) => unused.add(&path, &why),
+            Some(embed::Unused::Unread(problem)) => unused.add_unread(problem),
+            None => {}
         }
 
-        if !problems.is_empty() {
-            self.status = tr!(
-                "Some saved state could not be read and was left as is ({problems}). Fix or remove the file to use it.",
-                problems = problems.join("; ")
-            );
+        if let Some(said) = unused.said() {
+            self.status = said;
         }
         // What the setup sheet asked for, now that the explanations it
         // would redo are known.

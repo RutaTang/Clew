@@ -2141,24 +2141,11 @@ impl App {
                     .map(|()| Some(tr!("Removed agent `{name}`", name = name)))
             }
             IntegrationsMsg::AcpShareMcp(name, share) => {
-                match self
-                    .settings
-                    .integrations
-                    .acp
-                    .iter()
-                    .find(|a| a.name == name)
-                    .cloned()
-                {
-                    Some(mut agent) => {
-                        agent.share_mcp = share;
-                        // A running agent got its servers at its session's start.
-                        if self.proj.acp.as_ref().is_some_and(|l| l.name == name) {
-                            closing = self.end_acp_agent();
-                        }
-                        acp::config::save(&agent).map(|()| None)
-                    }
-                    None => Ok(None),
+                // A running agent got its servers at its session's start.
+                if self.proj.acp.as_ref().is_some_and(|l| l.name == name) {
+                    closing = self.end_acp_agent();
                 }
+                acp::config::set_share_mcp(&name, share).map(|()| None)
             }
         };
         match result {

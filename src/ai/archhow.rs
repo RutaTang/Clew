@@ -4,16 +4,14 @@
 //! overview's language, kept per level in the project's store.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
 
+use clew_core::kept::{Format, Kept};
 use serde::{Deserialize, Serialize};
 
 use crate::archlevel::{Band, Level, Step, What};
 use crate::incremental::Version;
+use crate::levels::Levels;
 use crate::tr;
-
-/// The shape the store is kept in: one written in another is read as none.
-pub const FORMAT: u32 = 1;
 
 /// The most steps a level's main path has.
 const MOST_STEPS: usize = 6;
@@ -316,35 +314,9 @@ pub fn parse(answer: &str, level: &Level) -> Result<Written, String> {
     })
 }
 
-/// What the store keeps: each level's, by its key.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Store {
-    pub format: u32,
-    pub levels: BTreeMap<String, Written>,
-}
-
-fn store_path(store: &Path) -> PathBuf {
-    store.join("architecture.json")
-}
-
-/// What has been written of the project's levels: none where nothing has,
-/// or it was kept in another shape.
-pub fn load(store: &Path) -> BTreeMap<String, Written> {
-    clew_core::statefile::read(&store_path(store))
-        .and_then(|text| serde_json::from_str::<Store>(&text).ok())
-        .filter(|s| s.format == FORMAT)
-        .map(|s| s.levels)
-        .unwrap_or_default()
-}
-
-/// Keep `levels` (atomic temp+rename).
-pub fn save(store: &Path, levels: &BTreeMap<String, Written>) -> std::io::Result<()> {
-    let json = serde_json::to_string(&Store {
-        format: FORMAT,
-        levels: levels.clone(),
-    })
-    .map_err(|e| std::io::Error::other(e.to_string()))?;
-    clew_core::statefile::write_atomic(&store_path(store), json.as_bytes())
+impl Kept for Levels<Written> {
+    const FILE: &'static str = "architecture.json";
+    const FORMAT: Format = Format::numbered_in("format");
 }
 
 #[cfg(test)]
@@ -470,23 +442,5 @@ mod tests {
             ]),
             "g:Auth/p:crates/jwt#jwt"
         );
-    }
-
-    #[test]
-    fn what_is_written_is_kept_and_read_back() {
-        let dir = std::env::temp_dir().join(format!("clew-archhow-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut levels = BTreeMap::new();
-        levels.insert(
-            "system".to_string(),
-            Written {
-                how: vec!["It works.".into()],
-                hash: 7,
-                ..Written::default()
-            },
-        );
-        save(&dir, &levels).unwrap();
-        assert_eq!(load(&dir), levels);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

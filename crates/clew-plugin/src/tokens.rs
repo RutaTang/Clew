@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use clew_core::kept::{self, Format, Held};
+use clew_core::statefile::StoreError;
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{Connection, Manifest};
@@ -18,6 +20,13 @@ use crate::manifest::{Connection, Manifest};
 /// The longest token kept, and the most the file of them may hold.
 const MAX_TOKEN: usize = 4096;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+
+/// How the file of them is kept.
+const FORMAT: Format = Format {
+    max_bytes: MAX_FILE_BYTES,
+    secret: true,
+    ..Format::numbered_in("format")
+};
 
 /// The tokens, by plugin, then by the address each goes to; and those for
 /// the user's own servers, by the connection's id.
@@ -46,16 +55,14 @@ fn path(data: &Path) -> PathBuf {
 
 /// The tokens kept: none where there is no file, and an error for one that
 /// cannot be read, which is never written over.
-fn read(data: &Path) -> Result<Tokens, String> {
+fn read(data: &Path) -> Result<Option<Held<Tokens>>, String> {
     let path = path(data);
-    let unread = |why: String| format!("{} cannot be read: {why}", path.display());
-    match clew_core::statefile::read_capped_checked(&path, MAX_FILE_BYTES) {
-        Ok(None) => Ok(Tokens::default()),
-        // Its own words name a line and a column, never what is there.
-        Ok(Some(text)) => serde_json::from_str(&text)
-            .map_err(|e| unread(format!("line {}, column {}", e.line(), e.column()))),
-        Err(e) => Err(unread(e.to_string())),
-    }
+    kept::read(&path, &FORMAT).map_err(|e| e.at(&path))
+}
+
+/// The file of them, and why it must be left alone, where it cannot be used.
+pub fn unused(data: &Path) -> Option<(PathBuf, StoreError)> {
+    kept::read_or_default::<Tokens>(path(data), &FORMAT).err()
 }
 
 /// Change the tokens kept, read afresh under the file's lock. A file there
@@ -67,19 +74,18 @@ fn edit(data: &Path, change: impl FnOnce(&mut Tokens) -> bool) -> Result<(), Str
         .map_err(|e| e.to_string())?;
     let path = path(data);
     let _file = clew_core::statefile::lock(&path).map_err(|e| e.to_string())?;
-    let mut tokens = read(data)?;
+    let (mut tokens, original) = Held::parts(read(data)?);
     if !change(&mut tokens) {
         return Ok(());
     }
     tokens.plugins.retain(|_, of| !of.is_empty());
     tokens.own.retain(|_, of| !of.is_empty());
-    let text = serde_json::to_string_pretty(&tokens).map_err(|e| e.to_string())?;
-    clew_core::statefile::write_atomic_secret(&path, text.as_bytes()).map_err(|e| e.to_string())
+    kept::write(&path, &tokens, original.as_ref(), &FORMAT).map_err(|e| e.to_string())
 }
 
 /// The token `plugin` was given for `connection`, if any.
 pub(crate) fn token(data: &Path, plugin: &str, connection: &Connection) -> Option<Given> {
-    let mut tokens = read(data).ok()?;
+    let mut tokens = read(data).ok()??.value;
     let given = match connection.is_own() {
         true => tokens.own.get_mut(plugin)?.remove(&connection.id)?,
         false => Given {

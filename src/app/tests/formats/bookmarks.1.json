@@ -1,0 +1,14 @@
+[
+  {
+    "line": 12,
+    "note": "Look again.",
+    "preview": "fn total()",
+    "rel": "src/cart.rs"
+  },
+  {
+    "line": 40,
+    "note": null,
+    "preview": "fn total()",
+    "rel": "src/cart.rs"
+  }
+]

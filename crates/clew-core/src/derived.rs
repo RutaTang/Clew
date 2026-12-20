@@ -32,7 +32,7 @@
 //!
 //! | directory       | holds                                   | cleaned up by |
 //! |-----------------|-----------------------------------------|---------------|
-//! | `cache/<key>/`  | one project's derived artifacts         | nobody, on purpose: a project unopened for months must not lose explanations the user paid for. Deleting a directory by hand is always safe — clew rebuilds (and re-bills) on the next open. |
+//! | `cache/<key>/`  | one project's derived artifacts, and what its reader made there that is no one else's: Ask's conversations, breakpoints, run configurations | nobody, on purpose: a project unopened for months must not lose explanations the user paid for. Deleted by hand, what is derived is made again (and billed again); the reader's own is gone. |
 //! | `exec/`         | approved repo-specified LSP commands    | `trust::sweep_exec`, after every stage: entries no approval references and nothing used for 30 days |
 //! | `server-dist/`  | downloaded clew-server builds           | `server_dist`, after every fetch: other versions untouched for 7 days |
 //! | `updates/`      | app update downloads                    | the updater's own stale-download sweep |

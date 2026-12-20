@@ -11,6 +11,8 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use clew_core::kept::{self, Format, Kept};
+use clew_core::statefile::StoreError;
 use iced::Task;
 use serde::{Deserialize, Serialize};
 
@@ -18,10 +20,6 @@ use crate::app::model::AskTurn;
 use crate::{App, Message};
 use crate::{tr, tr_noop};
 
-/// The file the sessions are kept in, in the project's derived directory.
-const FILE: &str = "ask-sessions.json";
-/// Its format: a file of another is read as none.
-const VERSION: u32 = 1;
 /// The most sessions kept: the oldest go past it.
 pub(crate) const MAX_SESSIONS: usize = 50;
 /// The longest a session's name grows, in characters.
@@ -53,10 +51,18 @@ pub struct AskSession {
     pub turns: Vec<SavedTurn>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct SessionsFile {
-    version: u32,
+/// The file the sessions are kept in, in the project's derived directory.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SessionsFile {
     sessions: Vec<AskSession>,
+}
+
+impl Kept for SessionsFile {
+    const FILE: &'static str = "ask-sessions.json";
+    const FORMAT: Format = Format {
+        told_by: &["id"],
+        ..Format::numbered_in("version")
+    };
 }
 
 /// A session's name for its first question: its first line, cut short.
@@ -197,80 +203,62 @@ fn passage_around(text: &str, low: &str, at: usize) -> String {
     )
 }
 
-/// The sessions kept in `dir`, newest first; none when there are none, or
-/// the file is not one this version of clew wrote.
-pub(crate) fn load(dir: &Path) -> Vec<AskSession> {
-    let Ok(bytes) = std::fs::read(dir.join(FILE)) else {
-        return Vec::new();
-    };
-    match serde_json::from_slice::<SessionsFile>(&bytes) {
-        Ok(file) if file.version == VERSION => {
-            let mut sessions = file.sessions;
-            sessions.sort_by_key(|s| std::cmp::Reverse(s.updated));
-            sessions.truncate(MAX_SESSIONS);
-            sessions
-        }
-        _ => Vec::new(),
-    }
+fn newest_first(sessions: &mut [AskSession]) {
+    sessions.sort_by_key(|s| std::cmp::Reverse(s.updated));
 }
 
-/// Keep `sessions` in `dir`: written whole beside the file, then moved over
-/// it, so a crash leaves the old file or the new, never half of one.
-pub(crate) fn save(dir: &Path, sessions: &[AskSession]) -> std::io::Result<()> {
-    clew_core::derived::ensure_private_dir(dir)?;
-    let file = SessionsFile {
-        version: VERSION,
-        sessions: sessions.to_vec(),
-    };
-    let bytes = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, dir.join(FILE))
+/// The sessions kept in `dir`, newest first: none where there are none yet,
+/// and why not where there is a file this clew must leave alone.
+pub(crate) fn load(dir: &Path) -> Result<Vec<AskSession>, StoreError> {
+    let mut sessions = kept::load::<SessionsFile>(dir)?
+        .unwrap_or_default()
+        .sessions;
+    newest_first(&mut sessions);
+    Ok(sessions)
 }
 
-/// Serializes [`edit`]'s read, change and write across this process's
-/// windows.
-static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Apply one change to the sessions kept in `dir` as they are now, and keep
-/// the result: the sessions the caller adopts.
-///
-/// Each window on a project reads its sessions once, when it opens it; one
-/// that wrote its own list whole dropped every session another window had
-/// kept since. So the change is made to the file as it stands, under the
-/// same locks as the project's other stores: an in-process `Mutex` for
-/// this clew's windows, a file lock under it for another clew
-/// ([`clew_core::statefile::lock`], and its one failure policy). A lock
-/// that cannot be taken leaves the file as it is, and the change is made to
-/// `mine`, the caller's own sessions, for this run. The changed sessions
-/// come back even when they could not be written, and the `Err` says why.
+/// Apply one change to the sessions kept in `dir` as they are now, newest
+/// first, and keep the result: the sessions the caller adopts
+/// ([`kept::edit`]). `mine` are its own, changed for this run alone where
+/// they cannot be kept, and the `Err` says why.
 pub(crate) fn edit(
     dir: &Path,
     mine: &[AskSession],
     change: impl FnOnce(&mut Vec<AskSession>),
 ) -> (Vec<AskSession>, std::io::Result<()>) {
-    // Poisoning only means an earlier caller panicked; the sessions are
-    // read from the file again here, so there is nothing to inherit.
-    let _serialized = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    match clew_core::derived::ensure_private_dir(dir)
-        .and_then(|()| clew_core::statefile::lock(&dir.join(FILE)))
-    {
-        // Held until the write is done.
-        Ok(_held) => {
-            let mut sessions = load(dir);
-            change(&mut sessions);
-            let saved = save(dir, &sessions);
-            (sessions, saved)
-        }
-        Err(e) => {
-            let mut sessions = mine.to_vec();
-            change(&mut sessions);
-            (sessions, Err(e))
-        }
-    }
+    let mine = SessionsFile {
+        sessions: mine.to_vec(),
+    };
+    let (file, saved) = kept::edit(dir, mine, |file| {
+        newest_first(&mut file.sessions);
+        change(&mut file.sessions);
+    });
+    (file.sessions, saved)
+}
+
+/// `sessions`, and no other, kept in `dir`.
+#[cfg(test)]
+pub(crate) fn save(dir: &Path, sessions: &[AskSession]) -> std::io::Result<()> {
+    edit(dir, &[], |kept| *kept = sessions.to_vec()).1
 }
 
 impl App {
+    /// The sessions kept for the project just opened, the card on a new one.
+    /// A file that cannot be used is said with the project's others
+    /// (`on_project_state_loaded`).
+    pub(crate) fn restore_ask_sessions(&mut self) {
+        self.proj.ask_session = None;
+        let Some(dir) = &self.proj.derived_dir else {
+            self.proj.ask_sessions.clear();
+            return;
+        };
+        self.proj.ask_sessions = load(dir).unwrap_or_else(|e| {
+            let file = dir.join(SessionsFile::FILE);
+            self.proj.inflight.unused.add(&file, &e);
+            Vec::new()
+        });
+    }
+
     /// Keep the conversation on screen as its session, newest first, and
     /// write the sessions out. A conversation with nothing answered yet is
     /// no session — and what the window did for the asking
@@ -314,6 +302,8 @@ impl App {
             let id = *kept.get_or_insert_with(|| {
                 sessions.iter().map(|s| s.id).chain(past).max().unwrap_or(0) + 1
             });
+            // Never fewer than there are: a later clew may keep more.
+            let most = sessions.len().max(MAX_SESSIONS);
             sessions.retain(|s| s.id != id);
             sessions.insert(
                 0,
@@ -324,7 +314,7 @@ impl App {
                     turns,
                 },
             );
-            sessions.truncate(MAX_SESSIONS);
+            sessions.truncate(most);
         });
         self.proj.ask_session = kept;
     }
@@ -341,7 +331,10 @@ impl App {
         let (sessions, saved) = edit(&dir, &self.proj.ask_sessions, change);
         self.proj.ask_sessions = sessions;
         if let Err(e) = saved {
-            self.status = tr!("Could not save Ask sessions: {error}", error = e);
+            self.status = tr!(
+                "Could not save Ask sessions: {error}",
+                error = crate::i18n::message(&e.to_string())
+            );
         }
     }
 
@@ -616,14 +609,8 @@ mod tests {
         assert!(search(&session, "İçin").is_some());
     }
 
-    /// Kept and read back, newest first; a file of another format, or none,
-    /// is no sessions.
-    #[test]
-    fn sessions_are_kept_and_read_back() {
-        let dir = crate::app::tests::test_dir("ask-sessions-file");
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(load(&dir).is_empty());
-        let session = |id, updated| AskSession {
+    fn session(id: u64, updated: i64) -> AskSession {
+        AskSession {
             id,
             title: format!("s{id}"),
             updated,
@@ -632,13 +619,37 @@ mod tests {
                 spoken: id == 2,
                 answer: "a".into(),
             }],
-        };
+        }
+    }
+
+    /// Kept and read back, newest first.
+    #[test]
+    fn sessions_are_kept_and_read_back() {
+        let dir = clew_core::testutil::TempDir::new("ask-sessions-file");
+        assert_eq!(load(&dir).unwrap(), []);
         save(&dir, &[session(1, 10), session(2, 30)]).unwrap();
-        let back = load(&dir);
-        assert_eq!(back, vec![session(2, 30), session(1, 10)]);
-        std::fs::write(dir.join(FILE), r#"{"version":99,"sessions":[]}"#).unwrap();
-        assert!(load(&dir).is_empty());
-        std::fs::write(dir.join(FILE), "not json").unwrap();
-        assert!(load(&dir).is_empty());
+        assert_eq!(load(&dir).unwrap(), [session(2, 30), session(1, 10)]);
+    }
+
+    /// A file a later clew wrote, and one that is damaged, are not read as
+    /// no sessions: so read, the next answer was written over every
+    /// conversation in them. They are left as they are, and the session is
+    /// kept for the run.
+    #[test]
+    fn sessions_that_cannot_be_read_are_not_written_over() {
+        let dir = clew_core::testutil::TempDir::new("ask-sessions-unread");
+        let file = dir.join(SessionsFile::FILE);
+        for theirs in [
+            r#"{"version":2,"threads":[{"id":1}]}"#,
+            r#"{"version":1,"sessions":[{"id":1,"title":"Whe"#,
+        ] {
+            std::fs::write(&file, theirs).unwrap();
+            assert!(load(&dir).is_err(), "{theirs}");
+            let mine = [session(4, 40)];
+            let (now, saved) = edit(&dir, &mine, |kept| kept.insert(0, session(5, 50)));
+            assert!(clew_core::statefile::is_refusal(&saved.unwrap_err()));
+            assert_eq!(now, [session(5, 50), session(4, 40)], "for the run");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+        }
     }
 }

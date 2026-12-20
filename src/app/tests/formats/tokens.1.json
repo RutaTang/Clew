@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "own": {
+    "made-up": {
+      "own": {
+        "address": "https://me.example.com",
+        "token": "t-2"
+      }
+    }
+  },
+  "plugins": {
+    "made-up": {
+      "https://api.example.com": "t-1"
+    }
+  }
+}

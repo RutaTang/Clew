@@ -8,17 +8,13 @@
 //! way across; a stop it names that the level does not have is left out,
 //! and one it leaves out is read last.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-
+use clew_core::kept::{Format, Kept};
 use serde::{Deserialize, Serialize};
 
 use crate::incremental::Version;
+use crate::levels::Levels;
 use crate::roadmap::{Kind, Map, Planned, Step, Weight};
 use crate::tr;
-
-/// The shape the store is kept in: one written in another is read as none.
-pub const FORMAT: u32 = 1;
 
 /// The most stops a level has for the model to plan a route across: past
 /// it the answer outgrows what a reply holds, and the level is read as
@@ -330,35 +326,12 @@ pub fn parse(answer: &str, map: &Map) -> Result<Route, String> {
     })
 }
 
-/// What the store keeps: each level's route, by its key.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Store {
-    pub format: u32,
-    pub levels: BTreeMap<String, Route>,
-}
-
-fn store_path(store: &Path) -> PathBuf {
-    store.join("roadmap.json")
-}
-
-/// The routes planned across the project's levels: none where none has
-/// been, or they were kept in another shape.
-pub fn load(store: &Path) -> BTreeMap<String, Route> {
-    clew_core::statefile::read(&store_path(store))
-        .and_then(|text| serde_json::from_str::<Store>(&text).ok())
-        .filter(|s| s.format == FORMAT)
-        .map(|s| s.levels)
-        .unwrap_or_default()
-}
-
-/// Keep `levels` (atomic temp+rename).
-pub fn save(store: &Path, levels: &BTreeMap<String, Route>) -> std::io::Result<()> {
-    let json = serde_json::to_string(&Store {
-        format: FORMAT,
-        levels: levels.clone(),
-    })
-    .map_err(|e| std::io::Error::other(e.to_string()))?;
-    clew_core::statefile::write_atomic(&store_path(store), json.as_bytes())
+impl Kept for Levels<Route> {
+    const FILE: &'static str = "roadmap.json";
+    const FORMAT: Format = Format {
+        told_by: &["stop"],
+        ..Format::numbered_in("format")
+    };
 }
 
 #[cfg(test)]

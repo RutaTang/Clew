@@ -58,6 +58,9 @@ pub struct RoadPage {
     /// The routes the model planned across the levels, by their keys
     /// ([`roadplan::key`]); `None` until read from the store.
     pub(crate) planned: Option<BTreeMap<String, roadplan::Route>>,
+    /// The store is one this clew must leave alone: a route planned is the
+    /// run's alone, and is planned only where asked for.
+    pub(crate) unkept: bool,
     /// How often they changed: the level shown is read again by it.
     planned_rev: u64,
     /// The level a route is being planned across: its key, and the map
@@ -621,13 +624,9 @@ impl App {
         if self.proj.road.planned.is_some() {
             return;
         }
-        let planned = self
-            .proj
-            .derived_dir
-            .as_deref()
-            .map(roadplan::load)
-            .unwrap_or_default();
+        let (planned, kept) = self.load_levels();
         self.proj.road.planned = Some(planned);
+        self.proj.road.unkept = !kept;
         self.proj.road.planned_rev += 1;
     }
 
@@ -650,7 +649,8 @@ impl App {
     /// are written. Not while another level's is being planned (its
     /// answer, paid for, would be dropped: this one is planned once that
     /// lands), nor again where planning this one failed — its mark tries
-    /// again. A route planned is kept: a level is planned once.
+    /// again. A route planned is kept: a level is planned once, and not
+    /// unasked where it could not be ([`RoadPage::unkept`]).
     pub(crate) fn auto_plan_road(&mut self) -> Task<Message> {
         if !self.proj.road.showing || self.proj.road.map.is_none() {
             return Task::none();
@@ -660,7 +660,10 @@ impl App {
         // A route kept that names none of the level's stops — its files
         // then, its parts now — is no route for it: planned anew.
         let lost = page.map.as_ref().is_some_and(|m| m.stages.is_empty());
-        if page.planning.is_some() || (page.planned_here() && !lost) || page.failed_here().is_some()
+        if page.unkept
+            || page.planning.is_some()
+            || (page.planned_here() && !lost)
+            || page.failed_here().is_some()
         {
             return Task::none();
         }
@@ -754,18 +757,21 @@ impl App {
                 route.hash = hash;
                 route.language = Some(language);
                 self.load_road_planned();
-                let all = self.proj.road.planned.get_or_insert_with(BTreeMap::new);
-                all.insert(key, route);
-                let saved = match &self.proj.derived_dir {
-                    Some(store) => roadplan::save(store, all),
-                    None => Ok(()),
+                let mut mine = self.proj.road.planned.take().unwrap_or_default();
+                let (all, saved) = match &self.proj.derived_dir {
+                    Some(store) => levels::keep(store, mine, key, route),
+                    None => {
+                        mine.insert(key, route);
+                        (mine, Ok(()))
+                    }
                 };
+                self.proj.road.planned = Some(all);
                 self.proj.road.planned_rev += 1;
                 self.status = match saved {
                     Ok(()) => tr!("Route planned").into(),
                     Err(e) => tr!(
                         "Route planned, but it couldn't be saved: {error}",
-                        error = e
+                        error = crate::i18n::message(&e.to_string())
                     ),
                 };
                 if self.proj.road.showing {

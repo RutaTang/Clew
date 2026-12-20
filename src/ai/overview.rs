@@ -18,17 +18,15 @@
 //! description, a folder summary written earlier) may not be in.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use clew_core::kept::{self, Format, Kept};
+use clew_core::statefile::StoreError;
 use serde::{Deserialize, Serialize};
 
 use crate::incremental::Version;
 use crate::tr;
 use crate::walkthrough::{Link, Step, Walkthrough};
-
-/// The cached overview's shape: bumped when it changes, so an overview of
-/// an older one is known for what it is ([`Loaded::Outdated`]).
-pub const FORMAT: u32 = 2;
 
 /// The scope the overview's main walkthrough is kept under in the
 /// walkthroughs' library; its feature walkthroughs are kept under
@@ -217,46 +215,34 @@ impl Overview {
     }
 }
 
-/// A cached overview: the overview, the shape it was saved in, and the hash
-/// of the prompt that produced it, so a changed prompt (its inputs) misses.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A cached overview: the overview, and the hash of the prompt that produced
+/// it, so a changed prompt (its inputs) misses.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Cached {
-    pub format: u32,
     pub overview: Overview,
     pub prompt_hash: Version,
 }
 
-/// What the store holds of the overview.
-#[derive(Debug, Clone)]
-pub enum Loaded {
-    Current(Box<Cached>),
-    /// One written in an older shape (prose under headings of its own):
-    /// not shown, and said to be written again.
-    Outdated,
+impl Kept for Cached {
+    const FILE: &'static str = "overview.json";
+    const FORMAT: Format = Format {
+        // The first was its prose alone.
+        first: 2,
+        // A walkthrough by its scope, a group of the diagram by its name.
+        told_by: &["scope", "name"],
+        ..Format::numbered_in("format")
+    };
 }
 
-fn cache_path(store: &Path) -> PathBuf {
-    store.join("overview.json")
+/// The overview kept in `store`: `None` where none is, and why not where
+/// there is a file this clew must leave alone.
+pub fn load(store: &Path) -> Result<Option<Cached>, StoreError> {
+    kept::load(store)
 }
 
-/// Load the persisted overview: `None` when there is none (or it cannot be
-/// read).
-pub fn load(store: &Path) -> Option<Loaded> {
-    let text = clew_core::statefile::read(&cache_path(store))?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    if value.get("format").and_then(|f| f.as_u64()) == Some(u64::from(FORMAT)) {
-        return serde_json::from_value(value)
-            .ok()
-            .map(|cached| Loaded::Current(Box::new(cached)));
-    }
-    // The first overviews were their prose alone.
-    (value.get("markdown").is_some() || value.get("format").is_some()).then_some(Loaded::Outdated)
-}
-
-/// Persist the overview (atomic temp+rename).
-pub fn save(store: &Path, cached: &Cached) -> std::io::Result<()> {
-    let json = serde_json::to_string(cached).map_err(|e| std::io::Error::other(e.to_string()))?;
-    clew_core::statefile::write_atomic(&cache_path(store), json.as_bytes())
+/// Keep `cached` in `store`, in place of the one there.
+pub fn save(store: &Path, cached: Cached) -> std::io::Result<()> {
+    kept::edit(store, Cached::default(), |kept| *kept = cached).1
 }
 
 /// Everything the overview prompt needs, gathered from clew's existing artifacts.
@@ -1129,32 +1115,34 @@ mod tests {
         assert!(system(Some("German")).ends_with(&clew_core::llm::reply_language_rule("German")));
     }
 
-    /// An overview saved in the first shape — its prose alone — is known
-    /// for what it is, and one saved now reads back as it was.
+    /// An overview saved reads back as it was, in place of one of the first
+    /// shape, its prose alone; a later clew's is never written over.
     #[test]
-    fn a_saved_overview_reads_back_or_is_known_as_outdated() {
-        let dir = std::env::temp_dir().join(format!("clew-overview-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("overview.json"),
-            r#"{"markdown":"What it does: a thing.","prompt_hash":"1"}"#,
-        )
-        .unwrap();
-        assert!(matches!(load(&dir), Some(Loaded::Outdated)));
+    fn a_saved_overview_reads_back() {
+        let dir = clew_core::testutil::TempDir::new("overview-kept");
+        let file = dir.join("overview.json");
+        std::fs::write(&file, r#"{"markdown":"A thing.","prompt_hash":"1"}"#).unwrap();
+        assert!(load(&dir).unwrap().is_none());
         let cached = Cached {
-            format: FORMAT,
             overview: Overview {
                 what: "A thing.".into(),
                 ..Overview::default()
             },
             prompt_hash: crate::incremental::content_hash(b"p"),
         };
-        save(&dir, &cached).unwrap();
-        match load(&dir) {
-            Some(Loaded::Current(back)) => assert_eq!(back.overview, cached.overview),
-            other => panic!("{other:?}"),
-        }
-        std::fs::remove_dir_all(&dir).ok();
+        save(&dir, cached.clone()).unwrap();
+        let back = load(&dir).unwrap().expect("kept");
+        assert_eq!(back.overview, cached.overview);
+        assert_eq!(back.prompt_hash, cached.prompt_hash);
+
+        let later = r#"{"format":3,"parts":[]}"#;
+        std::fs::write(&file, later).unwrap();
+        assert!(matches!(
+            load(&dir),
+            Err(StoreError::NewerSchema { found: 3, .. })
+        ));
+        assert!(save(&dir, cached).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), later);
     }
 
     /// What a model reads of the overview where it is context: each part

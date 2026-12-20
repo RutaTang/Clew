@@ -1,0 +1,28 @@
+format = 1
+
+[projects."ssh://me@box:/srv/shop"]
+csharp = "Shop.sln"
+java = "/usr/lib/jvm/temurin-21"
+php = "8.2"
+python = "/envs/shop/bin/python"
+typescript = "node_modules/typescript/lib"
+zig = "/opt/zig/zig"
+
+[projects."ssh://me@box:/srv/shop".c]
+compile_commands = "build"
+flags = ["-DNAME=a b"]
+
+[projects."ssh://me@box:/srv/shop".go]
+goarch = "arm64"
+goos = "linux"
+tags = ["e2e"]
+
+[projects."ssh://me@box:/srv/shop".rust]
+all_features = false
+features = ["shop/cards"]
+no_default_features = true
+target = "wasm32-wasip2"
+
+[projects."ssh://me@box:/srv/shop".servers.lean]
+args = ["serve"]
+command = "/opt/elan/bin/lake"

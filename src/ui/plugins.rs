@@ -2965,7 +2965,7 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
         // Nothing read before it (as the window opened): nothing to show.
         let said = tr!(
             "Couldn't read the plugin list: {reason}",
-            reason = why.clone()
+            reason = crate::i18n::message(why)
         );
         groups.push(form::note(said).color(theme::danger()).into());
     }
@@ -3040,7 +3040,8 @@ pub(crate) fn plugins_settings(app: &App) -> Element<'_, Message> {
         }
     }
     if let Some(why) = &app.plugins.failure {
-        groups.push(form::note(why.clone()).color(theme::danger()).into());
+        let why = crate::i18n::message(why);
+        groups.push(form::note(why).color(theme::danger()).into());
     }
     let before = groups.len();
     groups.extend(registry_group(app, &words));

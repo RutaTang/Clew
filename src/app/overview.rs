@@ -46,7 +46,6 @@ impl App {
             ..Default::default()
         };
         self.proj.overview.content = Some(Arc::new(overview));
-        self.proj.overview.outdated = false;
         Task::batch([a, b, c])
     }
 
@@ -867,8 +866,7 @@ impl App {
                 let saved = match &self.proj.derived_dir {
                     Some(store) => overview::save(
                         store,
-                        &overview::Cached {
-                            format: overview::FORMAT,
+                        overview::Cached {
                             overview: written.clone(),
                             prompt_hash,
                         },
@@ -883,7 +881,7 @@ impl App {
                     Ok(()) => tr!("Overview ready").into(),
                     Err(e) => tr!(
                         "Overview ready, but it couldn't be saved: {error}",
-                        error = e
+                        error = crate::i18n::message(&e.to_string())
                     ),
                 };
                 Task::batch([shown, shelved])

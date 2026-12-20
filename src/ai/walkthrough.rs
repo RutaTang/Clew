@@ -20,6 +20,8 @@
 
 use std::path::{Path, PathBuf};
 
+use clew_core::kept::{self, Format};
+use clew_core::statefile::StoreError;
 use serde::{Deserialize, Serialize};
 
 use crate::tr;
@@ -342,63 +344,43 @@ pub fn library_path(root: &Path) -> PathBuf {
     root.join(".clew").join("cache").join("walkthroughs.json")
 }
 
-/// Parse a stored library, dropping step anchors that would escape the root
-/// (they are joined onto it when navigating). Shared by the local load and
-/// the remote one, which reads the same bytes over the protocol.
-pub fn from_text(text: &str) -> Option<Vec<Walkthrough>> {
-    let mut v = serde_json::from_str::<Vec<Walkthrough>>(text).ok()?;
-    for wt in &mut v {
+/// The library's format, as the project's other lists have theirs
+/// ([`clew_core::statefile::ARRAY_STORE_SCHEMA`]): the first is a list of
+/// tours, with no number of its own. A tour is known by its scope.
+pub(crate) const FORMAT: Format = Format {
+    told_by: &["scope"],
+    ..Format::numbered_in("schema_version")
+};
+
+/// Drop the step anchors that would escape the root: they are joined onto it
+/// when navigating.
+fn keep_inside(library: &mut [Walkthrough]) {
+    for wt in library {
         wt.steps.retain(|s| clew_core::statefile::safe_rel(&s.file));
     }
-    Some(v)
+}
+
+/// Parse a stored library: the bytes of a remote project's, read over the
+/// protocol.
+pub fn from_text(text: &str) -> Option<Vec<Walkthrough>> {
+    let mut library = kept::parse::<Vec<Walkthrough>>(text, &FORMAT).ok()??.value;
+    keep_inside(&mut library);
+    Some(library)
 }
 
 /// The library's path inside a project's `.clew/`, as a root-relative string —
 /// what the protocol's state requests address.
 pub const LIBRARY_REL: &str = "cache/walkthroughs.json";
 
-fn legacy_path(root: &Path) -> PathBuf {
-    root.join(".clew").join("cache").join("walkthrough.json")
-}
-
-/// `Ok(None)` when nothing exists at `path`, its text when it reads cleanly,
-/// and `Err` when a file IS there but is refused (a symlinked `.clew`, not a
-/// plain file, over the size cap, not UTF-8, unreadable) — "missing" and
-/// "refused" must never be confused, or a refused library reads as empty and
-/// the next save erases it. The state reader's own distinction
-/// ([`clew_core::statefile::read_checked`]), with its reason.
-fn read_existing(path: &Path) -> Result<Option<String>, String> {
-    clew_core::statefile::read_checked(path).map_err(|e| {
-        tr!(
-            "{path} could not be read: {error}",
-            path = path.display(),
-            error = e
-        )
-    })
-}
-
-/// Load the saved library of walkthroughs: empty when there is none (a legacy
-/// single-tour `walkthrough.json` migrates into a one-element library), and
-/// `Err` naming the file when one exists but cannot be read or understood —
-/// shown to the reader, never mistaken for an empty library (which the next
-/// save would write over it).
-pub fn load_library_checked(root: &Path) -> Result<Vec<Walkthrough>, String> {
-    let path = library_path(root);
-    if let Some(text) = read_existing(&path)? {
-        return from_text(&text).ok_or_else(|| {
-            tr!(
-                "{path} is not a valid walkthrough library",
-                path = path.display()
-            )
-        });
-    }
-    let legacy = legacy_path(root);
-    match read_existing(&legacy)? {
-        Some(text) => serde_json::from_str::<Walkthrough>(&text)
-            .map(|wt| vec![wt])
-            .map_err(|e| format!("{}: {e}", legacy.display())),
-        None => Ok(Vec::new()),
-    }
+/// Load the saved library of walkthroughs: empty where there is none, and why
+/// not where there is a file this clew must leave alone — shown to the
+/// reader, never mistaken for an empty library (which the next save would
+/// write over it).
+pub fn load_library_checked(root: &Path) -> Result<Vec<Walkthrough>, StoreError> {
+    let held = kept::read::<Vec<Walkthrough>>(&library_path(root), &FORMAT)?;
+    let mut library = held.map(|held| held.value).unwrap_or_default();
+    keep_inside(&mut library);
+    Ok(library)
 }
 
 /// [`load_library_checked`] with a refused library read as empty (tests).
@@ -407,97 +389,37 @@ pub fn load_library(root: &Path) -> Vec<Walkthrough> {
     load_library_checked(root).unwrap_or_default()
 }
 
-/// Persist the whole library (atomic temp+rename). Each tour keeps its `scope`
-/// (the prompt), so custom tours survive across sessions with the project.
-/// Correct only when the caller's library IS the whole truth; a change made
-/// from a window's long-held snapshot must go through [`edit_library`].
+/// `tours`, and no other, as the project's library (tests).
+#[cfg(test)]
 pub fn save_library(root: &Path, tours: &[Walkthrough]) -> std::io::Result<()> {
-    let json = serde_json::to_string(tours).map_err(|e| std::io::Error::other(e.to_string()))?;
-    clew_core::statefile::write_atomic(&library_path(root), json.as_bytes())
+    edit_library(root, &[], |library| *library = tours.to_vec()).1
 }
 
-/// Serializes the read-modify-write below across this process's windows: each
-/// window owns its own `App` and holds the library it loaded at project open.
-static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Apply one change to the library on disk RIGHT NOW, returning the merged
-/// library the caller must adopt.
+/// library the caller must adopt ([`kept::edit_file`]).
 ///
-/// `save_library` writes a window's whole snapshot, so deleting a tour in one
-/// window also deleted every tour a second window on the same project had
-/// generated since — invisibly, because each window kept rendering its own
-/// copy until the next launch. Address tours by `scope` (the key the generator
-/// upserts on), never by an index into the caller's snapshot.
+/// A window that wrote its whole snapshot, deleting a tour, also deleted
+/// every tour a second window on the same project had generated since —
+/// invisibly, because each window kept rendering its own copy until the next
+/// launch. Address tours by `scope` (the key the generator upserts on), never
+/// by an index into the caller's snapshot.
 ///
-/// Two clew PROCESSES are covered too, by the file lock this is wrapped in
-/// ([`clew_core::statefile::lock`]); the in-process `Mutex` alone is invisible
-/// to a second launch of the app. Its policy is the state store's: a lock
-/// that cannot be taken — the lock file cannot be created, or something that
-/// is not a plain file squats on its name — means the library is NOT
-/// written (the change is kept for the session, as below). Only a filesystem
-/// that cannot lock at all runs unlocked, where two processes can still
-/// interleave between the read and the rename; the write itself stays atomic,
-/// so a half-written library is impossible.
-///
-/// The merged library is returned even when the write FAILED (a tuple, not a
-/// `Result<Vec<Walkthrough>>`), so an unwritable `.clew/` cannot swallow the
-/// tour the generator just paid for: the caller adopts it and reports that it
-/// is unsaved. Safe because the read succeeded and only the write did not, so
-/// what comes back is disk-plus-this-change.
-///
-/// A library that EXISTS but cannot be read or parsed (corrupt, from a newer
-/// format, a symlink, oversized) is never overwritten: reading it as empty and
-/// saving would have erased every tour in it. The change is then applied to
-/// `fallback` — the caller's own copy — for the session, and the error says
-/// the file was left untouched.
+/// The merged library is returned even when it could not be WRITTEN, so an
+/// unwritable `.clew/` cannot swallow the tour the generator just paid for:
+/// the caller adopts it and reports that it is unsaved. A library that EXISTS
+/// but must be left alone (damaged, a newer clew's, a symlink, oversized), or
+/// cannot be locked, is never overwritten: the change is then applied to
+/// `fallback` — the caller's own copy — for the session.
 pub fn edit_library(
     root: &Path,
     fallback: &[Walkthrough],
     change: impl FnOnce(&mut Vec<Walkthrough>),
 ) -> (Vec<Walkthrough>, std::io::Result<()>) {
-    // Poisoning only means an earlier caller panicked; the library is re-read
-    // from disk here regardless, so there is no corrupt state to inherit.
-    let _serialized = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // Held across the read AND the rename: the half the in-process lock
-    // cannot do, and what a second clew process contends on.
-    let _exclusive = match clew_core::statefile::lock(&library_path(root)) {
-        Ok(lock) => lock,
-        Err(e) => {
-            let mut merged = fallback.to_vec();
-            change(&mut merged);
-            let err = std::io::Error::other(tr!(
-                "cannot lock the walkthrough library ({error}), so it was left unchanged",
-                error = e
-            ));
-            return (merged, Err(err));
-        }
+    let change = |library: &mut Vec<Walkthrough>| {
+        keep_inside(library);
+        change(library);
     };
-    // A remote edit a crashed server left pending is settled against the
-    // library as it is, before this edit replaces it (see
-    // `statefile::settle_pending_edit`).
-    if let Err(e) = clew_core::statefile::settle_pending_edit(&library_path(root)) {
-        let mut merged = fallback.to_vec();
-        change(&mut merged);
-        let err = std::io::Error::other(tr!(
-            "can't finish a pending remote edit of the walkthrough library ({error}), so nothing was changed",
-            error = e
-        ));
-        return (merged, Err(err));
-    }
-    match load_library_checked(root) {
-        Ok(mut merged) => {
-            change(&mut merged);
-            let saved = save_library(root, &merged);
-            (merged, saved)
-        }
-        Err(why) => {
-            let mut merged = fallback.to_vec();
-            change(&mut merged);
-            let err =
-                std::io::Error::other(tr!("{error} (the library was left unchanged)", error = why));
-            (merged, Err(err))
-        }
-    }
+    kept::edit_file(&library_path(root), &FORMAT, fallback.to_vec(), change)
 }
 
 /// A tour is addressed by its `scope` — the prompt it was generated for, and
@@ -508,11 +430,7 @@ fn merge(scope: &str, edit: clew_protocol::StateEdit) -> clew_protocol::StateMer
         key_fields: vec!["scope".into()],
         key: vec![scope.into()],
         edit,
-        // Unlike bookmarks and notes, an empty library is written as `[]`
-        // rather than deleted: `load_library` migrates a legacy
-        // `walkthrough.json` when its own file is ABSENT, so deleting the file
-        // on the last removal would resurrect a legacy tour the user just
-        // deleted.
+        // An empty library is written as `[]`, as [`edit_library`] writes it.
         delete_when_empty: false,
     }
 }
@@ -1362,6 +1280,7 @@ mod tests {
         for (name, bytes) in [
             ("json", b"[{\"title\": \"half-writ".to_vec()),
             ("utf8", vec![b'[', 0xff, 0xfe, b']']),
+            ("newer", br#"{"schema_version": 2, "entries": []}"#.to_vec()),
         ] {
             let root = clew_core::testutil::TempDir::new("walk-unreadable");
             std::fs::create_dir_all(root.join(".clew").join("cache")).unwrap();
@@ -1370,7 +1289,7 @@ mod tests {
             let mine = vec![tour("mine")];
             let (merged, saved) = edit_library(&root, &mine, |lib| lib.push(tour("new")));
             let err = saved.expect_err("the unreadable library is not overwritten");
-            assert!(err.to_string().contains("left unchanged"), "{err}");
+            assert!(err.to_string().contains("left untouched"), "{err}");
             let scopes: Vec<_> = merged.iter().map(|w| w.scope.as_str()).collect();
             assert_eq!(
                 scopes,
@@ -1398,13 +1317,13 @@ mod tests {
     fn the_checked_load_reports_a_refused_library() {
         let root = clew_core::testutil::TempDir::new("walk-checked");
         std::fs::create_dir_all(root.join(".clew").join("cache")).unwrap();
-        assert_eq!(load_library_checked(&root).map(|l| l.len()), Ok(0));
+        assert_eq!(load_library_checked(&root).unwrap().len(), 0);
 
         let elsewhere = root.join("elsewhere.json");
         std::fs::write(&elsewhere, "[]").unwrap();
         std::os::unix::fs::symlink(&elsewhere, library_path(&root)).unwrap();
         let err = load_library_checked(&root).expect_err("a symlink is refused");
-        assert!(err.contains("walkthroughs.json"), "{err}");
+        assert!(matches!(err, StoreError::Refused(_)), "{err}");
         // The edit path refuses it the same way and leaves it in place.
         let (merged, saved) = edit_library(&root, &[], |lib| lib.push(tour("x")));
         assert!(saved.is_err());

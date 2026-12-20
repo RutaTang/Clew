@@ -1,0 +1,49 @@
+[
+  [
+    {
+      "Function": {
+        "file": "/p/shop/src/cart.rs",
+        "name": "total",
+        "ordinal": 1
+      }
+    },
+    {
+      "basis": {
+        "inputs": 11,
+        "recipe": 2,
+        "source": 12,
+        "unchecked": true
+      },
+      "calls": [
+        {
+          "to": 13,
+          "why": "to round it"
+        }
+      ],
+      "detail": "First it **adds**.",
+      "language": "French",
+      "prompt_hash": 7,
+      "summary": "Adds up the cart."
+    }
+  ],
+  [
+    {
+      "File": "/p/shop/src/cart.rs"
+    },
+    {
+      "detail": null,
+      "prompt_hash": 7,
+      "summary": "The cart."
+    }
+  ],
+  [
+    {
+      "Folder": "/p/shop/src"
+    },
+    {
+      "detail": null,
+      "prompt_hash": 7,
+      "summary": "The code."
+    }
+  ]
+]

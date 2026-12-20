@@ -1,0 +1,77 @@
+format = 1
+
+[plugin.by-agent]
+enabled = true
+fingerprint = "0a1b"
+first_installed = 1766102400
+installed = 1766188800
+manifest = """
+[plugin]
+id = "made-up"
+"""
+permissions = [
+    "files",
+    "history",
+]
+sha256 = "2c3d"
+
+[plugin.by-agent.origin]
+agent = "Claude"
+
+[plugin.by-ask]
+enabled = true
+fingerprint = "0a1b"
+first_installed = 1766102400
+installed = 1766188800
+manifest = """
+[plugin]
+id = "made-up"
+"""
+origin = "ask"
+permissions = [
+    "files",
+    "history",
+]
+sha256 = "2c3d"
+
+[plugin.by-file]
+enabled = true
+fingerprint = "0a1b"
+first_installed = 1766102400
+installed = 1766188800
+manifest = """
+[plugin]
+id = "made-up"
+"""
+permissions = [
+    "files",
+    "history",
+]
+sha256 = "2c3d"
+
+[plugin.by-file.origin]
+file = "/d/a.wasm"
+
+[plugin.by-registry]
+auto_update = false
+enabled = false
+fingerprint = "0a1b"
+first_installed = 1766102400
+installed = 1766188800
+manifest = """
+[plugin]
+id = "made-up"
+"""
+permissions = [
+    "files",
+    "history",
+]
+sha256 = "2c3d"
+
+[plugin.by-registry.origin]
+file = "https://github.com/someone/made-up/releases/download/v1.0.0/made-up.wasm"
+
+[plugin.by-registry.settings]
+colours = "red-up"
+compact = true
+rows = 40

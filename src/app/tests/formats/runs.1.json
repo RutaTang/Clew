@@ -1,0 +1,41 @@
+{
+  "kept": [
+    {
+      "given": {
+        "args": "--all 'two words'",
+        "cwd": "tools",
+        "env": "DEBUG=1 TZ=UTC"
+      },
+      "id": 1,
+      "target": {
+        "kind": "file",
+        "rel": "tools/seed.py"
+      }
+    },
+    {
+      "given": {},
+      "id": 2,
+      "name": "Demo, Fast",
+      "target": {
+        "example": true,
+        "kind": "cargo",
+        "manifest": "crates/shop/Cargo.toml",
+        "name": "demo",
+        "package": "shop"
+      }
+    },
+    {
+      "given": {},
+      "id": 3,
+      "target": {
+        "kind": "test",
+        "name": "adds_up",
+        "rel": "src/cart.rs",
+        "within": [
+          "tests"
+        ]
+      }
+    }
+  ],
+  "version": 1
+}

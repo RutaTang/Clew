@@ -1617,7 +1617,7 @@ pub fn init() -> ThemePref {
 }
 
 /// Point the palette at the appearance config.toml holds (see [`init`]).
-fn apply_saved() {
+pub(crate) fn apply_saved() {
     let get = |key: &str| {
         clew_core::globalconfig::get(key)
             .as_ref()

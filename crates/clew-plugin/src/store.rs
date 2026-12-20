@@ -5,8 +5,8 @@
 //! the user approved, the permissions they granted, whether it is on, where
 //! it came from, and its manifest (so Clew lists a plugin's commands at
 //! startup without reading any plugin). It is a file of its own, not a table
-//! of `trust.toml`: an older Clew rewriting `trust.toml` would drop a table
-//! it does not know.
+//! of `trust.toml`: Clew 0.14 and older drop a table they do not know when
+//! they rewrite that one.
 //!
 //! The bytes the user approved are copied to
 //! `<data>/plugins/installed/<fingerprint>.wasm`, read-only, and Clew runs
@@ -18,6 +18,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use clew_core::kept::{self, Format, Held};
+use clew_core::statefile::StoreError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -243,6 +245,14 @@ impl Record {
     }
 }
 
+/// How `plugins.toml` is kept. What a later Clew adds to a plugin's record is
+/// the record's own ([`Record::later`]), and not carried over by the plugin's
+/// id: another build installed in its place begins without it.
+const FORMAT: Format = Format {
+    toml: true,
+    ..Format::numbered_in("format")
+};
+
 /// Every plugin installed, by id.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Store {
@@ -263,17 +273,10 @@ impl Store {
         Store::load_checked(data).unwrap_or_default()
     }
 
-    /// The store; an error when it exists but cannot be read or parsed, so
-    /// that it is never overwritten with less than it holds.
-    pub fn load_checked(data: &Path) -> Result<Store, String> {
-        let path = store_path(data);
-        match clew_core::statefile::read_checked(&path) {
-            Ok(None) => Ok(Store::default()),
-            Ok(Some(text)) => {
-                toml::from_str(&text).map_err(|e| format!("{}: {}", path.display(), e.message()))
-            }
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        }
+    /// The store; its file, and why not, when there is one that cannot be
+    /// used, so that it is never overwritten with less than it holds.
+    pub fn load_checked(data: &Path) -> Result<Store, (PathBuf, StoreError)> {
+        kept::read_or_default(store_path(data), &FORMAT)
     }
 
     /// Change the store under its lock, read afresh, and write it back
@@ -306,10 +309,10 @@ impl Store {
         let path = store_path(data);
         let _exclusive = clew_core::statefile::lock_named(&path, "plugins.toml.lock")
             .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
-        let mut store = Store::load_checked(data)?;
+        let held = kept::read(&path, &FORMAT).map_err(|e| e.at(&path))?;
+        let (mut store, original) = Held::<Store>::parts(held);
         let out = change(&mut store)?;
-        let text = toml::to_string(&store).map_err(|e| e.to_string())?;
-        clew_core::statefile::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+        kept::write(&path, &store, original.as_ref(), &FORMAT).map_err(|e| e.to_string())?;
         if sweep {
             sweep_unused(data, &store);
         }

@@ -1117,19 +1117,33 @@ impl Keymap {
     }
 
     /// Persist overrides to the global `config.toml`, preserving everything
-    /// else in it (see `clew_core::globalconfig`).
+    /// else in it (see `clew_core::globalconfig`) — in `[keymap]` too: an
+    /// entry for an action this clew has no name for, or of keys it cannot
+    /// read, is a later clew's.
     pub fn save(&self) -> Result<(), String> {
-        let mut section = toml::Table::new();
-        for action in Action::ALL {
-            if self.is_overridden(action) {
-                section.insert(action.id().into(), self.chord(action).to_config().into());
+        let read_here = |id: &str, keys: &toml::Value| {
+            (id.starts_with(PLUGIN_ENTRY) || Action::from_id(id).is_some())
+                && keys.as_str().and_then(Chord::parse).is_some()
+        };
+        clew_core::globalconfig::edit(|root| {
+            let mut section = match root.remove("keymap") {
+                Some(toml::Value::Table(section)) => section,
+                _ => toml::Table::new(),
+            };
+            section.retain(|id, keys| !read_here(id, keys));
+            for action in Action::ALL {
+                if self.is_overridden(action) {
+                    section.insert(action.id().into(), self.chord(action).to_config().into());
+                }
             }
-        }
-        for (name, chord) in &self.plugin {
-            section.insert(format!("{PLUGIN_ENTRY}{name}"), chord.to_config().into());
-        }
-        // No overrides left: drop the section rather than leaving an empty one.
-        clew_core::globalconfig::update_opt("keymap", (!section.is_empty()).then_some(section))
+            for (name, chord) in &self.plugin {
+                section.insert(format!("{PLUGIN_ENTRY}{name}"), chord.to_config().into());
+            }
+            // Nothing in it: no section, rather than an empty one.
+            if !section.is_empty() {
+                root.insert("keymap".into(), section.into());
+            }
+        })
     }
 }
 
@@ -1250,6 +1264,41 @@ mod tests {
             "the last reset drops the section"
         );
         assert_eq!(saved["llm"]["model"].as_str(), Some("kept"));
+    }
+
+    /// What a later clew wrote in `[keymap]`, for an action of its own or in
+    /// keys of a kind this one cannot read, is there when it comes back, until
+    /// the action is given other keys here.
+    #[test]
+    fn a_later_clews_shortcuts_are_kept() {
+        let data = crate::app::tests::test_dir("keymap-later");
+        std::fs::create_dir_all(&data).unwrap();
+        let _env = crate::app::tests::data_dir_override(&data);
+        let config = data.join("config.toml");
+        std::fs::write(
+            &config,
+            "[keymap]\nfold_all = \"cmd+k\"\ngoto_line = \"cmd+k cmd+g\"\nopen_file = \"cmd+shift+y\"\n",
+        )
+        .unwrap();
+        let section = || -> toml::Table {
+            let saved = std::fs::read_to_string(&config).unwrap();
+            let saved: toml::Table = toml::from_str(&saved).unwrap();
+            saved["keymap"].as_table().unwrap().clone()
+        };
+        let mut km = Keymap::load();
+        km.reset(Action::OpenFile).unwrap();
+        km.save().unwrap();
+        let saved = section();
+        assert_eq!(saved["fold_all"].as_str(), Some("cmd+k"));
+        assert_eq!(saved["goto_line"].as_str(), Some("cmd+k cmd+g"));
+        assert_eq!(
+            saved.len(),
+            2,
+            "this clew's own is as it is here: {saved:?}"
+        );
+        km.rebind(Action::GotoLine, Chord::cmd('g'));
+        km.save().unwrap();
+        assert_eq!(section()["goto_line"].as_str(), Some("cmd+g"));
     }
 
     /// The menu bar's own commands take their chords before clew sees the key

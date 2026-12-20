@@ -39,8 +39,9 @@ pub use clew_protocol::Refusal;
 use clew_protocol::{ErrorCode, ProviderFailure, Symbol};
 
 use crate::incremental::{Version, content_hash};
+use crate::kept::Format;
 use crate::llm::LlmError;
-use crate::statefile::ReadError;
+use crate::statefile::{ReadError, StoreError};
 
 /// A thing that can be explained.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1190,38 +1191,40 @@ pub fn types_path(store: &Path) -> PathBuf {
     store.join("explain-types.json")
 }
 
+/// The format of both files. They are read straight into their types, as
+/// large as they are, and a field this clew has no name for is not carried
+/// over ([`crate::kept::carry`]): one an earlier clew must not lose, like a
+/// new kind of node, is a new format.
+const FORMAT: Format = Format::numbered_in("format");
+
+/// The explanations in the file at `path`, none where there is no file; or
+/// the file, and why this build must not use it.
+fn read_pairs(path: PathBuf) -> Result<Vec<(Node, Cached)>, (PathBuf, StoreError)> {
+    match crate::statefile::read_checked(&path) {
+        Ok(None) => Ok(Vec::new()),
+        Ok(Some(text)) => serde_json::from_str(&text).map_err(|e| (path, FORMAT.refusal(&text, e))),
+        Err(e) => Err((path, StoreError::Refused(e))),
+    }
+}
+
 /// Load the persisted explanation cache from this project's derived store,
 /// telling "there is none yet" (an empty cache) from "there is one this build
-/// must not use": a file that is not plain, is over the state-file read cap,
-/// or is not a cache this build understands — a damaged file, or one a newer
-/// clew wrote with a kind of node this one does not know. Such a file holds
-/// summaries somebody paid for, so it is reported and never overwritten
-/// ([`edit`] refuses to write over it).
+/// must not use", which names the file and says why: one that is not plain,
+/// is over the state-file read cap, or is not a cache this build understands
+/// — a damaged file, or a newer clew's. Such a file holds summaries somebody
+/// paid for, so it is reported and never overwritten ([`edit`] refuses to
+/// write over it).
 ///
 /// The containment filter stays even though the store is clew's own: nodes
 /// carry absolute paths, and an entry left over from a moved or renamed
 /// project would otherwise make a FIND result or a source chip open a file
 /// outside it.
-pub fn load_checked(store: &Path, root: &Path) -> Result<Cache, crate::statefile::StoreError> {
-    use crate::statefile::StoreError;
-    let text = match crate::statefile::read_checked(&cache_path(store)) {
-        Ok(None) => return Ok(Cache::new()),
-        Ok(Some(text)) => text,
-        Err(e) => return Err(StoreError::Refused(e)),
-    };
-    let mut pairs = serde_json::from_str::<Vec<(Node, Cached)>>(&text)
-        .map_err(|e| StoreError::Unparseable(e.to_string()))?;
+pub fn load_checked(store: &Path, root: &Path) -> Result<Cache, (PathBuf, StoreError)> {
+    let mut pairs = read_pairs(cache_path(store))?;
     // The types' summaries, from their own file beside it: held to the
     // same rule — one this build cannot use is reported, and nothing is
     // written over either file.
-    match crate::statefile::read_checked(&types_path(store)) {
-        Ok(None) => {}
-        Ok(Some(text)) => pairs.extend(
-            serde_json::from_str::<Vec<(Node, Cached)>>(&text)
-                .map_err(|e| StoreError::Unparseable(e.to_string()))?,
-        ),
-        Err(e) => return Err(StoreError::Refused(e)),
-    }
+    pairs.extend(read_pairs(types_path(store))?);
     Ok(pairs
         .into_iter()
         .filter(|(n, _)| crate::statefile::safe_abs_under(root, n.path()))
@@ -1231,10 +1234,10 @@ pub fn load_checked(store: &Path, root: &Path) -> Result<Cache, crate::statefile
 /// [`load_checked`] for a caller that only READS the cache (the Ask agent):
 /// a file it cannot use reads as empty, and says why on stderr.
 pub fn load(store: &Path, root: &Path) -> Cache {
-    load_checked(store, root).unwrap_or_else(|e| {
+    load_checked(store, root).unwrap_or_else(|(path, e)| {
         eprintln!(
             "clew: the explanation cache {} {e}; not used",
-            cache_path(store).display()
+            path.display()
         );
         Cache::new()
     })
@@ -1349,11 +1352,11 @@ static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// squats on the lock's name).
 ///
 /// So is a file this build cannot use ([`load_checked`]): over the read cap,
-/// not a plain file, or not understood (a newer clew's node kind). It used to
-/// read as empty, and the write then replaced every summary in it with this
-/// one change. It is left untouched instead; the change is applied to an
-/// empty cache, so the caller still adopts its own entries, and the `Err`
-/// says why nothing was saved.
+/// not a plain file, damaged, or a newer clew's. It used to read as empty,
+/// and the write then replaced every summary in it with this one change. It
+/// is left untouched instead; the change is applied to an empty cache, so
+/// the caller still adopts its own entries, and the `Err` says why nothing
+/// was saved.
 ///
 /// Saved, the `Ok` is how many entries the written file left out to fit its
 /// size cap ([`save`]): kept in the returned cache, not on disk.
@@ -1374,13 +1377,10 @@ pub fn edit(
             let saved = locked.and_then(|_held| save(store, &merged));
             (merged, saved)
         }
-        Err(e) => {
+        Err((_, why)) => {
             let mut merged = Cache::new();
             change(&mut merged);
-            let refused = std::io::Error::other(format!(
-                "explain.json {e}. It was left untouched, not overwritten"
-            ));
-            (merged, Err(refused))
+            (merged, Err(why.into()))
         }
     }
 }
@@ -5004,7 +5004,7 @@ end N
         std::fs::write(types_path(&store), b"[[{\"Newer\":1},{}]]").unwrap();
         assert!(matches!(
             load_checked(&store, &root),
-            Err(crate::statefile::StoreError::Unparseable(_))
+            Err((path, StoreError::Unparseable(_))) if path == types_path(&store)
         ));
         let kept = read(cache_path(&store));
         let (merged, saved) = edit(&store, &root, |disk| {
@@ -7493,11 +7493,12 @@ end N
         );
     }
 
-    /// A cache this build cannot use — a newer clew's node kind, or a file
-    /// past the read cap — used to load as empty, after which the next
-    /// `edit` wrote the one change over every billed summary in it. It is
-    /// now reported by `load_checked` and left byte-for-byte as it was, while
-    /// the caller still gets its own change back.
+    /// A cache this build cannot use — a newer clew's, a node of a kind it
+    /// does not know, or a file past the read cap — used to load as empty,
+    /// after which the next `edit` wrote the one change over every billed
+    /// summary in it. It is now reported by `load_checked` and left
+    /// byte-for-byte as it was, while the caller still gets its own change
+    /// back.
     #[test]
     fn a_cache_this_build_cannot_read_is_never_overwritten() {
         let root = PathBuf::from("/p");
@@ -7505,23 +7506,30 @@ end N
             disk.insert(fnode("/p/src/b.rs", "g"), cached("B"));
         };
 
-        // Written by a newer clew: a node kind this build does not know.
+        // A newer clew's, which its number says; and one with a node of a
+        // kind this build does not know, and no number to say whose it is.
         let newer = crate::testutil::TempDir::new("explain-newer");
-        let text =
-            r#"[[{"Symbol":{"file":"/p/src/a.rs"}},{"summary":"paid for","prompt_hash":1}]]"#;
-        std::fs::write(newer.join("explain.json"), text).unwrap();
-        assert!(matches!(
-            load_checked(&newer, &root),
-            Err(crate::statefile::StoreError::Unparseable(_))
-        ));
-        let (merged, saved) = edit(&newer, &root, change);
-        let err = saved.expect_err("nothing may be written over it");
-        assert!(err.to_string().contains("left untouched"), "{err}");
-        assert_eq!(merged.len(), 1, "the caller keeps its own change");
-        assert_eq!(
-            std::fs::read_to_string(newer.join("explain.json")).unwrap(),
-            text
-        );
+        for (text, said) in [
+            (
+                r#"{"format":2,"nodes":[{"symbol":"/p/src/a.rs","summary":"paid for"}]}"#,
+                "the file was written by a newer Clew. It was left untouched",
+            ),
+            (
+                r#"[[{"Symbol":{"file":"/p/src/a.rs"}},{"summary":"paid for","prompt_hash":1}]]"#,
+                "the file cannot be parsed: unknown variant `Symbol`",
+            ),
+        ] {
+            std::fs::write(newer.join("explain.json"), text).unwrap();
+            assert!(load_checked(&newer, &root).is_err());
+            let (merged, saved) = edit(&newer, &root, change);
+            let err = saved.expect_err("nothing may be written over it");
+            assert!(err.to_string().starts_with(said), "{err}");
+            assert_eq!(merged.len(), 1, "the caller keeps its own change");
+            assert_eq!(
+                std::fs::read_to_string(newer.join("explain.json")).unwrap(),
+                text
+            );
+        }
 
         // Past the read cap (sparse, so this costs no disk).
         let big = crate::testutil::TempDir::new("explain-over-cap");
@@ -7530,7 +7538,7 @@ end N
         drop(file);
         assert!(matches!(
             load_checked(&big, &root),
-            Err(crate::statefile::StoreError::Refused(_))
+            Err((_, StoreError::Refused(_)))
         ));
         let (merged, saved) = edit(&big, &root, change);
         assert!(saved.is_err());

@@ -1,0 +1,16 @@
+[
+  [
+    {
+      "Type": {
+        "file": "/p/shop/src/cart.rs",
+        "name": "Cart",
+        "ordinal": 0
+      }
+    },
+    {
+      "detail": null,
+      "prompt_hash": 7,
+      "summary": "What is bought."
+    }
+  ]
+]

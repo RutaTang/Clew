@@ -44,7 +44,7 @@ pub(crate) use graph::{
 };
 mod ai;
 pub(crate) use ai::{
-    aloud, archhow, fakerun, formula, overview, render, richmd, roadplan, walkthrough,
+    aloud, archhow, fakerun, formula, levels, overview, render, richmd, roadplan, walkthrough,
 };
 mod session;
 pub(crate) use session::{bookmarks, cache, finder, history, notes, reading};

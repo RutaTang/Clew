@@ -286,7 +286,7 @@ vec![Range::new("P/E", 20.1, (12.0, 48.5), |v| format!("{v:.1}"))]
 - `host::progress(done, total)`: how far a command has come, shown as a percentage in the status bar while it runs.
 - `host::language() -> String`: the language Clew speaks to the user in (`en`, `zh`, `fr`, `ja`, `ko`). A page is drawn as the plugin writes it, so write it in this one where you can, else in English.
 - `settings::on(id) -> bool`, `settings::number(id) -> i64`, `settings::text(id) -> String`: what the user set the plugin's settings to (see Settings below).
-- `host::load(key) -> Option<Vec<u8>>`, `host::save(key, &bytes) -> Result<(), String>`: a store of the plugin's own, 8 MB in all, kept between runs.
+- `host::load(key) -> Option<Vec<u8>>`, `host::save(key, &bytes) -> Result<(), String>`: a store of the plugin's own, 8 MB in all, kept between runs. For what the user would miss, use `Kept` (see Keeping data below).
 
 `project` needs `"read"`:
 
@@ -426,8 +426,34 @@ let hits = project::search(&Query::text(&tag))?;
 - Read a setting each time it is wanted. The plugin is told of no change; after one, Clew builds its sidebar views and graphs again.
 - A plugin may have 24 settings, a choice 2 to 24 choices, and a text 500 characters on one line. Do not add a setting nobody asked for.
 - Never ask for a password, a token or a key: settings are kept as plain text. A service's token is asked for by its `[[connection]]`.
-- Keep an `id` as it is from version to version: what the user set is kept by it. For what the plugin itself remembers, use `host::save`.
+- Keep an `id` as it is from version to version: what the user set is kept by it. For what the plugin itself remembers, see Keeping data.
 - An `id` names one plugin. Clew never installs a plugin over another one with its id, such as one you build over one from the plugin registry: give yours another id, or the user removes the other first.
+
+## Keeping data
+
+What a plugin saves outlives the version that saved it: the next version finds it, and so does an older one the user puts back. So give it a format with `Kept`, which saves the format's number with it:
+
+```rust
+use clew_plugin_sdk::Kept;
+
+/// The watchlist: a code on each line, and since the second format a tab and the name after it.
+const LIST: Kept = Kept { key: "list", steps: &[with_names] };
+
+fn with_names(old: Vec<u8>) -> Result<Vec<u8>, String> {
+    let old = String::from_utf8(old).map_err(|_| "it is not text")?;
+    Ok(old.lines().map(|code| format!("{code}\t\n")).collect::<String>().into_bytes())
+}
+
+let list = LIST.load()?.unwrap_or_default();   // Ok(None) where nothing was saved
+LIST.save(&list)?;
+```
+
+- `steps` is empty in the first version: `Kept { key: "list", steps: &[] }`. When a version needs to save something the one before it could not read, add the step that turns the old bytes into the new, at the end. Never change a step or take one out: somebody still has data from before it.
+- What was saved with `host::save` counts as the first format, so a plugin can take up `Kept` later, under the same key.
+- `load` and `save` both fail where a later version of the plugin saved the data. Say so, show what you can without it, and leave it.
+- `load` also fails where a step does. `save` would then replace what could not be read, so do it only when the user asks to start again.
+- What can be fetched again needs no steps. Use another key for the new kind (`"prices-2"`), and empty the old one: `host::save("prices", &[])`.
+- The data is the user's, not a project's: it is the same in every project, in `plugins/data/<id>/` of Clew's own folder. Updating the plugin keeps it and removing the plugin deletes it. Do not ask the user to edit it there.
 
 ## Limits
 

@@ -60,8 +60,9 @@ pub use bindings::clew::plugin::types::{
 };
 
 /// What every plugin may use: its log, the status bar's progress, the
-/// language to write in, and a small store of its own kept between runs.
-/// None of it needs a permission.
+/// language to write in, and a small store of its own kept between runs
+/// ([`Kept`] gives what is in it a format). None of it needs a
+/// permission.
 pub mod host {
     pub use crate::bindings::clew::plugin::host::{language, load, log, progress, save};
 
@@ -202,6 +203,89 @@ impl net::Response {
     /// Whether the service did what it was asked: a status of 200 to 299.
     pub fn ok(&self) -> bool {
         (200..300).contains(&self.status)
+    }
+}
+
+/// Something the plugin keeps between runs, in a format a later version may
+/// change: the format's number is saved with it.
+///
+/// A later version reads what any earlier one saved, brought along by the
+/// steps between them. An earlier one leaves what a later one saved alone:
+/// [`Kept::load`] and [`Kept::save`] both fail there.
+///
+/// ```ignore
+/// /// The watchlist: a code on each line, and since the second format a
+/// /// tab and the name after it.
+/// const LIST: Kept = Kept { key: "list", steps: &[with_names] };
+///
+/// let list = LIST.load()?.unwrap_or_default();
+/// LIST.save(&list)?;
+/// ```
+pub struct Kept {
+    /// The key it is kept by, as [`host::save`] takes it. What that saved
+    /// there is of the first format.
+    pub key: &'static str,
+    /// From the first format to the second, from that to the third, and so
+    /// on: none to begin with, one more each time the format changes, and
+    /// none ever taken out.
+    pub steps: &'static [Step],
+}
+
+/// What turns what was saved in one format into the next one's, or says why
+/// it cannot.
+pub type Step = fn(Vec<u8>) -> Result<Vec<u8>, String>;
+
+/// How what is saved in a format after the first begins; its number and the
+/// line's end follow.
+const FORMAT: &[u8] = b"clew-format ";
+
+impl Kept {
+    /// What is kept, in this version's format; `None` where nothing was
+    /// saved.
+    pub fn load(&self) -> Result<Option<Vec<u8>>, String> {
+        let Some(mut kept) = host::load(self.key) else {
+            return Ok(None);
+        };
+        let (format, at) = self.format_of(&kept)?;
+        kept.drain(..at);
+        for step in &self.steps[format - 1..] {
+            kept = step(kept).map_err(|why| format!("\"{}\" cannot be read: {why}", self.key))?;
+        }
+        Ok(Some(kept))
+    }
+
+    /// Keep `bytes`, in this version's format, in place of what was.
+    pub fn save(&self, bytes: &[u8]) -> Result<(), String> {
+        if let Some(saved) = host::load(self.key) {
+            self.format_of(&saved)?;
+        }
+        let format = self.steps.len() + 1;
+        // The first is saved as it is, as by a version without this.
+        if format == 1 && !bytes.starts_with(FORMAT) {
+            return host::save(self.key, bytes);
+        }
+        let mut saved = FORMAT.to_vec();
+        saved.extend_from_slice(format!("{format}\n").as_bytes());
+        saved.extend_from_slice(bytes);
+        host::save(self.key, &saved)
+    }
+
+    /// The number of the format `saved` is in, and where what is kept
+    /// begins; a later one than this version's is refused.
+    fn format_of(&self, saved: &[u8]) -> Result<(usize, usize), String> {
+        let numbered = saved.strip_prefix(FORMAT).and_then(|rest| {
+            let end = rest.iter().position(|b| *b == b'\n')?;
+            let format: usize = core::str::from_utf8(&rest[..end]).ok()?.parse().ok()?;
+            (format > 0).then_some((format, FORMAT.len() + end + 1))
+        });
+        let (format, at) = numbered.unwrap_or((1, 0));
+        if format > self.steps.len() + 1 {
+            return Err(format!(
+                "\"{}\" was saved by a later version of this plugin",
+                self.key
+            ));
+        }
+        Ok((format, at))
     }
 }
 

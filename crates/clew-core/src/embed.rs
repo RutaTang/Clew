@@ -29,6 +29,8 @@ use std::time::Duration;
 
 use crate::explain::Node;
 use crate::incremental::{Version, content_hash};
+use crate::kept::Format;
+use crate::statefile::StoreError;
 
 /// Reduced dimensionality — text-embedding-3-* supports `dimensions`; 512 keeps
 /// quality high while cutting the index to a third of the full 1536.
@@ -854,6 +856,8 @@ fn uniform_dims(entries: &mut Vec<Entry>) -> usize {
 #[derive(serde::Deserialize)]
 struct Stored {
     #[serde(default)]
+    format: u64,
+    #[serde(default)]
     model: String,
     /// `#[serde(default)]` keeps indexes written before this field readable.
     /// They read back as `""`, which matches no real endpoint, so they are
@@ -868,9 +872,39 @@ struct Stored {
 /// vector in the index.
 #[derive(serde::Serialize)]
 struct StoredRef<'a> {
+    format: u64,
     model: &'a str,
     base_url: &'a str,
     entries: &'a [Entry],
+}
+
+/// The format of both indexes. They are read straight into their types, as
+/// large as they are, so nothing is carried over to another
+/// ([`crate::kept::carry`]).
+const FORMAT: Format = Format::numbered_in("format");
+
+/// Why a stored index that EXISTS was not used.
+#[derive(Debug)]
+pub enum Unused {
+    /// A later clew wrote it, its vectors paid for: nothing is written over
+    /// it.
+    Newer(PathBuf, StoreError),
+    /// It cannot be read, for the reason given: the next build takes its
+    /// place.
+    Unread(String),
+}
+
+impl std::fmt::Display for Unused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unused::Newer(path, _) => write!(
+                f,
+                "the semantic index {} was written by a newer Clew, so it was ignored",
+                path.display()
+            ),
+            Unused::Unread(why) => f.write_str(why),
+        }
+    }
 }
 
 /// The index of a service's vectors in a store.
@@ -902,13 +936,14 @@ pub fn load(store: &Path, root: &Path) -> Index {
     index
 }
 
-/// [`load`], also saying why a stored index that EXISTS was not used: not a
-/// plain file, over the state-file read cap, or unreadable. A caller that can
-/// show it should: without it, an index that is silently refused is rebuilt —
-/// and re-billed — at every project open with nothing but a stderr line to
-/// say why. An index from another embedding space is NOT a problem; it is the
-/// expected result of a config change, and reads as absent.
-pub fn load_checked(store: &Path, root: &Path) -> (Index, Option<String>) {
+/// [`load`], also saying why a stored index that EXISTS was not used: a later
+/// clew's, not a plain file, over the state-file read cap, or unreadable. A
+/// caller that can show it should: without it, an index that is silently
+/// refused is rebuilt — and re-billed — at every project open with nothing
+/// but a stderr line to say why. An index from another embedding space is NOT
+/// a problem; it is the expected result of a config change, and reads as
+/// absent.
+pub fn load_checked(store: &Path, root: &Path) -> (Index, Option<Unused>) {
     load_in(store, root, Some(&stored_space()))
 }
 
@@ -939,19 +974,23 @@ pub fn load_for(store: &Path, root: &Path, cfg: Option<&Config>) -> Index {
 
 /// [`load_for`] against an explicit space (`None`: nothing can match), with
 /// the reason a stored index that exists was refused (see [`load_checked`]).
-fn load_in(store: &Path, root: &Path, space: Option<&Space>) -> (Index, Option<String>) {
+fn load_in(store: &Path, root: &Path, space: Option<&Space>) -> (Index, Option<Unused>) {
     let path = index_path(store, space.unwrap_or(&Space::default()));
     let Some(text) = crate::statefile::read(&path) else {
-        return (Index::default(), index_problem(&path));
+        return (Index::default(), index_problem(&path).map(Unused::Unread));
     };
     let stored = match serde_json::from_str::<Stored>(&text) {
-        Ok(stored) => stored,
-        Err(e) => {
-            let problem = format!(
-                "the semantic index {} is unreadable ({e}) and will be rebuilt",
-                path.display()
-            );
-            return (Index::default(), Some(problem));
+        Ok(stored) if stored.format <= FORMAT.number() => stored,
+        read => {
+            let e = read.err().map(|e| e.to_string()).unwrap_or_default();
+            let unused = match FORMAT.refusal(&text, &e) {
+                later @ StoreError::NewerSchema { .. } => Unused::Newer(path, later),
+                _ => Unused::Unread(format!(
+                    "the semantic index {} is unreadable ({e}) and will be rebuilt",
+                    path.display()
+                )),
+            };
+            return (Index::default(), Some(unused));
         }
     };
     if !space.is_some_and(|s| s.model == stored.model && s.base_url == stored.base_url) {
@@ -1030,6 +1069,7 @@ fn save_capped(store: &Path, index: &Index, cap: u64) -> std::io::Result<usize> 
     let mut keep = index.entries.len();
     loop {
         let stored = StoredRef {
+            format: FORMAT.number(),
             model: &index.model,
             base_url: &index.base_url,
             entries: &index.entries[..keep],
@@ -1093,9 +1133,9 @@ static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 ///
 /// The read-merge-write runs under the store's file lock
 /// ([`crate::statefile::lock`]), so a second clew process cannot slip a write
-/// in between. When the lock cannot be taken the merge is still computed from
-/// a fresh read and returned — the vectors were paid for — but NOTHING is
-/// written, and the `Err` says why.
+/// in between. When the lock cannot be taken, or a later clew's index is
+/// there, the merge is still returned — the vectors were paid for — but
+/// NOTHING is written, and the `Err` says why.
 pub fn merge_built(store: &Path, root: &Path, built: &Index) -> (Index, std::io::Result<()>) {
     let (merged, saved) = merge_capped(store, root, built, crate::statefile::MAX_STATE_BYTES);
     (merged, saved.map(|_| ()))
@@ -1120,7 +1160,7 @@ fn merge_capped(
     let locked = crate::statefile::lock(&store.join(INDEX_FILE))
         .map_err(|e| std::io::Error::new(e.kind(), format!("could not lock embeddings.json: {e}")));
     let (stored, problem) = load_in(store, root, Some(&built.space()));
-    if let Some(problem) = problem {
+    if let Some(problem) = &problem {
         eprintln!("clew: {problem}");
     }
     let dims = built.dims();
@@ -1154,7 +1194,10 @@ fn merge_capped(
         entries,
     };
     // Held (when it was taken) until the write is done.
-    let saved = locked.and_then(|_held| save_capped(store, &merged, cap));
+    let saved = match problem {
+        Some(Unused::Newer(_, why)) => Err(why.into()),
+        _ => locked.and_then(|_held| save_capped(store, &merged, cap)),
+    };
     (merged, saved)
 }
 
@@ -2387,13 +2430,13 @@ mod integrity_tests {
     fn a_refused_stored_index_is_reported_by_load_checked() {
         let dir = with_config("checked", "m");
         let root = PathBuf::from("/p");
-        assert_eq!(load_checked(&dir, &root).1, None, "absent");
+        assert!(load_checked(&dir, &root).1.is_none(), "absent");
 
         std::fs::write(index_path(&dir, &Space::default()), b"{ not json").unwrap();
         let (loaded, problem) = load_checked(&dir, &root);
         assert!(loaded.entries.is_empty());
         let problem = problem.expect("an unparseable file is a problem");
-        assert!(problem.contains("unreadable"), "{problem}");
+        assert!(problem.to_string().contains("unreadable"), "{problem}");
 
         save(
             &dir,
@@ -2402,7 +2445,7 @@ mod integrity_tests {
         .unwrap();
         let (loaded, problem) = load_checked(&dir, &root);
         assert!(loaded.entries.is_empty(), "foreign vectors are not loaded");
-        assert_eq!(problem, None, "a foreign space is not a problem");
+        assert!(problem.is_none(), "a foreign space is not a problem");
 
         save(
             &dir,
@@ -2410,13 +2453,48 @@ mod integrity_tests {
         )
         .unwrap();
         let (loaded, problem) = load_checked(&dir, &root);
-        assert_eq!(problem, None);
+        assert!(problem.is_none());
         assert_eq!(
             loaded.entries.len(),
             1,
             "its own space loads as `load` does"
         );
         assert_eq!(loaded.entries[0].node, load(&dir, &root).entries[0].node);
+    }
+
+    /// An index a later clew wrote — in a shape of its own, or with this one's
+    /// fields and another number — is said to be one, and a build here writes
+    /// nothing over it: its vectors were paid for.
+    #[test]
+    fn a_later_clews_index_is_never_overwritten() {
+        let dir = with_config("later", "m");
+        let root = PathBuf::from("/p");
+        let path = index_path(&dir, &Space::default());
+        for text in [
+            r#"{"format":2,"spaces":[{"model":"m","vectors":"AACAPw=="}]}"#,
+            r#"{"format":2,"model":"m","base_url":"","entries":[]}"#,
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let (loaded, unused) = load_checked(&dir, &root);
+            assert!(loaded.entries.is_empty());
+            assert!(
+                matches!(&unused, Some(Unused::Newer(at, _)) if *at == path),
+                "{unused:?}"
+            );
+            let built = index("m", DEFAULT_BASE_URL, vec![entry("f", vec![1.0])]);
+            let (merged, saved) = merge_built(&dir, &root, &built);
+            assert_eq!(merged.entries.len(), 1, "for the session");
+            assert!(crate::statefile::is_refusal(&saved.unwrap_err()));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        // This clew's own says its number; one without is the first format.
+        std::fs::remove_file(&path).unwrap();
+        let mine = index("m", DEFAULT_BASE_URL, vec![entry("f", vec![1.0])]);
+        save(&dir, &mine).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(r#"{"format":1,"#), "{text}");
+        std::fs::write(&path, text.replacen(r#""format":1,"#, "", 1)).unwrap();
+        assert_eq!(load(&dir, &root).entries.len(), 1);
     }
 
     /// Fresh entries come first in a merge, so a cut drops stored-only ones.

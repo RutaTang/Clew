@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::kept::{self, Format, Held};
+use crate::statefile::StoreError;
+
 /// On-disk shape of `<data_root>/trust.toml`.
 ///
 /// `Clone` so a caller can hand a snapshot to a background thread (staging a
@@ -52,6 +55,15 @@ fn trust_path() -> Option<PathBuf> {
 /// larger is not a file clew wrote.
 const MAX_TRUST_BYTES: u64 = 16 * 1024 * 1024;
 
+/// How `trust.toml` is kept. A new kind of consent is a new format: an
+/// earlier clew that forgets a project ([`Trust::forget_root`]) could not
+/// take back one it has no name for.
+const FORMAT: Format = Format {
+    max_bytes: MAX_TRUST_BYTES,
+    toml: true,
+    ..Format::numbered_in("format")
+};
+
 /// Serializes [`Trust::update`] within this process (multi-window).
 static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -81,15 +93,12 @@ impl Trust {
     }
 
     /// The record as it is on disk: `Ok(empty)` when there is no file yet,
-    /// `Err` when there is one that cannot be read or parsed.
-    pub fn load_checked() -> Result<Trust, String> {
-        let path = trust_path().ok_or("no data directory")?;
-        match crate::statefile::read_capped_checked(&path, MAX_TRUST_BYTES) {
-            Ok(None) => Ok(Trust::default()),
-            Ok(Some(text)) => toml::from_str(&text)
-                .map_err(|e| format!("{} is not valid TOML: {e}", path.display())),
-            Err(e) => Err(format!("{} cannot be read: {e}", path.display())),
-        }
+    /// and the file with why not when there is one that cannot be read or
+    /// parsed, or that a newer clew wrote.
+    pub fn load_checked() -> Result<Trust, (PathBuf, StoreError)> {
+        trust_path().map_or(Ok(Trust::default()), |path| {
+            kept::read_or_default(path, &FORMAT)
+        })
     }
 
     /// Apply `change` to the record and persist it — re-reading what is on
@@ -104,11 +113,10 @@ impl Trust {
     /// here makes concurrent windows (and separate clew processes) additive
     /// instead of last-writer-wins.
     ///
-    /// A `trust.toml` that exists but cannot be read or parsed is an ERROR,
-    /// never an empty record: writing "empty + this change" over it would
-    /// silently drop every root and approval it holds (the same rule
-    /// `globalconfig` follows for `config.toml`). The bytes stay for the user
-    /// to fix.
+    /// A `trust.toml` that exists but cannot be used is an ERROR, never an
+    /// empty record: writing "empty + this change" over it would silently
+    /// drop every root and approval it holds (the rule of every file clew
+    /// keeps, [`kept`]). The bytes stay for the user to fix.
     pub fn update<F>(&mut self, change: F) -> Result<(), String>
     where
         F: FnOnce(&mut Trust),
@@ -127,12 +135,12 @@ impl Trust {
         // running alongside is excluded too.
         let _exclusive = crate::statefile::lock_named(&path, "trust.toml.lock")
             .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
-        let mut fresh = Trust::load_checked()?;
+        let held = kept::read(&path, &FORMAT).map_err(|e| e.at(&path))?;
+        let (mut fresh, original) = Held::<Trust>::parts(held);
         change(&mut fresh);
-        let text = toml::to_string(&fresh).map_err(|e| e.to_string())?;
         // Atomic (temp + rename): a torn write here loses every recorded
         // consent at once, and the user is asked to re-approve everything.
-        crate::statefile::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+        kept::write(&path, &fresh, original.as_ref(), &FORMAT).map_err(|e| e.to_string())?;
         *self = fresh;
         Ok(())
     }
@@ -1690,7 +1698,7 @@ mod staging_tests {
             let err = t
                 .update(|t| t.trust_root(None, Path::new("/b")))
                 .expect_err("an update over an unparseable record must refuse");
-            assert!(err.contains("not valid TOML"), "{err}");
+            assert!(err.contains("cannot be parsed"), "{err}");
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
                 broken,

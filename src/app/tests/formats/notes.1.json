@@ -1,0 +1,14 @@
+[
+  {
+    "rel": "src/cart.rs",
+    "symbol": "total",
+    "text": "",
+    "understood": true
+  },
+  {
+    "rel": "src/cart.rs",
+    "symbol": "Cart",
+    "text": "Who empties it?",
+    "understood": false
+  }
+]

@@ -1,0 +1,33 @@
+{
+  "current": 2,
+  "nodes": [
+    {
+      "children": [
+        1,
+        2
+      ],
+      "label": "main",
+      "line": 12,
+      "parent": null,
+      "preferred": 2,
+      "rel": "src/main.rs"
+    },
+    {
+      "children": [],
+      "label": "total",
+      "line": 40,
+      "parent": 0,
+      "preferred": null,
+      "rel": "src/cart.rs"
+    },
+    {
+      "children": [],
+      "label": null,
+      "line": null,
+      "parent": 0,
+      "preferred": null,
+      "rel": "README.md"
+    }
+  ],
+  "schema_version": 1
+}
