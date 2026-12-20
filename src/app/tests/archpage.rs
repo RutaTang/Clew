@@ -1714,6 +1714,7 @@ fn probe_the_graph_pages_with_nothing() {
     app.show_left_sidebar = true;
     app.show_right_panel = true;
     for (tab, name) in [
+        (SidebarTab::Outline, "10-tab-outline"),
         (SidebarTab::Progress, "10-tab-progress"),
         (SidebarTab::Trail, "11-tab-trail"),
         (SidebarTab::Calls, "12-tab-calls"),

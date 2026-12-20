@@ -250,6 +250,14 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         .at(PRICING, "def total(", "total"),
         TutStep::new(
             C::FindYourWay,
+            tr!("Its Outline"),
+            tr!("Every class and function in the file, in order. Click one to go there."),
+            Anchor::Sidebar,
+        )
+        .demo(tab(SidebarTab::Outline))
+        .at(PRICING, "def total(", "total"),
+        TutStep::new(
+            C::FindYourWay,
             tr!("Search the Project"),
             tr!("Search every file for a word or a pattern, such as TAX_RATE."),
             Anchor::Sidebar,
@@ -271,8 +279,8 @@ pub(crate) fn steps(app: &App) -> Vec<TutStep> {
         .demo(tab(SidebarTab::Walk)),
         TutStep::new(
             C::FindYourWay,
-            tr!("Its Outline, and Your Progress"),
-            tr!("Every function and class in the file. Tick the ones you've understood, and see how far you are through the project."),
+            tr!("Your Progress"),
+            tr!("Tick each function and class you've understood, and see how far you are through the project."),
             Anchor::Sidebar,
         )
         .demo(tab(SidebarTab::Progress)),

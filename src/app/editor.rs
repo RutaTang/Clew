@@ -396,7 +396,7 @@ impl App {
                 v.page_to_name(&name);
             }
             let x = self.across_to_caret(pane);
-            let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x, y });
+            let scroll = self.scroll_to_line(pane, AbsoluteOffset { x, y }, line);
             return self.follow_caret(scroll);
         }
         self.proj.heading_next = heading;
@@ -1124,6 +1124,30 @@ impl App {
         body + outputs + 14.0
     }
 
+    /// Scroll `pane` to `offset`, which is where `line` (from 1) of it is —
+    /// or, of a notebook's cells, a guess: how tall each is, is known only
+    /// where they are drawn. So there on to the cell.
+    fn scroll_to_line(
+        &self,
+        pane: usize,
+        offset: AbsoluteOffset,
+        line: Option<usize>,
+    ) -> Task<Message> {
+        let scrolled = operation::scroll_to(ui::code_scroll_id(pane), offset);
+        let cells = self.proj.panes[pane].as_ref().and_then(|v| v.shows_cells());
+        match cells.zip(line) {
+            Some((doc, line)) => {
+                let cell = doc.cell_at(line);
+                scrolled.chain(ui::scroll_page_to(
+                    ui::code_scroll_id(pane),
+                    cell,
+                    -ui::OVER,
+                ))
+            }
+            None => scrolled,
+        }
+    }
+
     /// Estimated scroll offset that brings the cell containing projection
     /// `line` near the top of the notebook view.
     pub(crate) fn estimate_notebook_offset(
@@ -1132,11 +1156,7 @@ impl App {
         line: usize,
         line_height: f32,
     ) -> f32 {
-        let target = doc
-            .cells
-            .iter()
-            .rposition(|c| c.proj_line <= line)
-            .unwrap_or(0);
+        let target = doc.cell_at(line);
         let y: f32 = doc
             .cells
             .iter()
@@ -1285,10 +1305,14 @@ impl App {
                 }
             }
             v.target_line = target;
+            if let Some(line) = target.filter(|_| !refresh) {
+                v.caret = Some((line.saturating_sub(1), 0));
+                v.page.at_caret = true;
+            }
             // The cell view has variable-height cells, so a goto scrolls to an
-            // estimate of the target cell's offset; the highlight ring on the
-            // cell (drawn by the view for `target_line`) does the precise
-            // pointing. A refresh keeps the reader where they were instead.
+            // estimate of the target cell's offset, and from there to the cell
+            // (`scroll_to_line`). A refresh keeps the reader where they were
+            // instead.
             let y = if refresh {
                 v.scroll_y
             } else {
@@ -1305,10 +1329,8 @@ impl App {
             };
             v.scroll_y = y;
             self.proj.panes[pane] = Some(v);
-            tasks.push(operation::scroll_to(
-                ui::code_scroll_id(pane),
-                AbsoluteOffset { x: 0.0, y },
-            ));
+            let gone_to = target.filter(|_| !refresh);
+            tasks.push(self.scroll_to_line(pane, AbsoluteOffset { x: 0.0, y }, gone_to));
         }
         // The projection's hash stands in for the notebook's bytes — local
         // only, for the reason given in `apply_file_content`.
@@ -2031,11 +2053,13 @@ impl App {
     }
 
     pub(crate) fn on_outline_jump(&mut self, line: usize) -> Task<Message> {
-        let Some(abs) = self.active_viewer().map(|v| v.abs.clone()) else {
+        let Some(v) = self.active_viewer() else {
             return Task::none();
         };
-        // Cmd+click an outline symbol explains it; a plain click jumps.
-        if self.modifiers.command() {
+        let abs = v.abs.clone();
+        // Cmd+click an outline symbol explains it; a plain click jumps. A
+        // heading or a key is no symbol, and the file it is in was explained.
+        if self.modifiers.command() && v.lang_key.is_some_and(highlight::is_code) {
             self.explain_symbol_at(abs, line)
         } else {
             self.open_file(abs, Some(line), true)
@@ -2398,8 +2422,9 @@ impl App {
         }
         if let Some(doc) = v.shows_cells().cloned() {
             // Notebook: the view can't paint per-match highlights, so point at
-            // the owning cell instead — estimated scroll plus the target ring.
+            // the owning cell instead — scrolled to, with the target ring.
             v.target_line = Some(line + 1);
+            v.page.at_caret = true;
             v.scroll_y =
                 Self::estimate_notebook_offset(&doc, &v.nb_expanded, line + 1, line_height);
         } else {
@@ -2413,7 +2438,7 @@ impl App {
         let y = v.scroll_y;
         self.reader_moved_caret(pane);
         let x = self.across_to_caret(pane);
-        let scroll = operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x, y });
+        let scroll = self.scroll_to_line(pane, AbsoluteOffset { x, y }, Some(line + 1));
         self.follow_caret(scroll)
     }
 
@@ -2899,6 +2924,8 @@ impl App {
                 Task::none()
             }
             EditorMsg::PageMade { abs, of, page } => self.on_page_made(&abs, &of, &page),
+            // (What shows where it is read is drawn again.)
+            EditorMsg::PageRead(_) => Task::none(),
             EditorMsg::PagePressed { pane, item } => self.on_page_pressed(pane, item),
             EditorMsg::PageLink { pane, url } => self.on_page_link(pane, url),
             EditorMsg::ToggleMarkdownSource(pane) => {

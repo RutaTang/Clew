@@ -1,6 +1,6 @@
-//! The blocks of a page where they are: which of them are in view, told as
-//! they are drawn ([`spot`]), and the page scrolled to one of them
-//! ([`scroll_page_to`]).
+//! The blocks of a page where they are, and a notebook's cells: which of
+//! them are in view, told at each frame and as they are drawn ([`spot`]),
+//! and the page scrolled to one of them ([`scroll_page_to`]).
 
 use std::cell::Cell;
 
@@ -10,10 +10,11 @@ use iced::advanced::widget::operation::{Operation, Outcome};
 use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, mouse, overlay, renderer};
 use iced::widget::Id;
-use iced::{Element, Event, Length, Rectangle, Size, Task, Vector, border};
+use iced::{Element, Event, Length, Rectangle, Size, Task, Vector, border, window};
 
 use super::theme;
 use crate::editor::mddoc::Seen;
+use crate::editor::viewer::read_at;
 
 /// How far under the top of the view a block may begin and be the one read
 /// there: the page's margin, and a little more.
@@ -36,16 +37,18 @@ pub(crate) struct InPane<'a> {
     pub gone_to: Option<usize>,
 }
 
-/// `content`, block `item` of the page in `pane`: `pressed` is published as
-/// it is pressed, where nothing in it takes the press.
+/// `content`, block `item` of the page in `pane`, or its `last`: `pressed` is
+/// published as it is pressed, where nothing in it takes the press.
 pub(super) fn spot<'a, Message: Clone + 'a>(
     item: usize,
+    last: bool,
     pane: InPane<'a>,
-    pressed: Message,
+    pressed: Option<Message>,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     Element::new(Spot {
         item,
+        last,
         pane,
         pressed,
         content: content.into(),
@@ -55,9 +58,47 @@ pub(super) fn spot<'a, Message: Clone + 'a>(
 /// See [`spot`].
 struct Spot<'a, Message> {
     item: usize,
+    last: bool,
     pane: InPane<'a>,
-    pressed: Message,
+    pressed: Option<Message>,
     content: Element<'a, Message>,
+}
+
+impl<Message> Spot<'_, Message> {
+    /// Note that it is at `bounds` of a page that has `viewport` in view.
+    /// The blocks are met in their order — at a frame all of them, drawn
+    /// those in view — so of those that begin by a height the last met is
+    /// the one there.
+    fn note(&self, bounds: Rectangle, viewport: &Rectangle) {
+        let mut seen = self.pane.seen.get();
+        if bounds.y <= viewport.y + UNDER_TOP {
+            seen.top = self.item;
+            seen.into = viewport.y - bounds.y;
+        }
+        if bounds.y <= viewport.y + viewport.height / 3.0 {
+            seen.third = self.item;
+        }
+        if self.item == 0 {
+            seen.begins = bounds.y;
+        }
+        // (Where it ends is known of the frame before.)
+        let scrolled = (viewport.y - seen.begins).max(0.0);
+        let left = match seen.ends > seen.begins {
+            true => (seen.ends - viewport.y - viewport.height).max(0.0),
+            false => f32::INFINITY,
+        };
+        let down = read_at(scrolled, scrolled + left, viewport.height);
+        if self.item == 0 || bounds.y <= viewport.y + down {
+            seen.read = self.item;
+        }
+        if self.last {
+            seen.ends = bounds.y + bounds.height;
+        }
+        if bounds.y < viewport.y + viewport.height {
+            seen.foot = self.item;
+        }
+        self.pane.seen.set(seen);
+    }
 }
 
 /// What a [`Spot`] says to an operation that looks for one.
@@ -108,19 +149,7 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Spot<'_, M
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        // (The blocks in view are drawn in their order, and no others.)
-        let mut seen = self.pane.seen.get();
-        if bounds.y <= viewport.y + UNDER_TOP {
-            seen.top = self.item;
-            seen.into = viewport.y - bounds.y;
-        }
-        if bounds.y <= viewport.y + viewport.height / 3.0 {
-            seen.third = self.item;
-        }
-        if bounds.y < viewport.y + viewport.height {
-            seen.foot = self.item;
-        }
-        self.pane.seen.set(seen);
+        self.note(bounds, viewport);
         if self.pane.gone_to == Some(self.item) {
             renderer.fill_quad(
                 renderer::Quad {
@@ -168,9 +197,16 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Spot<'_, M
         self.content.as_widget_mut().update(
             tree, event, layout, cursor, renderer, clipboard, shell, viewport,
         );
-        let pressed = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-        if *event == pressed && !shell.is_event_captured() && cursor.is_over(layout.bounds()) {
-            shell.publish(self.pressed.clone());
+        match (event, &self.pressed) {
+            (Event::Window(window::Event::RedrawRequested(_)), _) => {
+                self.note(layout.bounds(), viewport);
+            }
+            (Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)), Some(pressed))
+                if !shell.is_event_captured() && cursor.is_over(layout.bounds()) =>
+            {
+                shell.publish(pressed.clone());
+            }
+            _ => {}
         }
     }
 

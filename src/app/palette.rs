@@ -434,6 +434,7 @@ fn said_as(title: &str) -> &'static [&'static str] {
         "Debug" => &["Start Debugging"],
         "Value Flow" => &["Trace Value"],
         "Sidebar: History" => &["History"],
+        "Sidebar: Outline" => &["Table of Contents"],
         "Go to Top of File" => &[
             "Go to Top",
             "Scroll to Top",
@@ -1885,6 +1886,7 @@ impl App {
 fn sidebar_title(tab: SidebarTab) -> &'static str {
     match tab {
         SidebarTab::Files => tr_noop!("Sidebar: Files"),
+        SidebarTab::Outline => tr_noop!("Sidebar: Outline"),
         SidebarTab::Search => tr_noop!("Sidebar: Search Text"),
         SidebarTab::Semantic => tr_noop!("Sidebar: Semantic Search"),
         SidebarTab::Trail => tr_noop!("Sidebar: Reading Trail"),

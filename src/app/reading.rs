@@ -6,6 +6,7 @@
 //! Its messages, [`ReadingMsg`], arrive through `App::update_reading`.
 
 use crate::app::prelude::*;
+use crate::app::{OutlineEntry, outline_entries};
 use crate::*;
 
 /// Write one trail on the blocking pool (`history::save_text`: under the
@@ -118,17 +119,15 @@ fn outline_file(entries: &[index::SymbolEntry]) -> Option<OutlineFile> {
         })
         .collect();
     let keys = notes::note_keys(&symbols);
-    // What holds the symbol being placed, outermost first, as
-    // `outline_entries` keeps it.
+    let depths = outline_entries(&symbols, &[]).into_iter().map(|entry| {
+        let (OutlineEntry::Symbol { depth, .. } | OutlineEntry::Group { depth, .. }) = entry;
+        depth
+    });
+    // What holds the symbol being placed, outermost first.
     let mut holders: Vec<usize> = Vec::new();
     let mut listed = Vec::with_capacity(symbols.len());
-    for (at, (s, key)) in symbols.iter().zip(keys).enumerate() {
-        while holders
-            .last()
-            .is_some_and(|&holder| symbols[holder].end_line < s.line)
-        {
-            holders.pop();
-        }
+    for (at, ((s, key), depth)) in symbols.iter().zip(keys).zip(depths).enumerate() {
+        holders.truncate(depth);
         let holder = holders
             .iter()
             .rev()
@@ -143,13 +142,11 @@ fn outline_file(entries: &[index::SymbolEntry]) -> Option<OutlineFile> {
             kind: kind.to_string(),
             key,
             line: s.line,
-            depth: holders.len(),
+            depth,
             read_through: notes::is_read_through(&s.kind, &s.name),
             name: s.name.clone(),
         });
-        if !matches!(s.kind.as_str(), "cell" | "section") && s.end_line > s.line {
-            holders.push(at);
-        }
+        holders.push(at);
     }
     Some(OutlineFile {
         lower: rel.to_lowercase(),
@@ -920,6 +917,13 @@ impl App {
             }
             ReadingMsg::NotesLevel(level) => {
                 self.proj.notes_level = level;
+                Task::none()
+            }
+            ReadingMsg::OutlineSearch(query) => self.outline_search(query),
+            ReadingMsg::OutlineSubmitted => self.outline_submitted(),
+            ReadingMsg::OutlineGo(part) => self.outline_go(part),
+            ReadingMsg::OutlineScrolled(to) => {
+                self.outline_scrolled(to);
                 Task::none()
             }
             ReadingMsg::TrailSearch(query) => {

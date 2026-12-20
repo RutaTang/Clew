@@ -20,12 +20,12 @@ pub(crate) fn notebook_pane<'a>(
     doc: &'a crate::NotebookDoc,
 ) -> Element<'a, Message> {
     // The goto target (search hit / outline click) gets a highlight ring.
-    let target_cell = v.target_line.map(|line| {
-        doc.cells
-            .iter()
-            .rposition(|c| c.proj_line <= line)
-            .unwrap_or(0)
-    });
+    let target_cell = v.target_line.map(|line| doc.cell_at(line));
+    let read_in = super::spots::InPane {
+        pane,
+        seen: &v.page.seen,
+        gone_to: None,
+    };
     // A hairline between cells makes each cell's extent legible — markdown
     // cells flow freely, so spacing alone doesn't show where one ends.
     let mut cells: Vec<Element<'_, Message>> = Vec::new();
@@ -33,7 +33,9 @@ pub(crate) fn notebook_pane<'a>(
         if i > 0 {
             cells.push(hairline());
         }
-        cells.push(cell_view(app, pane, v, i, cell, target_cell == Some(i)));
+        let drawn = cell_view(app, pane, v, i, cell, target_cell == Some(i));
+        let last = i + 1 == doc.cells.len();
+        cells.push(super::spots::spot(i, last, read_in, None, drawn));
     }
 
     let body = scrollable(
@@ -60,7 +62,10 @@ pub(crate) fn notebook_pane<'a>(
     // output, python" in grey and, at its other end, the words that unfold
     // every output — now a glyph in the file's header, beside the choice
     // of cells or script ([`outputs_unfolded`]).
-    reader_scroll(body, reader_scroll_report(app, pane, &v.abs))
+    let scrolled = Message::Editor(EditorMsg::ReaderScrolled(pane));
+    let report =
+        reader_scroll_report(app, pane, &v.abs).or_else(|| v.page.at_caret.then_some(scrolled));
+    reader_scroll_asked(body, report, super::outline::asks_where(app, pane))
 }
 
 /// What the header's Expand all outputs acts on, for a notebook read as

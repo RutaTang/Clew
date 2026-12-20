@@ -661,6 +661,8 @@ impl Lang {
             Lang::Less => &[CSS_TAGS, LESS_TAGS],
             Lang::Html => &[HTML_TAGS],
             Lang::Json => &[JSON_TAGS],
+            Lang::Yaml => &[YAML_TAGS],
+            Lang::Toml => &[TOML_TAGS],
             Lang::Kotlin => &[KOTLIN_TAGS],
             Lang::Scala => &[SCALA_TAGS],
             Lang::Elixir => &[ELIXIR_TAGS],
@@ -671,14 +673,9 @@ impl Lang {
             Lang::Bash => &[BASH_TAGS],
             // A component file's outline is its script's ([`script_view`]),
             // a document's its passages ([`crate::passages`]).
-            Lang::Yaml
-            | Lang::Toml
-            | Lang::Vue
-            | Lang::Svelte
-            | Lang::Astro
-            | Lang::Latex
-            | Lang::Bibtex
-            | Lang::Typst => &[],
+            Lang::Vue | Lang::Svelte | Lang::Astro | Lang::Latex | Lang::Bibtex | Lang::Typst => {
+                &[]
+            }
         }
     }
 
@@ -1903,9 +1900,8 @@ const LESS_TAGS: &str = r#"
 /// `#id` (`outline::markup_name`).
 const HTML_TAGS: &str = r#"
 (element
-  (start_tag (tag_name) @_tag)
-  (text) @name
-  (#match? @_tag "^[hH][1-6]$")) @definition.section
+  (start_tag (tag_name) @name)
+  (#match? @name "^[hH][1-6]$")) @definition.section
 (element
   (start_tag
     (attribute
@@ -1927,6 +1923,60 @@ const JSON_TAGS: &str = r#"
     (pair
       value: (object
         (pair key: (string (string_content) @name)) @definition.field))))
+"#;
+
+/// A YAML file's outline: two levels of its keys, as a JSON file's — a
+/// workflow's `jobs` and each job, a chart's `spec` and each part of it —
+/// in each of its documents, one written as JSON too. Of a file that is a
+/// list, its items by the `name` each gives (a playbook's plays and tasks).
+/// (`<<`, which takes in another's keys, is none:
+/// `outline::located_in_tree`.)
+const YAML_TAGS: &str = r#"
+(document
+  (block_node
+    (block_mapping
+      (block_mapping_pair key: (_) @name) @definition.field)))
+(document
+  (block_node
+    (block_mapping
+      (block_mapping_pair
+        value: (block_node
+          (block_mapping
+            (block_mapping_pair key: (_) @name) @definition.field))))))
+(document
+  (block_node
+    (block_sequence
+      (block_sequence_item
+        (block_node
+          (block_mapping
+            (block_mapping_pair key: (_) @_key value: (flow_node) @name)))) @definition.field))
+  (#eq? @_key "name"))
+(document
+  (flow_node
+    (flow_mapping
+      (flow_pair key: (_) @name) @definition.field)))
+(document
+  (flow_node
+    (flow_mapping
+      (flow_pair
+        value: (flow_node
+          (flow_mapping
+            (flow_pair key: (_) @name) @definition.field))))))
+"#;
+
+/// A TOML file's outline: its tables by the names in their heads
+/// (`[package]`, `[tool.ruff.lint]`), each with its keys, the keys over the
+/// first of them, and a list's items (`[[bin]]`), each without: a lock file
+/// has the same four in every one (`outline::list_item_name`).
+const TOML_TAGS: &str = r#"
+(document
+  (pair . (_) @name) @definition.field)
+(document
+  (table . (_) @name) @definition.field)
+(document
+  (table_array_element . (_) @name) @definition.field)
+(document
+  (table (pair . (_) @name) @definition.field))
 "#;
 
 /// Added to tree-sitter-python's own tags query, which has a module's
@@ -2561,7 +2611,11 @@ pub fn has_outline(key: &str) -> bool {
 /// outline is for reading that file (a stylesheet's rules, a JSON file's
 /// keys), not symbols for the project's.
 pub fn is_code(key: &str) -> bool {
-    has_outline(key) && !matches!(key, "json" | "css" | "scss" | "less" | "html")
+    has_outline(key)
+        && !matches!(
+            key,
+            "json" | "yaml" | "toml" | "css" | "scss" | "less" | "html"
+        )
 }
 
 /// Bare tree-sitter grammar for a language key, for callers that run their own

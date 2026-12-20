@@ -220,6 +220,8 @@ pub enum MarginTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SidebarTab {
     Files,
+    /// What is in the file being read (`app::outline`).
+    Outline,
     Search,
     /// Semantic search over the embedding index.
     Semantic,
@@ -390,6 +392,14 @@ pub struct NotebookDoc {
     /// Language key from the notebook's kernel metadata (e.g. "python").
     pub language: String,
     pub cells: Vec<NbCell>,
+}
+
+impl NotebookDoc {
+    /// The cell `line` (from 1) of its script is in, by its number.
+    pub fn cell_at(&self, line: usize) -> usize {
+        let cell = self.cells.iter().rposition(|c| c.proj_line <= line);
+        cell.unwrap_or(0)
+    }
 }
 
 // The viewer derives Debug; prepared segments (markdown items, svg keys) have

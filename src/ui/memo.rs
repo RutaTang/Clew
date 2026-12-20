@@ -47,6 +47,12 @@ impl<K: PartialEq, V> Memo<K, V> {
         *self.slot.borrow_mut() = Some((key, Arc::clone(&value)));
         value
     }
+
+    /// What `read` makes of the value held, and of the key it is for.
+    pub(crate) fn held<R>(&self, read: impl FnOnce(&K, &V) -> R) -> Option<R> {
+        let slot = self.slot.borrow();
+        slot.as_ref().map(|(key, value)| read(key, value))
+    }
 }
 
 /// The view's memos (one set per open project, on `ProjectSession::view_memo`).
@@ -122,6 +128,9 @@ pub struct ViewMemo {
     /// were read from — held, so a new text is never taken for it.
     pub(crate) outline_groups:
         Memo<(std::path::PathBuf, Arc<String>), Vec<clew_core::outline::ImplBlock>>,
+    /// The parts of the file being read, as the Outline lists them
+    /// (`App::outline`).
+    pub(crate) outline: Memo<crate::app::outline::ReadOf, crate::app::outline::Outline>,
 }
 
 /// What a picked node's links are of ([`ViewMemo::node_links`]).

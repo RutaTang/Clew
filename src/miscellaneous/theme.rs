@@ -1923,9 +1923,12 @@ fn kind_ink(t: &TokenColors, kind: &str) -> Option<u32> {
         "module" | "implementation" | "instance" | "suite" => Some(t.keyword),
         "rule" => Some(t.type_),
         // (A document's figures and formulas, the things its text holds.)
-        "field" | passage::FIGURE | passage::TABLE | passage::LISTING | passage::EQUATION => {
-            Some(t.property)
-        }
+        "field"
+        | "property"
+        | passage::FIGURE
+        | passage::TABLE
+        | passage::LISTING
+        | passage::EQUATION => Some(t.property),
         "constant"
         | "static"
         | "variant"

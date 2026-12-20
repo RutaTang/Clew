@@ -601,41 +601,58 @@ pub(crate) enum OutlineEntry {
     Symbol { index: usize, depth: usize },
 }
 
-/// A file's outline rows in order: its `symbols` (in line order), and each
-/// of the `groups` before the first item in it; each row as deep as the
-/// symbols and blocks that hold it — a method under its class or its
-/// `impl`, a module's items under the module, a nested function under its
-/// function. A notebook's cells and headings hold nothing.
+/// Whether one of `kind` is in a `holder` written before it on the same
+/// line, which is all of that one: `type Point = { x: number; y: number }`.
+/// The lines of the two, which tell it otherwise, are the same.
+fn is_in_on_one_line(kind: &str, holder: &str) -> bool {
+    match holder {
+        "variant" => matches!(kind, "field" | "property"),
+        "rule" => kind == "variable",
+        "class" | "struct" | "interface" | "trait" | "enum" | "type" | "union" => matches!(
+            kind,
+            "field" | "property" | "method" | "constant" | "variant"
+        ),
+        _ => false,
+    }
+}
+
+/// A file's outline rows in order: its `symbols` (in the order they are
+/// written), and each of the `groups` before the first item in it; each row
+/// as deep as the symbols and blocks that hold it — a method under its class
+/// or its `impl`, a module's items under the module, a nested function under
+/// its function. A notebook's cells and headings hold nothing.
 pub(crate) fn outline_entries(
     symbols: &[Symbol],
     groups: &[clew_core::outline::ImplBlock],
 ) -> Vec<OutlineEntry> {
     let mut out = Vec::with_capacity(symbols.len() + groups.len());
-    // The last lines of what holds the row being placed, innermost last.
-    let mut open: Vec<usize> = Vec::new();
-    let mut place = |line: usize, end: usize, holds: bool| -> usize {
-        while open.last().is_some_and(|&last| last < line) {
+    // What holds the row being placed, innermost last: the last line of
+    // each, and what it is where that is its first too.
+    let mut open: Vec<(usize, Option<&str>)> = Vec::new();
+    let mut place = |line: usize, end: usize, kind| -> usize {
+        while open.last().is_some_and(|&(last, one_line)| {
+            last < line || one_line.is_some_and(|holder| !is_in_on_one_line(kind, holder))
+        }) {
             open.pop();
         }
         let depth = open.len();
-        if holds && end > line {
-            open.push(end);
+        if !matches!(kind, "cell" | "section") {
+            open.push((end, (end <= line).then_some(kind)));
         }
         depth
     };
     let mut next = 0;
     for (index, s) in symbols.iter().enumerate() {
         while let Some(g) = groups.get(next).filter(|g| g.line <= s.line) {
-            let depth = place(g.line, g.end_line, true);
+            let depth = place(g.line, g.end_line, "");
             out.push(OutlineEntry::Group { group: next, depth });
             next += 1;
         }
-        let holds = !matches!(s.kind.as_str(), "cell" | "section");
-        let depth = place(s.line, s.end_line, holds);
+        let depth = place(s.line, s.end_line, &s.kind);
         out.push(OutlineEntry::Symbol { index, depth });
     }
     for (group, g) in groups.iter().enumerate().skip(next) {
-        let depth = place(g.line, g.end_line, true);
+        let depth = place(g.line, g.end_line, "");
         out.push(OutlineEntry::Group { group, depth });
     }
     out
@@ -1097,5 +1114,52 @@ mod outline_rows_tests {
             outline_entries(&cells, &[]),
             [S { index: 0, depth: 0 }, S { index: 1, depth: 0 }]
         );
+    }
+
+    /// A type on one line says by no line of its what is in it: that is told
+    /// by what may be in what. Nothing else is in a thing of one line.
+    #[test]
+    fn what_a_one_line_type_holds_is_under_it() {
+        let depths = |symbols: &[clew_protocol::Symbol]| -> Vec<usize> {
+            let depth = |entry| match entry {
+                OutlineEntry::Symbol { depth, .. } | OutlineEntry::Group { depth, .. } => depth,
+            };
+            let entries = outline_entries(symbols, &[]);
+            entries.into_iter().map(depth).collect()
+        };
+        // `enum Message {`, `Open { pane: usize, at: usize },`, `Close,`.
+        let message = [
+            symbol("Message", "enum", 1, 5),
+            symbol("Open", "variant", 2, 2),
+            symbol("pane", "field", 2, 2),
+            symbol("at", "field", 2, 2),
+            symbol("Close", "variant", 3, 3),
+            symbol("LIMIT", "constant", 7, 7),
+        ];
+        assert_eq!(depths(&message), [0, 1, 2, 2, 1, 0]);
+        // `enum Kind { A, B }`, `struct Point { x: f32 } struct Id(u64);`,
+        // and `a { --x: 1 } b { --y: 2 }`.
+        let one_line = [
+            symbol("Kind", "enum", 1, 1),
+            symbol("A", "constant", 1, 1),
+            symbol("B", "constant", 1, 1),
+            symbol("Point", "struct", 2, 2),
+            symbol("x", "field", 2, 2),
+            symbol("Id", "struct", 2, 2),
+            symbol("a", "rule", 3, 3),
+            symbol("--x", "variable", 3, 3),
+            symbol("b", "rule", 3, 3),
+            symbol("--y", "variable", 3, 3),
+        ];
+        assert_eq!(depths(&one_line), [0, 1, 1, 0, 1, 0, 0, 1, 0, 1]);
+        // `let a = 1, b = 2;`, and a function after a type.
+        let beside = [
+            symbol("a", "variable", 1, 1),
+            symbol("b", "variable", 1, 1),
+            symbol("Row", "type", 2, 2),
+            symbol("read", "function", 2, 4),
+            symbol("row", "constant", 3, 3),
+        ];
+        assert_eq!(depths(&beside), [0, 0, 0, 0, 1]);
     }
 }

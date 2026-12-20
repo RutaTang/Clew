@@ -215,6 +215,22 @@ pub fn file_imports(content: &str, lang: &'static str) -> Vec<RawImport> {
     analyze_file(Path::new(""), "", content, lang).imports
 }
 
+/// Convert a file's symbols to their cacheable form.
+fn to_cached_symbols(symbols: Vec<SymbolEntry>) -> Vec<CachedSymbol> {
+    symbols
+        .into_iter()
+        .map(|s| CachedSymbol {
+            name: s.name,
+            kind: s.kind,
+            line: s.line,
+            end_line: s.end_line,
+            is_test: s.is_test,
+            entry: s.entry.map(|k| k.key().to_string()),
+            owner: s.owner,
+        })
+        .collect()
+}
+
 /// Convert extracted raw imports to their cacheable form.
 fn to_cached_imports(raw: &[RawImport]) -> Vec<CachedImport> {
     raw.iter()
@@ -723,24 +739,11 @@ fn build_core_capped(
                     // empty, so it is not read again until it changes.
                     _ => FileFacts::default(),
                 };
-                let symbols = facts
-                    .symbols
-                    .into_iter()
-                    .map(|s| CachedSymbol {
-                        name: s.name,
-                        kind: s.kind,
-                        line: s.line,
-                        end_line: s.end_line,
-                        is_test: s.is_test,
-                        entry: s.entry.map(|k| k.key().to_string()),
-                        owner: s.owner,
-                    })
-                    .collect();
                 let entry = FileCache {
                     mtime_ns: mtime,
                     size,
                     hash,
-                    symbols,
+                    symbols: to_cached_symbols(facts.symbols),
                     imports: to_cached_imports(&facts.imports),
                     calls: facts.calls.as_deref().map(to_cached_calls),
                 };
@@ -812,6 +815,59 @@ pub fn build(root: &Path, files: Arc<Vec<FileEntry>>) -> Vec<SymbolEntry> {
 mod tests {
     use super::*;
     use clew_core::outline::is_test_fn;
+
+    /// The version the index is kept under, and what is kept under it of a
+    /// file of each language ([`what_is_kept`]), summed up.
+    const KEPT: (u32, Version) = (115, 9_891_265_647_837_918_988);
+
+    /// An index kept by an earlier Clew is taken as it is for every file that
+    /// has not changed since, so where a file is read otherwise than it was,
+    /// the version it is kept under has to be another one: the functions a
+    /// JavaScript file had twice would have stayed twice.
+    #[test]
+    fn what_is_kept_changes_with_its_version() {
+        let kept = what_is_kept();
+        let sum = content_hash(kept.as_bytes());
+        assert_eq!(kept, what_is_kept(), "the same each time");
+        assert_eq!(
+            (cache::CACHE_VERSION, sum),
+            KEPT,
+            "a file is read otherwise than it was: raise `CACHE_VERSION`, say \
+             there what changed, and write both here (the sum alone where only \
+             the samples changed, or what is kept under a version not released)"
+        );
+    }
+
+    /// What the index keeps of each sample in clew-core's
+    /// `tests/fixtures/langs`.
+    fn what_is_kept() -> String {
+        let samples = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/crates/clew-core/tests/fixtures/langs"
+        );
+        let mut samples: Vec<PathBuf> = std::fs::read_dir(samples)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        samples.sort();
+        assert!(samples.len() > 30, "{samples:?}");
+        let mut kept = String::new();
+        for sample in samples {
+            let rel = sample.file_name().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&sample).unwrap();
+            let lang = highlight::detect(&sample).unwrap_or_else(|| panic!("{rel}"));
+            let facts = analyze_file(&Path::new("/p").join(&rel), &rel, &text, lang);
+            let symbols = to_cached_symbols(facts.symbols);
+            assert!(
+                !symbols.is_empty() || !facts.imports.is_empty(),
+                "{rel}: nothing"
+            );
+            let imports = to_cached_imports(&facts.imports);
+            let calls = facts.calls.as_deref().map(to_cached_calls);
+            kept += &format!("{rel}\n{symbols:#?}\n{imports:#?}\n{calls:#?}\n");
+        }
+        kept
+    }
 
     /// An Erlang or Elixir call's arity, and each function's, come back from
     /// the cache.

@@ -183,8 +183,11 @@ pub enum Glyph {
     ExpandAll,
     /// Two chevrons up: close them.
     CollapseAll,
-    /// Lines that branch off a stem: what a file holds, as a tree.
+    /// Rows, the first of them open: what a data file holds, as a tree.
     Tree,
+    /// Lines that branch off a stem: what is in the file being read, the
+    /// Outline.
+    Outline,
     // What a right-click in a table offers.
     /// A grid with a row of it filled.
     PickRow,
@@ -703,6 +706,10 @@ fn body(g: Glyph) -> &'static str {
         ExpandAll => "<path d='m7 6 5 5 5-5'/><path d='m7 13 5 5 5-5'/>",
         CollapseAll => "<path d='m7 11 5-5 5 5'/><path d='m7 18 5-5 5 5'/>",
         Tree => {
+            "<path d='m3 2.75 3.25 3.25L3 9.25'/><path d='M11 6H21'/>\
+             <path d='M14 12.5h7'/><path d='M14 19h7'/>"
+        }
+        Outline => {
             "<path d='M8.5 5H21'/><path d='M13 12h8'/><path d='M13 19h8'/>\
              <path d='M3.5 5v12a2 2 0 0 0 2 2H8.5'/><path d='M3.5 10a2 2 0 0 0 2 2H8.5'/>"
         }

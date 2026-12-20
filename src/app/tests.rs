@@ -37955,18 +37955,9 @@ fn an_empty_outline_says_why() {
         crate::app::editor::open_status("src/lib.rs", Some("rust")),
         ""
     );
-    assert_eq!(
-        crate::ui::empty_outline_note(Some("rust")),
-        "No Symbols in This File"
-    );
-    assert_eq!(
-        crate::ui::empty_outline_note(Some("toml")),
-        "No Outline for This Language"
-    );
-    assert_eq!(
-        crate::ui::empty_outline_note(None),
-        "No Outline for This Language"
-    );
+    for lang in [Some("rust"), Some("toml"), Some("markdown"), None] {
+        assert_eq!(crate::ui::broken_outline(lang), None, "{lang:?}");
+    }
     // A16 / B7: the failure branches say what failed. A language the
     // highlighter cannot color reads as that, not as a file without syntax…
     assert_eq!(
@@ -37975,14 +37966,17 @@ fn an_empty_outline_says_why() {
     );
     // …and an outline query a grammar bump broke is not "no symbols".
     assert_eq!(
-        crate::ui::outline_note_for(Some(Err(clew_core::highlight::QueryError::Invalid(
+        crate::ui::outline_broken_by(Err(clew_core::highlight::QueryError::Invalid(
             "Invalid node type foo".into()
-        )))),
-        "The outline isn't available because its query doesn't compile (Invalid node type foo)."
+        )))
+        .as_deref(),
+        Some(
+            "The outline isn't available because its query doesn't compile (Invalid node type foo)."
+        )
     );
     assert_eq!(
-        crate::ui::outline_note_for(Some(Err(clew_core::highlight::QueryError::Unsupported))),
-        "No Outline for This Language"
+        crate::ui::outline_broken_by(Err(clew_core::highlight::QueryError::Unsupported)),
+        None
     );
 }
 

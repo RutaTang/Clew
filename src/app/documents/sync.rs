@@ -1199,7 +1199,13 @@ impl App {
     /// Whether line `line0` of `file` is on screen in `pane`, as the code, or
     /// the page, it is read as — `whole`: and not cut off by the view's edge.
     /// Nothing where that is not known.
-    fn in_view(&self, pane: usize, file: &Path, line0: usize, whole: bool) -> Option<bool> {
+    pub(crate) fn in_view(
+        &self,
+        pane: usize,
+        file: &Path,
+        line0: usize,
+        whole: bool,
+    ) -> Option<bool> {
         let over = self.proj.time_travel.is_some()
             || self.proj.diff.is_some()
             || ui::pane_cover(self).is_some();
@@ -1233,6 +1239,7 @@ impl App {
             v.target_line = Some(to.line + 1);
             if let Some(doc) = v.shows_page().cloned() {
                 v.page.gone_to = doc.item_at(None, to.line + 1);
+                v.page.at_caret = true;
             }
         })
     }

@@ -144,11 +144,12 @@ mod memo;
 mod schema;
 pub use memo::ViewMemo;
 pub(crate) use memo::{
-    CallsSummary, DocsGroup, DocsKey, ImportRanks, ImportsFound, MapListed, RankedFile,
+    CallsSummary, DocsGroup, DocsKey, ImportRanks, ImportsFound, MapListed, RankedFile, Same,
 };
 mod media;
 mod notebook;
 pub(crate) use notebook::*;
+mod outline;
 mod overlays;
 pub(crate) use overlays::*;
 mod plugins;
@@ -434,6 +435,16 @@ pub fn flow_search_id() -> iced::widget::Id {
 /// The Progress view's search.
 pub fn progress_search_id() -> iced::widget::Id {
     iced::widget::Id::new("progress-search")
+}
+
+/// The Outline view's search.
+pub fn outline_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("outline-search")
+}
+
+/// The Outline view's list, so it is kept where the reader is.
+pub fn outline_list_id() -> iced::widget::Id {
+    iced::widget::Id::new("outline-parts")
 }
 
 /// The Progress view's list of the project.

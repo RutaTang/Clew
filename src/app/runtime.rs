@@ -274,8 +274,8 @@ impl App {
             asking: Default::default(),
             controls_hovered: false,
             status_hovered: false,
-            // The design's sidebar, as it is laid out: its six views take
-            // 234 between its 10s.
+            // The design's sidebar, as it is laid out: its views take 234
+            // between its 10s.
             sidebar_width: 254.0,
             right_width: 272.0,
             bottom_height: 340.0,
@@ -442,7 +442,8 @@ impl App {
     pub(crate) fn clamp_panel_sizes(&mut self) {
         let w = self.window_width.max(400.0);
         let h = self.window_height.max(300.0);
-        self.sidebar_width = self.sidebar_width.clamp(160.0, (w * 0.5).max(200.0));
+        // (At its narrowest its views' icons are still apart.)
+        self.sidebar_width = self.sidebar_width.clamp(180.0, (w * 0.5).max(200.0));
         self.right_width = self.right_width.clamp(240.0, (w * 0.6).max(280.0));
         self.bottom_height = self.bottom_height.clamp(100.0, (h * 0.75).max(160.0));
     }

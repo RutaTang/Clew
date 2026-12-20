@@ -624,6 +624,11 @@ fn tour_the_app() {
     );
     for (tab, name, what) in [
         (
+            SidebarTab::Outline,
+            "sidebar-outline",
+            "sidebar: Outline of the open file",
+        ),
+        (
             SidebarTab::Semantic,
             "sidebar-semantic",
             "sidebar: Semantic search (no embedding index built)",

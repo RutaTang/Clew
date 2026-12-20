@@ -71,6 +71,8 @@ pub(super) struct Window {
     /// Which messages of what is read, and looked up, off the window's thread
     /// are waited for: none, and no such thing is.
     pub(super) awaited: Option<fn(&Message) -> bool>,
+    /// What the widgets published in the last turn.
+    pub(super) published: Vec<Message>,
 }
 
 impl Window {
@@ -87,9 +89,10 @@ impl Window {
         let mut window = Window {
             app,
             cache: Some(Cache::default()),
-            renderer: renderer(),
+            renderer: window_renderer(),
             size: WINDOW,
             awaited: None,
+            published: Vec::new(),
         };
         window.turn(iced::Task::none(), &redraw(), mouse::Cursor::Unavailable);
         window
@@ -122,7 +125,7 @@ impl Window {
 
     /// `file` of the project, opened and drawn: at its top, where it is read
     /// as a page.
-    fn open(&mut self, file: &str) {
+    pub(super) fn open(&mut self, file: &str) {
         crate::app::tests::open_synchronously(&mut self.app, file, None);
         // (Its language server's, whether to install it.)
         crate::app::tests::dismiss_overlays(&mut self.app);
@@ -155,6 +158,7 @@ impl Window {
         events: &[Event],
         cursor: mouse::Cursor,
     ) {
+        self.published.clear();
         let mut tasks = vec![(task, events.to_vec())];
         while let Some((task, events)) = tasks.pop() {
             let cache = self.cache.take().expect("the last turn's");
@@ -186,6 +190,7 @@ impl Window {
             };
             ui.draw(&mut self.renderer, &iced::Theme::Light, &style, cursor);
             self.cache = Some(ui.into_cache());
+            self.published.extend(messages.iter().cloned());
             for message in messages {
                 let asked = self.app.update(message);
                 tasks.push((asked, Vec::new()));
@@ -202,21 +207,29 @@ impl Window {
         self.cache = Some(ui.into_cache());
     }
 
+    /// What is on screen, as the picture `to` (`.png` put after it).
+    pub(super) fn draw_to(&mut self, to: &std::path::Path) {
+        let cache = self.cache.take().expect("the last turn's");
+        let (size, cursor) = (self.size, mouse::Cursor::Unavailable);
+        let drawn = frame_of_window(&self.app, to, size, cursor, &mut self.renderer, cache);
+        self.cache = Some(drawn);
+    }
+
     pub(super) fn told(&mut self, message: Message) {
         let asked = self.app.update(message);
         self.turn(asked, &[], mouse::Cursor::Unavailable);
     }
 
-    fn viewer(&self) -> &Viewer {
+    pub(super) fn viewer(&self) -> &Viewer {
         self.app.active_viewer().expect("a file")
     }
 
-    fn seen(&self) -> Seen {
+    pub(super) fn seen(&self) -> Seen {
         self.viewer().page.seen.get()
     }
 
     /// The line the block at the top of the page is written at.
-    fn top(&self) -> usize {
+    pub(super) fn top(&self) -> usize {
         let v = self.viewer();
         v.shows_page().expect("its page").line_of(self.seen().top)
     }
@@ -224,7 +237,7 @@ impl Window {
 
 /// A file of a hundred parts, each a heading and some lines of prose: part
 /// `i` at line `10 * i + 1`.
-fn hundred_parts() -> String {
+pub(super) fn hundred_parts() -> String {
     (0..100)
         .map(|i| {
             let prose = format!("Words of part {i}, and more of them to fill its lines. ");
@@ -236,13 +249,13 @@ fn hundred_parts() -> String {
         .collect()
 }
 
-const WHEEL: fn(f32) -> Event = |y| {
+pub(super) const WHEEL: fn(f32) -> Event = |y| {
     Event::Mouse(mouse::Event::WheelScrolled {
         delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -y },
     })
 };
 
-const OVER_PAGE: mouse::Cursor = mouse::Cursor::Available(Point { x: 600.0, y: 400.0 });
+pub(super) const OVER_PAGE: mouse::Cursor = mouse::Cursor::Available(Point { x: 600.0, y: 400.0 });
 
 /// A jump to a line scrolls the page to the block written there, a little
 /// room over it, and marks that block; to a file's first line, to its top.

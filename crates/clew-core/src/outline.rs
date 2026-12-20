@@ -727,8 +727,39 @@ pub fn located_in(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
             merge_clauses(located_in_tree(tree, source, lang), source, lang)
         }
         Lang::C | Lang::Cpp => c_tests(located_in_tree(tree, source, lang), source),
+        // One word half typed, or one `{{- if … }}`, and the grammar gives
+        // the whole file up.
+        Lang::Yaml if tree.root_node().has_error() => yaml_by_lines(source),
         _ => located_in_tree(tree, source, lang),
     }
+}
+
+/// The outline of a YAML file its grammar cannot read, from its lines.
+fn yaml_by_lines(source: &str) -> Vec<Located> {
+    crate::conftree::yaml_keys(source)
+        .into_iter()
+        .map(|key| Located {
+            symbol: Symbol {
+                name: key_name(key.name),
+                kind: "field".into(),
+                line: key.lines.0 + 1,
+                end_line: key.lines.1 + 1,
+            },
+            signature_end: key.bytes.end,
+            declaration: (key.bytes.start, key.bytes.end),
+            cpp_public: None,
+            decl_line: key.lines.0 + 1,
+            body: None,
+            container: None,
+            owner: Owner {
+                scope: (0, source.len()),
+                member_of: None,
+            },
+            accessed: false,
+            internal: false,
+            cpp_only: false,
+        })
+        .collect()
 }
 
 /// A test's or a group's title as its runner says it: the string it is
@@ -1518,11 +1549,16 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
     // Python's functions, by their index in `out`: the scope each is
     // declared in, and whether it is an `@overload` stub.
     let mut overloads: Vec<(usize, usize, bool)> = Vec::new();
+    // JavaScript's and TypeScript's functions and classes: where each is
+    // written, and whether what names it here says nothing of it.
+    let ecma = matches!(lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx);
+    let mut named: Vec<Named> = Vec::new();
     let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
     while let Some(m) = matches.next() {
         let mut kind: Option<&str> = None;
         let mut name: Option<&str> = None;
         let mut name_at = 0;
+        let mut name_node: Option<Node> = None;
         let mut def: Option<Node> = None;
         for capture in m.captures {
             let capture_name = capture_names[capture.index as usize];
@@ -1532,11 +1568,16 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
             } else if capture_name == "name" {
                 name = source.get(capture.node.byte_range()).or(name);
                 name_at = capture.node.start_byte();
+                name_node = Some(capture.node);
             }
         }
         let (Some(kind), Some(name), Some(def)) = (kind, name, def) else {
             continue;
         };
+        // The part of a statement that gives the name, and what of the
+        // statement declares it.
+        let part = name_node.filter(|_| ecma).and_then(|n| ecma_part(def, n));
+        let def = part.map_or(def, |part| ecma_declaration(def, part));
         if declared_in_a_body(def, lang) || conversion_operator(def, lang, source) {
             continue;
         }
@@ -1547,7 +1588,22 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
             Lang::Lean => lean_name(def, source).unwrap_or(name).into(),
             Lang::Sql => crate::apidoc::unquote_sql(name).into(),
             Lang::Css | Lang::Scss | Lang::Less => stylesheet_name(kind, name).into(),
-            Lang::Html => markup_name(kind, name).into(),
+            // (What its pattern names is the tag.)
+            Lang::Html if kind == "section" => {
+                let heading = source.get(def.byte_range()).unwrap_or_default();
+                match heading_words(heading) {
+                    Some(words) => words.into(),
+                    None => continue,
+                }
+            }
+            Lang::Html => format!("#{}", name.trim()).into(),
+            // (What another's keys are taken in by is no key of its own.)
+            Lang::Yaml if name == "<<" => continue,
+            Lang::Json | Lang::Yaml if beside_its_holder(def) => continue,
+            Lang::Toml if def.kind() == "table_array_element" => {
+                list_item_name(def, name, source).into()
+            }
+            Lang::Yaml | Lang::Toml => key_name(name).into(),
             _ if matches!(kind, "test" | "suite") => test_title(name).into(),
             _ => name.into(),
         };
@@ -1618,18 +1674,38 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
         // a caret anywhere in the body was "in no function" to every lookup
         // that asks which symbol spans a line. The body span says where it
         // really ends.
-        let end_line = body
-            .map_or(0, |(_, last)| last)
-            .max(def.end_position().row + 1)
-            .max(line);
+        let end_line = match lang {
+            Lang::Yaml | Lang::Toml => last_line_of_key(def, source),
+            _ => body
+                .map_or(0, |(_, last)| last)
+                .max(def.end_position().row + 1)
+                .max(line),
+        };
         if lang == Lang::Python && kind == "function" {
             let (scope, stub) = python_overload(def, source);
             overloads.push((out.len(), scope, stub));
         }
+        let kind = match part {
+            Some(part) if kind == "constant" => ecma_binding_kind(part, source),
+            // `export default cache = new Map()`.
+            None if ecma && kind == "constant" => "variable",
+            _ => refine_kind(def, kind, lang, name, source),
+        };
+        if ecma
+            && matches!(kind, "function" | "method" | "class")
+            && let Some(value) = ecma_value(part.unwrap_or(def), source)
+        {
+            named.push(Named {
+                entry: out.len(),
+                value: value.start_byte(),
+                by_exports: value.child_by_field_name("name").is_some()
+                    && names_the_module(def, source),
+            });
+        }
         out.push(Located {
             symbol: Symbol {
                 name: name.to_string(),
-                kind: refine_kind(def, kind, lang, name, source).to_string(),
+                kind: kind.to_string(),
                 line,
                 end_line,
             },
@@ -1647,14 +1723,16 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
         });
     }
     drop_overload_stubs(&mut out, &overloads);
-    // Stable, so of two patterns naming the same symbol the first match wins
-    // (e.g. the Rust method pattern over the plain function one).
+    drop_named_again(&mut out, &named);
+    // In the order they are written in, several on one line too: a type
+    // before what is in it. Stable, so of two patterns naming the same symbol
+    // the first match wins (e.g. the Rust method pattern over the plain
+    // function one).
     out.sort_by(|a, b| {
-        a.symbol
-            .line
-            .cmp(&b.symbol.line)
+        let written = |l: &Located| (l.symbol.line, l.declaration.0);
+        written(a)
+            .cmp(&written(b))
             .then_with(|| a.symbol.name.cmp(&b.symbol.name))
-            .then_with(|| a.declaration.0.cmp(&b.declaration.0))
     });
     out.dedup_by(|a, b| {
         a.symbol.line == b.symbol.line
@@ -1720,6 +1798,19 @@ fn declaration_bytes(def: Node, lang: Lang, source: &str) -> ((usize, usize), us
                 .filter(|v| matches!(v.kind(), "arrow_function" | "function_expression"))
                 .and_then(|v| v.child_by_field_name("body"));
         }
+    }
+    // (And through a wrapper, or what else it is assigned to.)
+    if body.is_none() && matches!(lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx) {
+        let mut cursor = declaration.walk();
+        let part = match declaration.kind() {
+            "lexical_declaration" | "variable_declaration" => declaration
+                .named_children(&mut cursor)
+                .find(|n| n.kind() == "variable_declarator"),
+            _ => Some(declaration),
+        };
+        body = part
+            .and_then(|part| ecma_value(part, source))
+            .and_then(|value| value.child_by_field_name("body"));
     }
     if lang == Lang::Dart {
         body = body.or_else(|| {
@@ -1969,13 +2060,187 @@ fn stylesheet_name(kind: &str, name: &str) -> String {
     one_line(head, 80)
 }
 
-/// What a page's outline entry is called: an element with an `id` as
-/// `#id`, a heading by its text on one line.
-fn markup_name(kind: &str, name: &str) -> String {
-    match kind {
-        "field" => format!("#{}", name.trim()),
-        _ => one_line(name, 80),
+/// What a page's `heading` — its source, from its tag to the end — is
+/// called: its words, whatever tags are among them, on one line. The link to
+/// itself a generated page has after each (`¶`) is none of them. One that is
+/// a picture is called by what the picture says it shows; `None` of one that
+/// says nothing.
+fn heading_words(heading: &str) -> Option<String> {
+    let mut words = String::new();
+    // Where those of the link being read begin.
+    let mut link = None;
+    let mut shown = None;
+    let mut rest = heading;
+    while let Some(at) = rest.find('<') {
+        words.push_str(&written_out(&rest[..at]));
+        rest = &rest[at + 1..];
+        let ends = if rest.starts_with("!--") { "-->" } else { ">" };
+        let (tag, after) = rest.split_once(ends).unwrap_or((rest, ""));
+        rest = after;
+        let name = tag.split(|c: char| c.is_whitespace()).next();
+        match name.unwrap_or_default().to_ascii_lowercase().as_str() {
+            "a" => link = Some(words.len()),
+            "/a" => {
+                if let Some(from) = link.take()
+                    && !words[from..].contains(char::is_alphanumeric)
+                {
+                    words.truncate(from);
+                }
+            }
+            "br" | "br/" => words.push(' '),
+            "img" => shown = shown.or_else(|| alternative_text(tag)),
+            _ => {}
+        }
     }
+    words.push_str(&written_out(rest));
+    let said = |words: &str| Some(one_line(words, 80)).filter(|words| !words.is_empty());
+    said(&words).or_else(|| said(&written_out(shown?)))
+}
+
+/// What the picture `tag` says it shows, in its `alt`.
+fn alternative_text(tag: &str) -> Option<&str> {
+    let (_, said) = tag.split_once("alt=")?;
+    let quote = said.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    said[1..].split(quote).next()
+}
+
+/// `text` of a page, each character it has by a name or a number (`&amp;`,
+/// `&#8217;`) written out.
+fn written_out(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('&') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let named = rest[1..].split_once(';').and_then(|(name, after)| {
+            let number = name.strip_prefix('#');
+            let c = match number.map(|n| (n, n.strip_prefix(['x', 'X']))) {
+                Some((_, Some(hex))) => char::from_u32(u32::from_str_radix(hex, 16).ok()?)?,
+                Some((decimal, None)) => char::from_u32(decimal.parse().ok()?)?,
+                None => match name {
+                    "amp" => '&',
+                    "lt" => '<',
+                    "gt" => '>',
+                    "quot" => '"',
+                    "apos" => '\'',
+                    "nbsp" => ' ',
+                    "ndash" => '–',
+                    "mdash" => '—',
+                    "hellip" => '…',
+                    "lsquo" => '‘',
+                    "rsquo" => '’',
+                    "ldquo" => '“',
+                    "rdquo" => '”',
+                    "times" => '×',
+                    "rarr" => '→',
+                    "para" => '¶',
+                    "sect" => '§',
+                    "copy" => '©',
+                    _ => return None,
+                },
+            };
+            Some((c, after))
+        });
+        match named {
+            Some((c, after)) => {
+                out.push(c);
+                rest = after;
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.into()
+}
+
+/// The level of a page's heading, 1 of an `<h1>` to 6 of an `<h6>`: of the
+/// one `name` (`heading_words`) that begins on `line`.
+pub fn heading_level(line: &str, name: &str) -> Option<usize> {
+    let mut first = None;
+    for (at, _) in line.match_indices('<') {
+        let heading = &line[at..];
+        let &[_, b'h' | b'H', level @ b'1'..=b'6', after, ..] = heading.as_bytes() else {
+            continue;
+        };
+        if after != b'>' && !after.is_ascii_whitespace() {
+            continue;
+        }
+        let level = usize::from(level - b'0');
+        first.get_or_insert(level);
+        let ends = |at: &usize| {
+            let end = heading.get(*at..*at + 3);
+            end.is_some_and(|end| end.eq_ignore_ascii_case("</h"))
+        };
+        let end = heading.match_indices('<').map(|(at, _)| at).find(ends);
+        if heading_words(&heading[..end.unwrap_or(heading.len())]).as_deref() == Some(name) {
+            return Some(level);
+        }
+    }
+    first
+}
+
+/// Whether the key `def` of a key is on that one's own line: the whole of
+/// `{ "type": "git" }` is read there.
+fn beside_its_holder(def: Node) -> bool {
+    let is_key = |n: &Node| matches!(n.kind(), "pair" | "block_mapping_pair" | "flow_pair");
+    let holder = std::iter::successors(def.parent(), |n| n.parent()).find(is_key);
+    holder.is_some_and(|holder| holder.start_position().row == def.start_position().row)
+}
+
+/// What a YAML or a TOML key is called: as it is written, less the quotes
+/// round it.
+pub(crate) fn key_name(name: &str) -> String {
+    let bare = ['"', '\''].iter().find_map(|&quote| {
+        let inner = name.strip_prefix(quote)?.strip_suffix(quote)?;
+        (!inner.contains(quote)).then_some(inner)
+    });
+    one_line(bare.unwrap_or(name), 80)
+}
+
+/// What an item of a TOML `list` of tables is called: by the list, and the
+/// name it gives itself — a `[[bin]]` of `name = "clew"` is `bin clew`.
+fn list_item_name(item: Node, list: &str, source: &str) -> String {
+    let text = |node: Node| key_name(source.get(node.byte_range()).unwrap_or_default());
+    let mut cursor = item.walk();
+    let own = item
+        .named_children(&mut cursor)
+        .filter(|pair| pair.kind() == "pair")
+        .find_map(|pair| {
+            let (key, value) = (pair.named_child(0)?, pair.named_child(1)?);
+            (text(key) == "name" && value.kind() == "string").then(|| text(value))
+        });
+    match own {
+        Some(own) if !own.is_empty() => format!("{} {own}", key_name(list)),
+        _ => key_name(list),
+    }
+}
+
+/// The last line of a YAML or a TOML key and what it holds: of the last
+/// thing in it. To the grammar a TOML table runs on to the head of the
+/// next, over what is written over that one, and a YAML file's last key
+/// over the blank lines after it.
+fn last_line_of_key(def: Node, source: &str) -> usize {
+    let mut last = def;
+    // (A text over lines, `run: |`, is in its node and in none under it.)
+    while last.kind() != "block_scalar" {
+        let mut cursor = last.walk();
+        let under = last
+            .children(&mut cursor)
+            .filter(|child| child.kind() != "comment")
+            .last();
+        let Some(child) = under else {
+            break;
+        };
+        last = child;
+    }
+    let text = source.get(last.byte_range()).unwrap_or_default();
+    last.start_position().row + 1 + text.trim_end().matches('\n').count()
 }
 
 /// `text` on one line, its runs of whitespace one space, cut at `max`
@@ -1989,57 +2254,160 @@ fn one_line(text: &str, max: usize) -> String {
     }
 }
 
-/// What a JavaScript or TypeScript module's binding is, by its value: a
-/// function (an arrow or function expression, or a component a wrapper
-/// makes of one — `memo(…)`, `forwardRef(…)`, `observer(…)`, a callback
-/// `useCallback(…)` keeps), a class (a class expression), and otherwise a
-/// constant (`const`) or a variable (`let`, `var`).
-fn ecma_binding_kind(def: Node, name: &str, source: &str) -> &'static str {
-    let mut cursor = def.walk();
-    let value = def
+/// The part of a JavaScript or TypeScript statement that binds `name`,
+/// `def` being the statement or that part of it: `b = 2` of `var a = 1,
+/// b = 2;`. `None` of any other definition.
+fn ecma_part<'t>(def: Node<'t>, name: Node<'t>) -> Option<Node<'t>> {
+    match def.kind() {
+        "variable_declarator" => Some(def),
+        "lexical_declaration" | "variable_declaration" => {
+            name.parent().filter(|p| p.kind() == "variable_declarator")
+        }
+        _ => None,
+    }
+}
+
+/// What declares the binding `part` of a JavaScript or TypeScript file,
+/// which a query named by `def`, its statement or itself: the statement,
+/// `const` and all — or, of one that declares several, its own part, where
+/// each had the first one's line. An exported one's is the statement: its
+/// `export` is every name's.
+fn ecma_declaration<'t>(def: Node<'t>, part: Node<'t>) -> Node<'t> {
+    let statement = match def.kind() {
+        "variable_declarator" => def.parent(),
+        _ => Some(def),
+    };
+    let Some(statement) =
+        statement.filter(|s| matches!(s.kind(), "lexical_declaration" | "variable_declaration"))
+    else {
+        return def;
+    };
+    let exported = statement
+        .parent()
+        .is_some_and(|p| p.kind() == "export_statement");
+    let mut cursor = statement.walk();
+    let several = statement
         .named_children(&mut cursor)
-        .filter(|d| d.kind() == "variable_declarator")
-        .find(|d| {
-            d.child_by_field_name("name")
-                .and_then(|n| source.get(n.byte_range()))
-                == Some(name)
-        })
-        .and_then(|d| d.child_by_field_name("value"));
-    let is_function = |n: Node| {
+        .filter(|n| n.kind() == "variable_declarator")
+        .nth(1)
+        .is_some();
+    match several && !exported {
+        true => part,
+        false => statement,
+    }
+}
+
+/// The function or the class that JavaScript's or TypeScript's `def` is, or
+/// gives a name to: the value of a binding's part of its statement
+/// ([`ecma_part`]), of an assignment, an object's entry, a class's field or
+/// a default export — through what else it is assigned to (`var Cache =
+/// module.exports = function …`), and through a wrapper that makes a
+/// component or a callback of one: `memo(…)`, `forwardRef(…)`,
+/// `observer(…)`, `useCallback(…)`.
+fn ecma_value<'t>(def: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let is_function = |n: &Node| {
         matches!(
             n.kind(),
             "arrow_function" | "function_expression" | "function" | "generator_function"
         )
     };
-    match value {
-        Some(v) if is_function(v) => return "function",
-        Some(v) if v.kind() == "class" => return "class",
-        Some(v) if v.kind() == "call_expression" => {
-            let callee = v.child_by_field_name("function").map(|f| match f.kind() {
-                "member_expression" => f.child_by_field_name("property").unwrap_or(f),
-                _ => f,
-            });
-            let wraps = callee
-                .and_then(|c| source.get(c.byte_range()))
-                .is_some_and(|c| {
-                    matches!(
-                        c,
-                        "memo" | "forwardRef" | "observer" | "useCallback" | "lazy"
-                    )
-                });
-            let first = v
-                .child_by_field_name("arguments")
-                .and_then(|a| a.named_child(0));
-            if wraps && first.is_some_and(is_function) {
-                return "function";
-            }
-        }
-        _ => {}
+    let mut value = match def.kind() {
+        "function_expression" | "generator_function" | "class" => def,
+        "assignment_expression" => def.child_by_field_name("right")?,
+        _ => def.child_by_field_name("value")?,
+    };
+    while value.kind() == "assignment_expression" {
+        value = value.child_by_field_name("right")?;
     }
-    match def.child(0).map(|k| k.kind()) {
+    if is_function(&value) || value.kind() == "class" {
+        return Some(value);
+    }
+    if value.kind() != "call_expression" {
+        return None;
+    }
+    let callee = value
+        .child_by_field_name("function")
+        .map(|f| match f.kind() {
+            "member_expression" => f.child_by_field_name("property").unwrap_or(f),
+            _ => f,
+        });
+    let wraps = callee
+        .and_then(|c| source.get(c.byte_range()))
+        .is_some_and(|c| {
+            matches!(
+                c,
+                "memo" | "forwardRef" | "observer" | "useCallback" | "lazy"
+            )
+        });
+    value
+        .child_by_field_name("arguments")
+        .filter(|_| wraps)
+        .and_then(|a| a.named_child(0))
+        .filter(is_function)
+}
+
+/// What a JavaScript or TypeScript module's binding is, by the value of its
+/// `part` of the statement: a function or a class ([`ecma_value`]), and
+/// otherwise a constant (`const`) or a variable (`let`, `var`).
+fn ecma_binding_kind(part: Node, source: &str) -> &'static str {
+    match ecma_value(part, source) {
+        Some(value) if value.kind() == "class" => return "class",
+        Some(_) => return "function",
+        None => {}
+    }
+    match part.parent().and_then(|s| s.child(0)).map(|k| k.kind()) {
         Some("const") => "constant",
         _ => "variable",
     }
+}
+
+/// Whether JavaScript's `def` assigns to `module.exports`: a name that is
+/// the module's, and says nothing of what it is given.
+fn names_the_module(def: Node, source: &str) -> bool {
+    def.kind() == "assignment_expression"
+        && def
+            .child_by_field_name("left")
+            .and_then(|left| source.get(left.byte_range()))
+            .is_some_and(|left| matches!(left, "module.exports" | "exports"))
+}
+
+/// An entry of the outline that is a JavaScript or TypeScript function or
+/// class, or what one is bound to.
+struct Named {
+    entry: usize,
+    /// Where the function or class is written.
+    value: usize,
+    /// Whether it is bound to `module.exports`, and has a name of its own.
+    by_exports: bool,
+}
+
+/// Of the entries of `out` that are one function or class, drops all but the
+/// one it is known by: `const add = function sum() {…}` gives it two names,
+/// and the grammar's own query lists a binding Clew's lists as well, so it
+/// was there twice, with two circles to tick. It goes by the outermost of
+/// them, which others call it by — but by its own for `module.exports =
+/// function Cache() {…}`.
+fn drop_named_again(out: &mut Vec<Located>, named: &[Named]) {
+    let rank = |n: &Named| {
+        let (start, end) = out[n.entry].declaration;
+        (n.by_exports, start, std::cmp::Reverse(end), n.entry)
+    };
+    let mut known: HashMap<usize, &Named> = HashMap::new();
+    for n in named {
+        let best = known.entry(n.value).or_insert(n);
+        if rank(n) < rank(best) {
+            *best = n;
+        }
+    }
+    let mut drop = vec![false; out.len()];
+    for n in named {
+        drop[n.entry] = known[&n.value].entry != n.entry;
+    }
+    let mut index = 0;
+    out.retain(|_| {
+        index += 1;
+        !drop[index - 1]
+    });
 }
 
 fn refine_kind<'a>(def: Node, kind: &'a str, lang: Lang, name: &str, source: &str) -> &'a str {
@@ -2050,9 +2418,6 @@ fn refine_kind<'a>(def: Node, kind: &'a str, lang: Lang, name: &str, source: &st
     match lang {
         Lang::JavaScript | Lang::TypeScript | Lang::Tsx if kind == "field" && function_valued() => {
             "method"
-        }
-        Lang::JavaScript | Lang::TypeScript | Lang::Tsx if kind == "constant" => {
-            ecma_binding_kind(def, name, source)
         }
         Lang::Lean => {
             let keyword = def
@@ -2337,10 +2702,10 @@ fn shape_of(def: Node, lang: Lang) -> (usize, Option<(usize, usize)>) {
         Lang::Swift if crate::swift::bodyless(def) => (first(def), None),
         Lang::Swift => (first(def), whole),
         Lang::Latex | Lang::Bibtex | Lang::Typst => (first(def), whole),
+        // (A key's lines are [`last_line_of_key`]'s.)
+        Lang::Yaml | Lang::Toml => (first(def), None),
         Lang::Json
         | Lang::Bash
-        | Lang::Yaml
-        | Lang::Toml
         | Lang::Html
         | Lang::Css
         | Lang::Scss
@@ -5449,7 +5814,7 @@ mod tests {
 
     #[test]
     fn language_without_tags_query_yields_empty() {
-        assert!(extract("a = 1\n", "toml").is_empty());
+        assert!(extract("a = 1\n", "klingon").is_empty());
     }
 }
 
@@ -6142,10 +6507,6 @@ def stub_only(x: str) -> str: ...
 
     #[test]
     fn a_language_without_an_outline_is_an_error_not_an_empty_file() {
-        assert_eq!(
-            try_extract_located("a = 1", "toml"),
-            Err(QueryError::Unsupported)
-        );
         assert_eq!(
             try_extract_located("x", "klingon"),
             Err(QueryError::Unsupported)
@@ -7498,6 +7859,137 @@ mod frontend_outline_tests {
         }
     }
 
+    /// A JavaScript function is one entry, however it is named: a binding's
+    /// statement and its part of it were listed as two, and a function with
+    /// a name of its own was there again under that. It ticked nothing to
+    /// tick one of them.
+    #[test]
+    fn a_javascript_function_is_listed_once_however_it_is_named() {
+        let listed = |src: &str, key: &str| -> Vec<String> {
+            outline(src, key)
+                .iter()
+                .map(|(line, kind, name)| format!("{line} {kind} {name}"))
+                .collect()
+        };
+        for (src, wanted) in [
+            ("const add = () => 1", &["1 function add"][..]),
+            ("const add = () => 1;\n", &["1 function add"]),
+            (
+                "const add = () => {\n  return 1;\n};\n",
+                &["1 function add"],
+            ),
+            ("export const add = () => 1;\n", &["1 function add"]),
+            ("const add = function () {};\n", &["1 function add"]),
+            ("const add = async () => 1;\n", &["1 function add"]),
+            ("var add = () => 1;\n", &["1 function add"]),
+            ("let add = () => 1;\n", &["1 function add"]),
+            (
+                "function f() {\n  const add = () => 1;\n}\n",
+                &["1 function f", "2 function add"],
+            ),
+            // With a name of its own.
+            ("const add = function add() {};\n", &["1 function add"]),
+            ("const add = function sum() {};\n", &["1 function add"]),
+            ("const add = function* add() {};\n", &["1 function add"]),
+            ("exports.add = function add() {};\n", &["1 function add"]),
+            (
+                "const o = { add: function add() {} };\n",
+                &["1 constant o", "1 function add"],
+            ),
+            (
+                "class A { add = function add() {} }\n",
+                &["1 class A", "1 method add"],
+            ),
+            ("const A = class B {};\n", &["1 class A"]),
+            (
+                "const Row = memo(function Row() {});\n",
+                &["1 function Row"],
+            ),
+            // The module's own name says nothing of it.
+            (
+                "module.exports = function Cache() {};\n",
+                &["1 function Cache"],
+            ),
+            (
+                "module.exports = function () {};\n",
+                &["1 function exports"],
+            ),
+            (
+                "var Cache = module.exports = function Cache() {};\n",
+                &["1 function Cache"],
+            ),
+            (
+                "const parse = exports.parse = function () {};\n",
+                &["1 function parse"],
+            ),
+            // Two functions are two.
+            (
+                "add(function add() {});\nconst add = () => 1;\n",
+                &["1 function add", "2 function add"],
+            ),
+            (
+                "const a = 1, add = () => 1;\n",
+                &["1 constant a", "1 function add"],
+            ),
+            // Each of a statement's on its own line.
+            (
+                "var a = require('a'),\n    add = function () {},\n    b = 2;\n",
+                &["1 variable a", "2 function add", "3 variable b"],
+            ),
+        ] {
+            assert_eq!(listed(src, "javascript"), wanted, "{src}");
+        }
+        for src in [
+            "const add = (): number => 1;\n",
+            "export const add = function add(): number { return 1; };\n",
+            "const add = exports.add = () => 1;\n",
+        ] {
+            assert_eq!(listed(src, "typescript"), ["1 function add"], "{src}");
+        }
+        for (key, src) in [
+            ("vue", "<script setup>\nconst add = () => 1;\n</script>\n"),
+            ("svelte", "<script>\n  const add = () => 1;\n</script>\n"),
+        ] {
+            assert_eq!(listed(src, key), ["2 function add"], "{src}");
+        }
+    }
+
+    /// The docs show what the whole statement declares, as far as its body:
+    /// through a wrapper and a second name too.
+    #[test]
+    fn a_javascript_bindings_signature_ends_at_its_body() {
+        for (src, wanted) in [
+            (
+                "const add = (a, b) => {\n  return a + b;\n};\n",
+                "const add = (a, b) =>",
+            ),
+            (
+                "export const add = function add(a) { return a; };\n",
+                "export const add = function add(a)",
+            ),
+            (
+                "const Row = memo(function Row(props) { return null; });\n",
+                "const Row = memo(function Row(props)",
+            ),
+            (
+                "var Cache = module.exports = function Cache() { this.a = 1; };\n",
+                "var Cache = module.exports = function Cache()",
+            ),
+            (
+                "var a = 1,\n    add = function (x) { return x; };\n",
+                "add = function (x)",
+            ),
+        ] {
+            let found = super::extract_located(src, "javascript");
+            let add = found
+                .iter()
+                .find(|l| l.symbol.kind == "function")
+                .unwrap_or_else(|| panic!("no function in {src}"));
+            let signature = &src[add.declaration.0..add.signature_end];
+            assert_eq!(signature.trim(), wanted);
+        }
+    }
+
     /// A stylesheet's outline: its rules by their selectors, nested in the
     /// at-rules that hold them, its keyframes and custom properties; SCSS's
     /// mixins, functions and variables, Less's mixins and variables.
@@ -7554,6 +8046,90 @@ mod frontend_outline_tests {
         }
     }
 
+    /// A heading is called by all its words, whatever is among them, and its
+    /// level is read off its tag.
+    #[test]
+    fn a_pages_heading_is_all_its_words() {
+        let page = "<h1>The <em>best</em> cart</h1>\n\
+                    <h2><a href=\"#x\">A linked title</a></h2>\n\
+                    <h2 class=\"a\">\n  On its\n  own lines\n</h2>\n\
+                    <h3>Plain &amp; simple &#8212; caf&#xe9; &unknown; R&D</h3>\n\
+                    <h2><span>2.1. </span>Numbered<a class=\"headerlink\" href=\"#n\">&#61633;</a></h2>\n\
+                    <H4 id=\"big\">Capital<br>letters</H4>\n\
+                    <h2><img src=\"a.png\" alt=\"Our &quot;logo&quot;\"></h2>\n\
+                    <h2><!-- none --></h2>\n\
+                    <h6>Zed</h6><h1>Abe</h1>\n\
+                    <header>No heading</header>\n";
+        let lines: Vec<&str> = page.lines().collect();
+        let listed: Vec<(usize, String, Option<usize>)> = outline(page, "html")
+            .into_iter()
+            .filter(|(_, kind, _)| kind == "section")
+            .map(|(line, _, name)| {
+                let level = super::heading_level(lines[line - 1], &name);
+                (line, name, level)
+            })
+            .collect();
+        let expected = [
+            (1, "The best cart", 1),
+            (2, "A linked title", 2),
+            (3, "On its own lines", 2),
+            (7, "Plain & simple — café &unknown; R&D", 3),
+            (8, "2.1. Numbered", 2),
+            (9, "Capital letters", 4),
+            (10, "Our \"logo\"", 2),
+            (12, "Zed", 6),
+            (12, "Abe", 1),
+        ];
+        let expected = expected.map(|(line, name, level)| (line, name.to_string(), Some(level)));
+        assert_eq!(listed, expected);
+    }
+
+    /// Several keys on one line are listed as they are written; those of a
+    /// key on its own line are not: it says them all.
+    #[test]
+    fn keys_on_one_line_are_in_their_order() {
+        let names = |text: &str, lang: &str| -> Vec<String> {
+            outline(text, lang)
+                .into_iter()
+                .map(|(_, _, name)| name)
+                .collect()
+        };
+        let json = "{\"z\": 1, \"a\": {\"m\": 1, \"c\": 2},\n \"b\": {\n  \"y\": 1, \"d\": {\"x\": 1}\n }}\n";
+        assert_eq!(names(json, "json"), ["z", "a", "b", "y", "d"]);
+        assert_eq!(names(json, "yaml"), ["z", "a", "b", "y", "d"]);
+        assert_eq!(
+            names("z = 1\n[t]\nb = { c = 1 }\n", "toml"),
+            ["z", "t", "b"]
+        );
+    }
+
+    /// Code that shares a line is listed as it is written: a type before what
+    /// is in it.
+    #[test]
+    fn what_shares_a_line_is_in_the_order_it_is_written() {
+        for (lang, text, written) in [
+            (
+                "typescript",
+                "interface Zone { b: number; a: number }\n",
+                &["Zone", "b", "a"][..],
+            ),
+            (
+                "rust",
+                "enum M {\n    Open { pane: usize, at: usize },\n}\n",
+                &["M", "Open", "pane", "at"],
+            ),
+            (
+                "css",
+                ".b { --x: 1px; } .a { --w: 2px; }\n",
+                &[".b", "--x", ".a", "--w"],
+            ),
+        ] {
+            let listed = outline(text, lang);
+            let listed: Vec<&str> = listed.iter().map(|(_, _, name)| name.as_str()).collect();
+            assert_eq!(listed, written, "{lang}");
+        }
+    }
+
     #[test]
     fn a_pages_headings_and_ids_and_a_json_files_keys() {
         let o = outline(
@@ -7575,19 +8151,172 @@ mod frontend_outline_tests {
             "{\n  \"name\": \"web\",\n  \"scripts\": {\n    \"build\": \"vite build\"\n  },\n  \"deep\": { \"a\": { \"b\": 1 } }\n}\n",
             "json",
         );
-        for (line, name) in [
-            (2, "name"),
-            (3, "scripts"),
-            (4, "build"),
-            (6, "deep"),
-            (6, "a"),
-        ] {
+        for (line, name) in [(2, "name"), (3, "scripts"), (4, "build"), (6, "deep")] {
             assert!(
                 has(&o, line, "field", name),
                 "no {name} on line {line} in {o:?}"
             );
         }
         assert!(!o.iter().any(|(_, _, n)| n == "b"), "two levels: {o:?}");
+    }
+
+    /// A YAML file's keys, two levels of them, each over its own lines, in
+    /// each of its documents; of a list, its items that are named.
+    #[test]
+    fn a_yaml_files_keys() {
+        let listed = |src: &str| -> Vec<(usize, usize, String)> {
+            super::extract(src, "yaml")
+                .into_iter()
+                .inspect(|s| assert_eq!(s.kind, "field"))
+                .map(|s| (s.line, s.end_line, s.name))
+                .collect()
+        };
+        let is = |found: Vec<(usize, usize, String)>, wanted: &[(usize, usize, &str)]| {
+            let found: Vec<(usize, usize, &str)> =
+                found.iter().map(|(a, b, n)| (*a, *b, n.as_str())).collect();
+            assert_eq!(found, wanted);
+        };
+        is(
+            listed(
+                "# A workflow.\nname: CI\n\"on\":\n  push:\n    branches: [main]\n  'pull request':\n\nenv: { A: 1 }\n<<: *shared\njobs:\n  # The build.\n  build:\n    steps:\n      - run: |\n          name: no\n\n  test: {}\n\n\n",
+            ),
+            &[
+                (2, 2, "name"),
+                (3, 6, "on"),
+                (4, 5, "push"),
+                (6, 6, "pull request"),
+                (8, 8, "env"),
+                (10, 17, "jobs"),
+                (12, 15, "build"),
+                (17, 17, "test"),
+            ],
+        );
+        is(
+            listed("kind: Service\n---\nkind: Deployment\nspec:\n  replicas: 1\n"),
+            &[
+                (1, 1, "kind"),
+                (3, 3, "kind"),
+                (4, 5, "spec"),
+                (5, 5, "replicas"),
+            ],
+        );
+        is(
+            listed("- name: Install\n  hosts: all\n- hosts: web\n- name: \"Set up\"\n"),
+            &[(1, 2, "Install"), (4, 4, "Set up")],
+        );
+        is(listed("just words\n"), &[]);
+        is(listed(""), &[]);
+    }
+
+    /// A file written to be filled in — a Helm chart's, one with Jinja in
+    /// it — has the keys it is written with, each on its line.
+    #[test]
+    fn a_yaml_templates_keys_are_where_they_are_written() {
+        let listed = |src: &str| -> Vec<String> {
+            super::extract(src, "yaml")
+                .into_iter()
+                .map(|s| format!("{}-{} {}", s.line, s.end_line, s.name))
+                .collect()
+        };
+        assert_eq!(
+            listed(
+                "{{- if .Values.on }}\nkind: Deployment\nmetadata:\n  name: {{ include \"web.name\" . }}\n  labels:\n    {{- include \"web.labels\" . | nindent 4 }}\nspec:\n  {{- if not .Values.scaled }}\n  replicas: {{ .Values.many }}\n  {{- end }}\n  {{ .Values.key }}: 1\n{{- end }}\n",
+            ),
+            [
+                "2-2 kind",
+                "3-6 metadata",
+                "4-4 name",
+                "5-6 labels",
+                "7-11 spec",
+                "9-9 replicas",
+                "11-11 {{ .Values.key }}",
+            ]
+        );
+        assert_eq!(
+            listed(
+                "{% set v = 1 %}\npackage:\n  name: é {{ v }}\n{# why #}\nbuild:\n  {% if win %}\n  number: 0\n  {% endif %}\n",
+            ),
+            ["2-3 package", "3-3 name", "5-8 build", "7-7 number"]
+        );
+        // Lines of a text are the text's, whatever they hold.
+        assert_eq!(
+            listed(
+                "light:\n  is_on: >\n    {% if on %}\n      yes\n    {% endif %}\n    or no\n  next: 1\n",
+            ),
+            ["1-7 light", "2-6 is_on", "7-7 next"]
+        );
+        // What a workflow fills in is text to YAML.
+        assert_eq!(
+            listed("jobs:\n  build:\n    runs-on: ${{ matrix.os }}\n"),
+            ["1-3 jobs", "2-3 build"]
+        );
+    }
+
+    /// One word half typed, and the grammar gives the whole file up: the rest
+    /// of it is listed still.
+    #[test]
+    fn a_half_written_yaml_file_keeps_its_keys() {
+        for typed in ["ab", "ab: [", "ab: \"x", "- ab", "[ab", "ab: {{ .x"] {
+            let source = format!("name: CI\njobs:\n  build:\n    a: 1\n{typed}\nlast: 1\n");
+            let listed: Vec<String> = super::extract(&source, "yaml")
+                .into_iter()
+                .filter(|s| s.name != "ab")
+                .map(|s| format!("{}-{} {}", s.line, s.end_line, s.name))
+                .collect();
+            let jobs = if typed == "- ab" {
+                "2-5 jobs"
+            } else {
+                "2-4 jobs"
+            };
+            assert_eq!(
+                listed,
+                ["1-1 name", jobs, "3-4 build", "6-6 last"],
+                "{typed}"
+            );
+        }
+    }
+
+    /// A TOML file's tables by their heads, each with its keys, and the keys
+    /// over the first: a table ends with its last key, not at the next one's
+    /// head.
+    #[test]
+    fn a_toml_files_tables_and_keys() {
+        let listed = |src: &str| -> Vec<String> {
+            super::extract(src, "toml")
+                .into_iter()
+                .inspect(|s| assert_eq!(s.kind, "field"))
+                .map(|s| format!("{}-{} {}", s.line, s.end_line, s.name))
+                .collect()
+        };
+        assert_eq!(
+            listed(
+                "# Ours.\ntitle = \"x\"\nowner.name = \"Tom\"\n\n[package]\nname = \"clew\" # it\n\"a key\" = [\n  1,\n]\n\n# More.\n[dependencies.tokio]\nversion = { a = 1 }\n\n# One.\n[[bin]]\npath = \"a\"\n[[bin]]\n[tool.\"my tool\"]\n",
+            ),
+            [
+                "2-2 title",
+                "3-3 owner.name",
+                "5-9 package",
+                "6-6 name",
+                "7-9 a key",
+                "12-13 dependencies.tokio",
+                "13-13 version",
+                "16-17 bin",
+                "18-18 bin",
+                "19-19 tool.\"my tool\"",
+            ]
+        );
+        // A list's items, each one row, by the names they give.
+        assert_eq!(
+            listed(
+                "[[package]]\nname = \"serde\" # it\nversion = \"1\"\n\n[[package]]\nversion = \"2\"\n'name' = 'a b'\n[[package]]\nname = 1\n",
+            ),
+            ["1-3 package serde", "5-7 package a b", "8-9 package"]
+        );
+        // Half written, all but the line that is.
+        assert_eq!(
+            listed("[package]\nname = \"clew\nversion = \"1\"\n[dependencies]\nserde = \n"),
+            ["1-3 package", "3-3 version", "4-5 dependencies"]
+        );
     }
 
     /// A component file's outline is its script's, each symbol on the line

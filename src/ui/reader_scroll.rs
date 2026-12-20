@@ -6,7 +6,7 @@ use iced::advanced::widget::operation::scrollable::Scrollable as ScrollState;
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, mouse, overlay, renderer};
 use iced::widget::{Id, Scrollable};
-use iced::{Element, Event, Length, Rectangle, Size, Vector};
+use iced::{Element, Event, Length, Rectangle, Size, Vector, window};
 
 /// `scrollable`, publishing `report` whenever the reader scrolls it: the
 /// wheel or the trackpad anywhere over it, its scrollbar included, a drag of
@@ -29,17 +29,34 @@ pub(crate) fn reader_scroll<'a, Message: Clone + 'a>(
     scrollable: Scrollable<'a, Message>,
     report: Option<Message>,
 ) -> Element<'a, Message> {
+    reader_scroll_asked(scrollable, report, None)
+}
+
+/// What is asked at a frame: a message, where there is something to say.
+pub(crate) type Ask<'a, Message> = Box<dyn Fn() -> Option<Message> + 'a>;
+
+/// [`reader_scroll`], and `ask` asked at each frame, once what is in the
+/// scrollable has had it and knows how much of it is in view. (Told of every
+/// change of the viewport instead, the app would be drawn anew at each step
+/// of a scroll, for what changes at a few of them.)
+pub(crate) fn reader_scroll_asked<'a, Message: Clone + 'a>(
+    scrollable: Scrollable<'a, Message>,
+    report: Option<Message>,
+    ask: Option<Ask<'a, Message>>,
+) -> Element<'a, Message> {
     Element::new(ReaderScroll {
         scrollable: scrollable.into(),
         report,
+        ask,
     })
 }
 
 /// See [`reader_scroll`]: the scrollable unchanged — its layout, drawing,
-/// state and events — plus the report.
+/// state and events — plus the report, and what is asked at a frame.
 struct ReaderScroll<'a, Message> {
     scrollable: Element<'a, Message>,
     report: Option<Message>,
+    ask: Option<Ask<'a, Message>>,
 }
 
 impl<Message> ReaderScroll<'_, Message> {
@@ -177,6 +194,11 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for ReaderScro
             && let Some(report) = &self.report
         {
             shell.publish(report.clone());
+        }
+        if let Event::Window(window::Event::RedrawRequested(_)) = event
+            && let Some(message) = self.ask.as_ref().and_then(|ask| ask())
+        {
+            shell.publish(message);
         }
     }
 

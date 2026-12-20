@@ -1434,11 +1434,12 @@ pub(crate) fn markdown_pane<'a>(
     } else {
         page
     };
-    // Scrolled by the reader, it goes nowhere by itself any more.
-    let goes = v.page.goal.is_some() || v.page.turned.is_some();
+    // Scrolled by the reader, it goes nowhere by itself any more, and is read
+    // where it is scrolled to.
+    let goes = v.page.goal.is_some() || v.page.turned.is_some() || v.page.at_caret;
     let report = reader_scroll_report(app, pane, &v.abs)
         .or_else(|| goes.then_some(Message::Editor(EditorMsg::ReaderScrolled(pane))));
-    mouse_area(reader_scroll(
+    mouse_area(reader_scroll_asked(
         scrollable(page)
             .id(doc_scroll_id(pane))
             .width(Fill)
@@ -1446,6 +1447,7 @@ pub(crate) fn markdown_pane<'a>(
             .direction(thin_scroll())
             .style(theme::overlay_scrollbar),
         report,
+        super::outline::asks_where(app, pane),
     ))
     .on_press(Message::Editor(EditorMsg::PaneFocused(pane)))
     .into()
@@ -3859,32 +3861,24 @@ pub(crate) fn hairline() -> Element<'static, Message> {
         .into()
 }
 
-/// What an empty outline says: why there is nothing to list. A language
-/// without an outline query, and one whose query does not compile (a grammar
-/// bump broke it), are not files without symbols — the last used to read as
-/// one, silently.
-pub(crate) fn empty_outline_note(lang_key: Option<&str>) -> String {
+/// Why a file in the language `lang_key` has an empty outline, where that is
+/// no fault of the file's: its language's query does not compile (a grammar
+/// bump broke it). It used to read as a file with no symbols, silently.
+pub(crate) fn broken_outline(lang_key: Option<&str>) -> Option<String> {
     use crate::highlight::{Lang, tags_query};
-    outline_note_for(
-        lang_key
-            .and_then(Lang::from_key)
-            .map(|lang| tags_query(lang).map(|_| ())),
-    )
+    let lang = lang_key.and_then(Lang::from_key)?;
+    outline_broken_by(tags_query(lang).map(|_| ()))
 }
 
-/// [`empty_outline_note`] given how the language's outline query came out
-/// (`None`: no language at all).
-pub(crate) fn outline_note_for(query: Option<Result<(), crate::highlight::QueryError>>) -> String {
+/// [`broken_outline`] given how the language's outline query came out.
+pub(crate) fn outline_broken_by(query: Result<(), crate::highlight::QueryError>) -> Option<String> {
     use crate::highlight::QueryError;
     match query {
-        Some(Err(QueryError::Invalid(e))) => {
-            tr!(
-                "The outline isn't available because its query doesn't compile ({error}).",
-                error = e
-            )
-        }
-        Some(Err(QueryError::Unsupported)) | None => tr!("No Outline for This Language").into(),
-        Some(Ok(())) => tr!("No Symbols in This File").into(),
+        Err(QueryError::Invalid(e)) => Some(tr!(
+            "The outline isn't available because its query doesn't compile ({error}).",
+            error = e
+        )),
+        Err(QueryError::Unsupported) | Ok(()) => None,
     }
 }
 
@@ -4087,8 +4081,17 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
     let Some(v) = app.active_viewer() else {
         return space().into();
     };
-    if v.symbols.is_empty() {
-        return compact_empty_state(Glyph::List, empty_outline_note(v.lang_key));
+    // Nothing to tick off: a file with no symbols, or of data, whose keys
+    // are the Outline's to list.
+    let ticks = |s: &crate::outline::Symbol| crate::notes::is_read_through(&s.kind, &s.name);
+    let is_data = v
+        .lang_key
+        .is_some_and(|lang| !crate::highlight::is_code(lang));
+    if v.symbols.is_empty() || (is_data && !v.symbols.iter().any(ticks)) {
+        return match broken_outline(v.lang_key) {
+            Some(why) => compact_empty_state(Glyph::ListChecks, why),
+            None => super::sidebar::empty_state(Glyph::ListChecks, tr!("No Symbols"), "", None),
+        };
     }
     // The symbol the reading cursor is currently inside, to highlight its row.
     let current = match &app.proj.explain.view {
@@ -4273,7 +4276,7 @@ pub(crate) fn outline_content(app: &App) -> Element<'_, Message> {
 
 /// How far an outline row at `depth` stands in: a step per level, four at
 /// most, so a deep item keeps room for its name.
-fn outline_indent(depth: usize) -> f32 {
+pub(crate) fn outline_indent(depth: usize) -> f32 {
     depth.min(4) as f32 * OUTLINE_INDENT_STEP
 }
 
@@ -4286,10 +4289,10 @@ const OUTLINE_TOGGLE_W: f32 = 21.0;
 const OUTLINE_ROW_GAP: f32 = 2.0;
 /// The room an outline row's kind takes ("fn"), and the gap before the
 /// name after it.
-const OUTLINE_KIND_W: f32 = 34.0;
-const OUTLINE_KIND_GAP: f32 = 4.0;
+pub(crate) const OUTLINE_KIND_W: f32 = 34.0;
+pub(crate) const OUTLINE_KIND_GAP: f32 = 4.0;
 /// The room an outline row keeps after its words, inside its band.
-const OUTLINE_ROW_END: f32 = 8.0;
+pub(crate) const OUTLINE_ROW_END: f32 = 8.0;
 /// The room over and under an outline row's name and what is said under
 /// it, inside its band: the name where a row of one line has it, the
 /// sentence close under it, and as much under the two as over them — the

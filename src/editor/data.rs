@@ -23,6 +23,7 @@ use clew_protocol::ProjectMap;
 use crate::tr;
 
 use super::find::Match;
+use super::viewer::read_at;
 
 /// How a data file is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -672,17 +673,8 @@ impl Data {
     pub fn line(&self) -> Option<usize> {
         match self.form {
             Form::Table => {
-                let sheet = self.table()?;
-                let (row, _) = sheet.pick?.head;
-                match (&self.tree, sheet.line(row)) {
-                    (_, Some(line)) => Some(line),
-                    // A record of a list is on the line it begins on.
-                    (Some(tree), None) => {
-                        let id = tree.json.children(ROOT).nth(sheet.table_row(row))?;
-                        Some(tree.json.line(id))
-                    }
-                    (None, None) => None,
-                }
+                let (row, _) = self.table()?.pick?.head;
+                self.line_of_row(row)
             }
             Form::Diagram => {
                 let chart = self.chart()?;
@@ -695,6 +687,54 @@ impl Data {
             }
             Form::Source => None,
         }
+    }
+
+    /// The line of the file (from 0) the view shown is read at, scrolled `y`
+    /// down, its rows `row_h` tall: the picked one's, while that is in view —
+    /// said so — else that of the row it is scrolled to (`viewer::read_at`).
+    pub fn line_read(&self, y: f32, row_h: f32) -> Option<(usize, bool)> {
+        let (picked, rows, head) = match self.form {
+            Form::Table => {
+                let sheet = self.table()?;
+                let picked = sheet.pick.map(|pick| pick.head.0);
+                (picked, sheet.rows(), head_h(row_h))
+            }
+            Form::Tree => {
+                let tree = self.tree()?;
+                let picked = tree.pick.and_then(|id| tree.row_of(id));
+                (picked, tree.rows.len(), TREE_TOP)
+            }
+            Form::Diagram | Form::Source => return self.line().map(|line| (line, true)),
+        };
+        let height = self.room.map_or(0.0, |room| (room.height - head).max(0.0));
+        let in_view = |row: usize| {
+            let top = row as f32 * row_h;
+            top > y - row_h && top < y + height
+        };
+        if picked.is_some_and(in_view) {
+            return self.line().map(|line| (line, true));
+        }
+        let most = rows as f32 * row_h - height;
+        let row = ((y + read_at(y, most, height)) / row_h) as usize;
+        let row = row.min(rows.checked_sub(1)?);
+        let line = match self.form {
+            Form::Tree => {
+                let tree = self.tree()?;
+                tree.json.line(tree.rows.get(row)?.id)
+            }
+            _ => self.line_of_row(row)?,
+        };
+        Some((line, false))
+    }
+
+    /// The line the table's `row` begins on: a record of a list, that it does.
+    fn line_of_row(&self, row: usize) -> Option<usize> {
+        let sheet = self.table()?;
+        sheet.line(row).or_else(|| {
+            let json = &self.tree.as_ref()?.json;
+            let id = json.children(ROOT).nth(sheet.table_row(row))?;
+            Some(json.line(id))
+        })
     }
 
     /// Put the reader at what stands on `line` (from 0): the row to have in

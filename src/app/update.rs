@@ -187,6 +187,11 @@ impl App {
             Some(reveal) => Task::batch([task, reveal]),
             None => task,
         };
+        // The Outline, where the reader is in the file.
+        let task = match self.sync_outline() {
+            Some(kept) => Task::batch([task, kept]),
+            None => task,
+        };
         let task = match self.sync_git_status() {
             Some(read) => Task::batch([task, read]),
             None => task,

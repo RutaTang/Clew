@@ -225,11 +225,12 @@ impl<'a> Reader<'a> {
         lead: usize,
         pane: Option<InPane<'a>>,
     ) -> Element<'a, Message> {
-        let placed = |i: usize, drawn: Element<'a, Message>| match pane {
+        let placed = |i: usize, many: usize, drawn: Element<'a, Message>| match pane {
             Some(pane) => {
                 let (item, at) = (lead + i, pane.pane);
+                let last = item + many == self.doc.items();
                 let pressed = Message::Editor(EditorMsg::PagePressed { pane: at, item });
-                spot(item, pane, pressed, drawn)
+                spot(item, last, pane, Some(pressed), drawn)
             }
             None => drawn,
         };
@@ -245,11 +246,11 @@ impl<'a> Reader<'a> {
                 run += 1;
             }
             if run > 0 {
-                column = column.push(placed(i, self.pictures(&items[i..i + run])));
+                column = column.push(placed(i, run, self.pictures(&items[i..i + run])));
                 i += run;
             } else {
                 let item = markdown::item(self, self.settings, &items[i], lead + i);
-                column = column.push(placed(i, item));
+                column = column.push(placed(i, 1, item));
                 i += 1;
             }
         }

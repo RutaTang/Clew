@@ -20,6 +20,7 @@ pub(crate) fn short_kind(kind: &str) -> &'static str {
         "variant" => "variant",
         "variable" => "var",
         "field" => "field",
+        "property" => "prop",
         "type" => "type",
         "table" => "table",
         "view" => "view",

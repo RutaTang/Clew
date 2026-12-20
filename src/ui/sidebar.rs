@@ -1,4 +1,5 @@
-//! Left sidebar and its tabs (files/search/trail/notes/progress/semantic/walk).
+//! Left sidebar and its tabs (files/search/trail/notes/progress/semantic/walk;
+//! the outline is `ui::outline`).
 
 use super::*;
 // Explicit macro imports shadow the glob from `super`, disambiguating
@@ -7,8 +8,9 @@ use iced::widget::{column, row};
 
 /// The sidebar tabs in strip order — the one source of truth for both rendering
 /// the strip and computing which one to scroll into view (`reveal_sidebar_tab`).
-pub(crate) const SIDEBAR_TABS: [(&str, SidebarTab); 12] = [
+pub(crate) const SIDEBAR_TABS: [(&str, SidebarTab); 13] = [
     ("FILES", SidebarTab::Files),
+    ("OUTLINE", SidebarTab::Outline),
     ("SEARCH", SidebarTab::Search),
     ("FIND", SidebarTab::Semantic),
     ("WALK", SidebarTab::Walk),
@@ -28,7 +30,7 @@ pub(crate) const SIDEBAR_TABS: [(&str, SidebarTab); 12] = [
 /// them — a function's calls, tracing a value, the import graph, a symbol's
 /// docs — from the overflow, the reader's progress first there, and from
 /// the command palette; the strip's last button then wears the view's icon.
-pub(crate) const STRIP_VIEWS: usize = 6;
+pub(crate) const STRIP_VIEWS: usize = 7;
 
 /// Where the strip's views stand: their top edge below the top bar, and
 /// their row's right edge (the ⋯'s) from the sidebar's left — what the
@@ -41,6 +43,7 @@ pub(crate) const VIEWS_ROW_H: f32 = 28.0 + 2.0 * 2.0;
 pub(crate) fn tab_glyph(tab: SidebarTab) -> Glyph {
     match tab {
         SidebarTab::Files => Glyph::Folder,
+        SidebarTab::Outline => Glyph::Outline,
         SidebarTab::Search => Glyph::SearchCode,
         SidebarTab::Semantic => Glyph::FindMeaning,
         SidebarTab::Trail => Glyph::Route,
@@ -72,6 +75,7 @@ pub(crate) fn tab_action(tab: SidebarTab) -> Option<crate::keymap::Action> {
 pub(crate) fn tab_name(tab: SidebarTab) -> &'static str {
     match tab {
         SidebarTab::Files => tr!("Files"),
+        SidebarTab::Outline => tr!("Outline"),
         SidebarTab::Search => tr!("Search Text"),
         SidebarTab::Semantic => tr!("Semantic Search"),
         SidebarTab::Trail => tr!("Reading Trail"),
@@ -234,6 +238,7 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
 
     let content: Element<'_, Message> = match app.sidebar {
         SidebarTab::Files => files_tab(app),
+        SidebarTab::Outline => super::outline::outline_tab(app),
         SidebarTab::Search => search_tab(app),
         SidebarTab::Semantic => semantic_tab(app),
         SidebarTab::Trail => trail_tab(app),
