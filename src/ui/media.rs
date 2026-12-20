@@ -28,8 +28,10 @@ pub(crate) fn media_pane<'a>(
         Body::Picture(shown) => picture(pane, shown),
         Body::Pdf(pdf) => pdf_pages(app, pane, v, media, pdf),
     };
+    // (Another file in the same room is told it too.)
     let measure = move |room: iced::Size| Message::Editor(EditorMsg::MediaRoom { pane, room });
     let body = iced::widget::sensor(container(body).width(Fill).height(Fill))
+        .key_ref(v.abs.as_path())
         .on_show(measure)
         .on_resize(measure);
     mouse_area(body)

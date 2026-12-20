@@ -80,8 +80,10 @@ pub(crate) fn data_pane<'a>(
             .height(Fill),
         reader_scroll_report(app, pane, &v.abs),
     );
+    // (Another file in the same room is told it too.)
     let measure = move |room: iced::Size| act(DataMsg::Room(room));
     let scroller = iced::widget::sensor(scroller)
+        .key_ref(v.abs.as_path())
         .on_show(measure)
         .on_resize(measure);
     // One table, another, the tree: each a view of its own, its state with
