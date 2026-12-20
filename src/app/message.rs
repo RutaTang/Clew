@@ -711,6 +711,9 @@ pub enum EditorMsg {
         of: crate::viewer::PageOf,
         page: crate::app::pages::MadePage,
     },
+    /// `pane`'s page, or its notebook, is read at another part of it than
+    /// before: scrolling either tells the app nothing else.
+    PageRead(usize),
     /// A press on a block of `pane`'s page.
     PagePressed {
         pane: usize,
@@ -969,6 +972,14 @@ pub enum ReadingMsg {
     NotesSearch(String),
     /// The Notes view's switch: the open file's notes, or the project's.
     NotesLevel(ReadLevel),
+    /// What is typed in the Outline's search.
+    OutlineSearch(String),
+    /// Enter in it: to the first part it found.
+    OutlineSubmitted,
+    /// To a part of the file being read, by its number in the Outline.
+    OutlineGo(usize),
+    /// The Outline's list, scrolled this far down.
+    OutlineScrolled(f32),
     /// What is typed in the Reading trail's search.
     TrailSearch(String),
     /// What is typed in the Progress view's search.
@@ -3067,6 +3078,7 @@ impl EditorMsg {
             | EditorMsg::NbExpandAll { .. }
             | EditorMsg::ToggleMarkdownSource(..)
             | EditorMsg::PageMade { .. }
+            | EditorMsg::PageRead(..)
             | EditorMsg::PagePressed { .. }
             | EditorMsg::PageLink { .. } => None,
         }
@@ -3148,6 +3160,10 @@ impl ReadingMsg {
             | ReadingMsg::LineNoteCancel
             | ReadingMsg::NotesSearch(..)
             | ReadingMsg::NotesLevel(..)
+            | ReadingMsg::OutlineSearch(..)
+            | ReadingMsg::OutlineSubmitted
+            | ReadingMsg::OutlineGo(..)
+            | ReadingMsg::OutlineScrolled(..)
             | ReadingMsg::TrailSearch(..)
             | ReadingMsg::ProgressSearch(..)
             | ReadingMsg::ProgressLevel(..)

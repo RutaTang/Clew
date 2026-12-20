@@ -312,7 +312,16 @@ use crate::incremental::Version;
 ///     file's imports; C unions and callback typedefs, Java records and
 ///     enums, Dart extension types and Elixir `defimpl`s in the outline.
 /// 113: the line each symbol ends on ([`CachedSymbol::end_line`]).
-pub(crate) const CACHE_VERSION: u32 = 114;
+/// 114: LaTeX's and Typst's passages, and what a label names
+///     ([`CachedCalls::labels`]).
+/// 115: a JavaScript function or class given a name by a binding is one
+///     symbol, no longer two; each binding of a statement of several has its
+///     own line, and symbols that begin on one line are in the order they
+///     are written in.
+///
+/// (`graph::index`'s `what_is_kept_changes_with_its_version` fails where what
+/// is kept of a file has changed and this has not.)
+pub(crate) const CACHE_VERSION: u32 = 115;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

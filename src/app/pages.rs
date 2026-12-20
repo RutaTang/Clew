@@ -50,6 +50,7 @@ impl Viewer {
     /// block there, which is marked — or to its source, where the page has
     /// nothing of the line. With no line, to its beginning.
     pub(crate) fn page_to(&mut self, line: Option<usize>) {
+        self.page.at_caret = line.is_some();
         let Some(doc) = self.shows_page().cloned() else {
             return;
         };
@@ -107,6 +108,7 @@ impl Viewer {
             let line = doc.line_of(item);
             self.target_line = Some(line);
             self.caret = Some((line - 1, 0));
+            self.page.at_caret = true;
             self.page_to_item(Some(item));
         }
     }
@@ -127,6 +129,7 @@ impl Viewer {
             caret: own,
         });
         self.caret = Some(own);
+        self.page.at_caret = true;
         self.selection = None;
         self.visual = None;
     }
@@ -149,6 +152,7 @@ impl Viewer {
     fn page_scrolled(&mut self) {
         self.page.goal = None;
         self.page.turned = None;
+        self.page.at_caret = false;
     }
 
     /// Show its page, at what was read of its source.
@@ -517,9 +521,9 @@ impl App {
         if v.shows_page().is_none() {
             return Task::none();
         }
+        v.page_scrolled();
         v.caret_to_item(item, None);
         v.target_line = None;
-        v.page_scrolled();
         self.reader_moved_caret(pane);
         self.source_pressed();
         let follow = self.follow_caret(Task::none());

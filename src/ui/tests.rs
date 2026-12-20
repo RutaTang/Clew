@@ -4,6 +4,7 @@
 
 mod data;
 mod formulas;
+mod outline;
 mod pages;
 #[cfg(target_os = "macos")]
 mod pdfsync;
@@ -19351,7 +19352,7 @@ fn the_window_resizes_from_its_edges_and_corners() {
     }
 }
 
-/// The sidebar's strip holds its six everyday views and nothing else; a
+/// The sidebar's strip holds its seven everyday views and nothing else; a
 /// view opened by what shows it (a function's calls, a value traced, the
 /// import graph, a symbol's docs) has no name over it: the strip's last
 /// button wears its icon, and is named for it. Its name stood over the
@@ -19362,7 +19363,7 @@ fn a_view_off_the_strip_is_named_by_the_strips_last_button() {
     app.show_left_sidebar = true;
     use super::sidebar::{SIDEBAR_TABS, STRIP_VIEWS, more_views_face, tab_glyph, tab_name};
     use crate::ui::Glyph;
-    assert_eq!(STRIP_VIEWS, 6);
+    assert_eq!(STRIP_VIEWS, 7);
     for (at, (_, tab)) in SIDEBAR_TABS.iter().enumerate() {
         let (glyph, name) = more_views_face(*tab);
         if at < STRIP_VIEWS {
@@ -27785,7 +27786,7 @@ fn a_narrow_row_keeps_its_subject() {
         let mut sim = sim_elem(super::history::history_tab(app));
         text_at(&mut sim, what, 0).is_some()
     };
-    app.sidebar_width = 160.0;
+    app.sidebar_width = 180.0;
     assert!(
         said(&app, |t| t.starts_with("Ta") && t != "Tax the total"),
         "its subject, cut, at the narrowest"
@@ -27811,7 +27812,7 @@ fn a_narrow_row_keeps_its_subject() {
 #[test]
 fn a_commits_row_says_when_whole() {
     let (mut app, ..) = history_app();
-    for width in [160.0, 260.0, 420.0] {
+    for width in [180.0, 260.0, 420.0] {
         app.sidebar_width = width;
         let mut sim = sim_elem(super::history::history_tab(&app));
         assert!(

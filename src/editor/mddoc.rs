@@ -69,6 +69,8 @@ pub struct Doc {
     /// Where its items are written: those that begin a block, in the page's
     /// order.
     pub spots: Vec<Spot>,
+    /// Its headings, in order: what its outline lists.
+    pub headings: Vec<Heading>,
     /// The item each of its headings and anchors is, by the name a link
     /// gives it: `#getting-started`.
     names: HashMap<String, usize>,
@@ -82,6 +84,18 @@ pub struct Doc {
 /// How many pixels are drawn for a document's pictures that are PDFs: some
 /// forty figures. One after them is named by its words.
 const MOST_DRAWN: usize = 48_000_000;
+
+/// A heading of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    /// How many `#` it has: 1 for a title.
+    pub level: usize,
+    /// Its words, in one line, for a list that draws letters and nothing
+    /// else: a formula in them as one writes it without TeX (`L²`).
+    pub words: String,
+    /// Which of the document's items it is.
+    pub item: usize,
+}
 
 /// Where one of a document's items is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +114,11 @@ pub struct Seen {
     pub into: f32,
     /// The one a third of the way down the view, where it is read.
     pub third: usize,
+    /// The one it is read at as it is scrolled to its ends
+    /// (`viewer::read_at`), and where those are.
+    pub read: usize,
+    pub begins: f32,
+    pub ends: f32,
     /// The last one that begins in the view.
     pub foot: usize,
 }
@@ -452,11 +471,28 @@ impl Named {
     }
 }
 
-/// The words of `text`, a formula in them as it is written.
-fn words_of(text: &markdown::Text) -> String {
+/// The words of `text`, with the word that stands for each formula in them.
+fn read_words(text: &markdown::Text) -> String {
     let spans = text.spans(crate::theme::document_markdown_settings_at(16.0).style);
-    let words: String = spans.iter().map(|span| span.text.as_ref()).collect();
-    formula::as_written(&words).into_owned()
+    spans.iter().map(|span| span.text.as_ref()).collect()
+}
+
+/// `words`, of a heading, in one line and in letters alone: each formula in
+/// them as a LaTeX section's title has it in its outline (`$\ell^2$` is
+/// `ℓ²`) — or as it is written, where that says nothing.
+fn in_letters(words: &str) -> String {
+    let said = |piece: &str| match Formula::of_word(piece) {
+        Some(formula) => {
+            let said = clew_core::latex::plain_text(&format!("${}$", formula.tex));
+            match said.is_empty() {
+                true => formula.written(),
+                false => said,
+            }
+        }
+        None => piece.to_string(),
+    };
+    let said: String = formula::parted(words).into_iter().map(said).collect();
+    said.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The link definitions a piece of a document may use: each run and block of
@@ -625,7 +661,8 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
             Event::Start(Tag::HtmlBlock) => {
                 if depth == 0 && range.start >= at {
                     runs.push(&source[at..range.start]);
-                    runs.html(&source[range.clone()], Html::Block);
+                    let headed = |by: usize| places(moved.was(range.start + by));
+                    runs.html(&source[range.clone()], Html::Block(&headed));
                     at = range.end;
                 }
                 depth += 1;
@@ -645,6 +682,7 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
     }
     runs.push(&source[at..]);
     let mut named = Named::default();
+    let mut headings = Vec::new();
     let mut spots = Vec::new();
     // The item each of the blocks begins with.
     let mut first = Vec::with_capacity(runs.begun.len());
@@ -672,8 +710,18 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
             }
         }
         for (i, item) in items.iter().enumerate() {
-            if let Item::Heading(_, words) = item {
-                named.heading(&words_of(words), many + i);
+            if let Item::Heading(level, words) = item {
+                let (item, words) = (many + i, read_words(words));
+                named.heading(&formula::as_written(&words), item);
+                // (A logo alone is a heading of no words.)
+                let words = in_letters(&words);
+                if !words.is_empty() {
+                    headings.push(Heading {
+                        level: *level as usize,
+                        words,
+                        item,
+                    });
+                }
             }
         }
         many += items.len();
@@ -706,6 +754,7 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
         math: runs.formulas,
         drawings: RefCell::default(),
         spots,
+        headings,
         names,
         room: Cell::new(MOST_DRAWN),
     }
@@ -814,9 +863,10 @@ struct Begun {
 
 /// How a piece of HTML stands in the file.
 #[derive(Clone, Copy)]
-enum Html {
-    /// A block of its own, between blank lines.
-    Block,
+enum Html<'a> {
+    /// A block of its own, between blank lines: with where what begins at a
+    /// byte of it is written.
+    Block(&'a dyn Fn(usize) -> Vec<Place>),
     /// A tag in a line of text; `line_ends`: the line ends right after it.
     Inline { line_ends: bool },
 }
@@ -851,6 +901,20 @@ impl Runs {
     /// A block of the file begins with what is written next.
     fn block(&mut self, places: Vec<Place>) {
         self.begins = Some(places);
+    }
+
+    /// A heading of an HTML block begins here, written at `places`: a block
+    /// of its own, as one written in markdown is. Two in one `<div>` were
+    /// both where that begins.
+    fn heading(&mut self, places: Vec<Place>) {
+        if places.is_empty() {
+            return;
+        }
+        self.flush();
+        // What it is in, with nothing before it, begins with it.
+        let begins = self.begins.get_or_insert_default();
+        begins.extend(places);
+        begins.dedup();
     }
 
     /// The place here is called `name` by the page's links.
@@ -920,7 +984,7 @@ impl Runs {
     }
 
     /// Read `html` as markdown.
-    fn html(&mut self, html: &str, how: Html) {
+    fn html(&mut self, html: &str, how: Html<'_>) {
         let mut rest = html;
         while !rest.is_empty() {
             if let Some(after) = rest.strip_prefix("<!--") {
@@ -928,6 +992,12 @@ impl Runs {
                 continue;
             }
             if let Some(tag) = HtmlTag::read(rest) {
+                if let Html::Block(places) = how
+                    && tag.is_heading()
+                    && !tag.closing
+                {
+                    self.heading(places(html.len() - rest.len()));
+                }
                 rest = &rest[tag.len..];
                 self.tag(&tag, how);
                 continue;
@@ -941,7 +1011,7 @@ impl Runs {
             rest = &rest[end..];
             match how {
                 // Spaces and line ends in HTML are one space.
-                Html::Block => {
+                Html::Block(_) => {
                     let lead = words.starts_with(char::is_whitespace);
                     let trail = words.ends_with(char::is_whitespace);
                     let inner = words.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -957,7 +1027,7 @@ impl Runs {
             }
         }
         match how {
-            Html::Block => self.flush(),
+            Html::Block(_) => self.flush(),
             Html::Inline { .. } => {
                 let pending = std::mem::take(&mut self.pending);
                 self.push(&pending);
@@ -966,7 +1036,7 @@ impl Runs {
     }
 
     /// The markdown one tag stands for, and the centring it opens or closes.
-    fn tag(&mut self, tag: &HtmlTag, how: Html) {
+    fn tag(&mut self, tag: &HtmlTag, how: Html<'_>) {
         let name = tag.name.as_str();
         if let Some(called) = tag.attr("id").or_else(|| tag.attr("name"))
             && !tag.closing
@@ -974,7 +1044,7 @@ impl Runs {
         {
             self.anchor(called);
         }
-        let block = matches!(how, Html::Block);
+        let block = matches!(how, Html::Block(_));
         let holder = HOLDERS.contains(&name);
         if block && holder && !tag.closing {
             if self.centered > 0 {
@@ -1185,6 +1255,11 @@ impl HtmlTag {
         })
     }
 
+    /// Whether it is a heading's, `<h1>` to `<h6>`.
+    fn is_heading(&self) -> bool {
+        matches!(self.name.as_bytes(), [b'h', b'1'..=b'6'])
+    }
+
     fn attr(&self, key: &str) -> Option<&str> {
         self.attrs
             .iter()
@@ -1259,6 +1334,11 @@ mod tests {
             .iter()
             .map(|s| s.text.to_string())
             .collect()
+    }
+
+    /// The words of `text`, a formula in them as it is written.
+    fn words_of(text: &markdown::Text) -> String {
+        formula::as_written(&read_words(text)).into_owned()
     }
 
     /// What each block of `doc` begins with, and where it is written.
@@ -1377,6 +1457,94 @@ words.
         named("What's `new` in 1.2?", "whats-new-in-12");
         named("快速开始", "快速开始");
         named("Build & _Test_ it_all", "build--test-it_all");
+    }
+
+    /// `doc`'s headings: the line each is at, its level as it is written,
+    /// and its words.
+    fn headings(doc: &Doc) -> Vec<String> {
+        let said = |h: &Heading| {
+            let marks = "#".repeat(h.level);
+            format!("{} {marks} {}", doc.line_of(h.item), h.words)
+        };
+        doc.headings.iter().map(said).collect()
+    }
+
+    /// A document's headings are kept as they read, each with its level and
+    /// where it is: underlined ones too, and not a comment in code.
+    #[test]
+    fn a_documents_headings() {
+        let doc = parse(
+            "---\ntitle: Tea\n---\n# Tea & *Cakes*\n\nWords.\n\nBrewing\n-------\n\n\
+             ```sh\n# not one\n```\n\n### Use `brew()` of [the docs](a.md)\n\n\
+             #### \n\n> ## Quoted\n\n# ![logo](l.svg)\n\n## 快速 开始 ##\n",
+            "README.md",
+        );
+        assert_eq!(
+            headings(&doc),
+            [
+                "4 # Tea & Cakes",
+                "8 ## Brewing",
+                "15 ### Use brew() of the docs",
+                "23 ## 快速 开始",
+            ]
+        );
+    }
+
+    /// A formula in a heading is letters in its outline, which draws no
+    /// others: as a section's title is of a LaTeX file.
+    #[test]
+    fn a_formula_in_a_heading_is_in_letters() {
+        let doc = parse(
+            "# The $\\ell^2$ norm of $x_t$\n\n## Prices $\\pi_{t}$\n\n\
+             ## Costs $5 and $6\n\n## $$\\sum_{i} a_i$$\n",
+            "README.md",
+        );
+        let words: Vec<&str> = doc.headings.iter().map(|h| h.words.as_str()).collect();
+        assert_eq!(
+            words,
+            ["The ℓ² norm of xₜ", "Prices πₜ", "Costs $5 and $6", "∑ᵢ aᵢ",]
+        );
+        // A link to it is named as GitHub names it, all the same.
+        assert_eq!(doc.named("the-ell2-norm-of-x_t"), Some(0));
+    }
+
+    /// The headings a readme writes in HTML, each where it is written: two
+    /// in one block were both at the line the block begins at.
+    #[test]
+    fn a_heading_in_html_is_where_it_is_written() {
+        let doc = parse(
+            "<div align=\"center\">\n  <img src=\"logo.svg\">\n\n  <h1>Tea &amp; Co</h1>\n  \
+             <h3>Brews <b>it</b></h3>\n  <p>Fast.</p>\n</div>\n\n\
+             <h2 align=\"center\">One</h2>\n<h2 id=\"two\">Two</h2>\nWords.\n\n## Use\n",
+            "README.md",
+        );
+        assert_eq!(
+            headings(&doc),
+            [
+                "4 # Tea & Co",
+                "5 ### Brews it",
+                "9 ## One",
+                "10 ## Two",
+                "13 ## Use",
+            ]
+        );
+        // What it is in begins with it, where nothing is before it there.
+        let doc = parse("Words.\n\n<div>\n<h1>Tea</h1>\n</div>\n", "README.md");
+        assert_eq!(headings(&doc), ["4 # Tea"]);
+        assert_eq!([2, 3, 4, 9].map(|line| doc.item_at(None, line)), {
+            let (words, title) = (Some(0), Some(1));
+            [words, title, title, title]
+        });
+        // And a link's name for one is of it, not of the one before.
+        let doc = parse(
+            "<h2>One</h2>\n<h2 id=\"two\">Two</h2>\n<p id=\"on\">On.</p>\n",
+            "README.md",
+        );
+        let item = |words: &str| {
+            let of = |h: &&Heading| h.words == words;
+            doc.headings.iter().find(of).map(|h| h.item)
+        };
+        assert_eq!(doc.named("two"), item("Two"));
     }
 
     /// The blocks of a page written as markdown are where the page says.
@@ -1635,6 +1803,8 @@ words.
         };
         let mut folders = vec![root.clone()];
         let (mut read, mut failed) = (0usize, Vec::new());
+        // Its headings, and those at a line that reads as none.
+        let (mut headed, mut astray) = (0usize, Vec::new());
         while let Some(folder) = folders.pop() {
             let Ok(entries) = std::fs::read_dir(&folder) else {
                 continue;
@@ -1666,15 +1836,36 @@ words.
                     .to_string_lossy()
                     .replace('\\', "/");
                 read += 1;
-                if std::panic::catch_unwind(|| parse(&source, &rel)).is_err() {
+                let Ok(doc) = std::panic::catch_unwind(|| parse(&source, &rel)) else {
                     failed.push(rel);
+                    continue;
+                };
+                let lines: Vec<&str> = source.lines().collect();
+                for heading in &doc.headings {
+                    headed += 1;
+                    let at = doc.line_of(heading.item) - 1;
+                    let line = lines.get(at).copied().unwrap_or_default();
+                    let under = lines[(at + 1).min(lines.len())..].iter();
+                    let underlined = under
+                        .take_while(|line| !line.trim().is_empty())
+                        .any(|line| line.trim().trim_matches(['=', '-']).is_empty());
+                    if !line.trim_start().starts_with('#')
+                        && !line.to_ascii_lowercase().contains("<h")
+                        && !underlined
+                    {
+                        astray.push(format!("{rel}:{} {:?} {line:?}", at + 1, heading.words));
+                    }
                 }
             }
         }
         eprintln!(
-            "{read} markdown files read, {} ended the reader",
-            failed.len()
+            "{read} markdown files read, {} ended the reader; {headed} headings, {} astray",
+            failed.len(),
+            astray.len()
         );
+        for said in astray.iter().take(40) {
+            eprintln!("  {said}");
+        }
         assert!(failed.is_empty(), "{failed:#?}");
     }
 

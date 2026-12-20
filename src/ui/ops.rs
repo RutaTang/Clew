@@ -80,6 +80,72 @@ pub(crate) fn reveal_operation(target: Id, top: f32, bottom: f32) -> impl Operat
     }
 }
 
+/// How much of a list [`follow`] keeps in view on each side of a row.
+const ROUND: f32 = 2.0 * super::sidebar::TREE_ROW_H;
+
+/// Where a list in a view `viewport_h` tall, scrolled to `offset`, is to be
+/// for the row at `top..bottom` to be in view with a little on each side of
+/// it: as near as that is, or, for a row a view away, with the row a third of
+/// the way down. `None` where it is so.
+fn follow_offset(
+    offset: f32,
+    viewport_h: f32,
+    content_h: f32,
+    top: f32,
+    bottom: f32,
+) -> Option<f32> {
+    let max = (content_h - viewport_h).max(0.0);
+    let round = ROUND.min((viewport_h - (bottom - top)).max(0.0) / 2.0);
+    let to = if top - round < offset {
+        top - round
+    } else if bottom + round > offset + viewport_h {
+        bottom + round - viewport_h
+    } else {
+        return None;
+    };
+    let to = match (to - offset).abs() > viewport_h {
+        true => top - viewport_h / 3.0,
+        false => to,
+    };
+    let to = to.clamp(0.0, max);
+    (to != offset).then_some(to)
+}
+
+/// Scrolls the list `id` so that its row at `top..bottom` is in view, with a
+/// little on each side of it.
+pub(crate) fn follow(id: Id, top: f32, bottom: f32) -> Task<Message> {
+    struct Follow {
+        id: Id,
+        top: f32,
+        bottom: f32,
+    }
+    impl Operation for Follow {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            content_bounds: Rectangle,
+            translation: Vector,
+            state: &mut dyn Scrollable,
+        ) {
+            if id != Some(&self.id) {
+                return;
+            }
+            let (seen, all) = (bounds.height, content_bounds.height);
+            if let Some(y) = follow_offset(translation.y, seen, all, self.top, self.bottom) {
+                state.scroll_to(AbsoluteOffset {
+                    x: None,
+                    y: Some(y),
+                });
+            }
+        }
+    }
+    iced::advanced::widget::operate(Follow { id, top, bottom }).discard()
+}
+
 /// How far down the scrollable `id` is.
 pub(crate) fn how_far_down(id: Id) -> Task<f32> {
     struct Read {
@@ -192,6 +258,28 @@ mod tests {
     #[test]
     fn a_row_above_the_viewport_scrolls_to_its_top() {
         assert_eq!(reveal_offset(500.0, 300.0, 2000.0, 52.0, 78.0), Some(52.0));
+    }
+
+    /// A list kept at a row: still while the row and two on each side are in
+    /// view, then as far as that takes; a row a view away is put a third of
+    /// the way down; the list's ends are no reason to move.
+    #[test]
+    fn a_list_is_kept_at_a_row_with_a_little_round_it() {
+        let row = |at: usize| (at as f32 * 28.0, (at + 1) as f32 * 28.0);
+        let to = |offset: f32, at: usize| {
+            let (top, bottom) = row(at);
+            follow_offset(offset, 280.0, 2800.0, top, bottom)
+        };
+        assert_eq!(to(0.0, 5), None);
+        assert_eq!(to(0.0, 7), None);
+        assert_eq!(to(0.0, 8), Some(28.0));
+        assert_eq!(to(280.0, 12), None);
+        assert_eq!(to(280.0, 11), Some(252.0));
+        assert_eq!(to(0.0, 50), Some(1400.0 - 280.0 / 3.0));
+        assert_eq!(to(0.0, 0), None);
+        assert_eq!(to(2520.0, 99), None);
+        // One that fits has nowhere to go.
+        assert_eq!(follow_offset(0.0, 280.0, 140.0, 112.0, 140.0), None);
     }
 
     #[test]

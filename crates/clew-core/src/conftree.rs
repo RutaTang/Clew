@@ -504,6 +504,240 @@ fn block_text(raw: &str) -> String {
     out
 }
 
+// -- YAML by its lines ----------------------------------------------------------
+
+/// A key of a YAML file, as it is written, or an item of a list by what its
+/// `name` says.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Key<'t> {
+    pub name: &'t str,
+    /// Its line, and the last one of what it holds, from 0.
+    pub lines: (usize, usize),
+    /// It and what it holds.
+    pub bytes: std::ops::Range<usize>,
+}
+
+/// The keys of a YAML file that cannot be read as one — half written, or a
+/// template's, with `{{- if … }}` in it — off its lines: two levels of them
+/// in each document, or a list's items by their names, as its outline has
+/// them of a file that can.
+pub(crate) fn yaml_keys<'t>(text: &'t str) -> Vec<Key<'t>> {
+    /// What a key of the outermost level holds.
+    #[derive(Clone, Copy)]
+    enum Inside {
+        /// Not known: nothing has come under it.
+        Open,
+        /// Keys, at this column.
+        Keys(usize),
+        /// Anything else.
+        Other,
+    }
+
+    let mut keys: Vec<Key> = Vec::new();
+    let reach = |keys: &mut Vec<Key>, key: Option<usize>, line: usize, end: usize| {
+        if let Some(key) = key {
+            keys[key].lines.1 = line;
+            keys[key].bytes.end = end;
+        }
+    };
+    // Where the document's keys begin — or its list's items, `true`.
+    let mut outermost: Option<(usize, bool)> = None;
+    // The key of each level the line is under, in `keys`.
+    let mut outer: Option<usize> = None;
+    let mut inner: Option<usize> = None;
+    let mut inside = Inside::Open;
+    // Where the list's item begins, its line first.
+    let mut item_at = (0, 0);
+    // The column of what holds the text over lines being passed, and what
+    // ends the comment over lines a template has here.
+    let mut text_under: Option<usize> = None;
+    let mut comment_until: Option<&str> = None;
+    let body = text.trim_start_matches('\u{feff}');
+    let mut next = text.len() - body.len();
+    for (number, line) in body.split('\n').enumerate() {
+        let at = next;
+        next += line.len() + 1;
+        let line = line.trim_end();
+        let said = line.trim_start_matches(' ');
+        let column = line.len() - said.len();
+        let end = at + line.len();
+        if let Some(ends) = comment_until {
+            comment_until = (!said.contains(ends)).then_some(ends);
+            continue;
+        }
+        if said.is_empty() {
+            continue;
+        }
+        if text_under.is_some_and(|holder| column > holder) {
+            reach(&mut keys, outer, number, end);
+            reach(&mut keys, inner, number, end);
+            continue;
+        }
+        text_under = None;
+        if said.starts_with('#') {
+            continue;
+        }
+        if column == 0 && matches!(said.split(' ').next(), Some("---" | "...")) {
+            (outermost, outer, inner) = (None, None, None);
+            continue;
+        }
+        comment_until = [("{{", "/*", "*/"), ("{#", "{#", "#}")]
+            .into_iter()
+            .find(|(begins, opens, ends)| {
+                said.starts_with(begins) && said.contains(opens) && !said.contains(ends)
+            })
+            .map(|(_, _, ends)| ends);
+        let item = said == "-" || said.starts_with("- ");
+        // What stands after the dashes, and its column.
+        let mut own = said;
+        while let Some(after) = own.strip_prefix('-')
+            && (after.is_empty() || after.starts_with(' '))
+        {
+            own = after.trim_start_matches(' ');
+        }
+        let own_column = column + said.len() - own.len();
+        if opens_text(own) {
+            text_under = Some(match own.starts_with(['|', '>']) {
+                true => column,
+                false => own_column,
+            });
+        }
+        let key = key_of(own);
+        let (first, listed) = match outermost {
+            Some((first, listed)) if column >= first => (first, listed),
+            _ if item || key.is_some() => {
+                (outer, inner) = (None, None);
+                (column, item)
+            }
+            _ => continue,
+        };
+        outermost = Some((first, listed));
+        if listed {
+            if column == first {
+                outer = None;
+                inside = match item {
+                    true => Inside::Open,
+                    false => Inside::Other,
+                };
+                item_at = (number, at + column);
+            }
+            if key.is_some() && matches!(inside, Inside::Open) {
+                inside = Inside::Keys(own_column);
+            }
+            reach(&mut keys, outer, number, end);
+            if let (Inside::Keys(keyed), None, Some(("name", name))) = (inside, outer, key)
+                && keyed == own_column
+                && !name.is_empty()
+            {
+                outer = Some(keys.len());
+                keys.push(Key {
+                    name,
+                    lines: (item_at.0, number),
+                    bytes: item_at.1..end,
+                });
+            }
+            continue;
+        }
+        // (What another's keys are taken in by is no key of its own.)
+        let mut named = key
+            .filter(|(name, _)| !item && *name != "<<")
+            .map(|(name, _)| Key {
+                name,
+                lines: (number, number),
+                bytes: (at + column)..end,
+            });
+        let mut open = |keys: &mut Vec<Key<'t>>| {
+            let key = named.take()?;
+            keys.push(key);
+            Some(keys.len() - 1)
+        };
+        let holds_more = |value: &str| {
+            value
+                .split_whitespace()
+                .take_while(|word| !word.starts_with('#'))
+                .all(|word| word.starts_with(['&', '!']))
+        };
+        if column == first {
+            match key {
+                Some((_, value)) if !item => {
+                    outer = open(&mut keys);
+                    inner = None;
+                    inside = match holds_more(value) {
+                        true => Inside::Open,
+                        false => Inside::Other,
+                    };
+                }
+                // Its value, as far in as itself.
+                _ if item || said.starts_with([']', '}']) => {
+                    reach(&mut keys, outer, number, end);
+                    inside = Inside::Other;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        reach(&mut keys, outer, number, end);
+        match inside {
+            Inside::Open if item => inside = Inside::Other,
+            Inside::Open if key.is_some() => {
+                inside = Inside::Keys(column);
+                inner = open(&mut keys);
+            }
+            Inside::Keys(keyed) if column == keyed && !item && key.is_some() => {
+                inner = open(&mut keys);
+            }
+            Inside::Keys(keyed) if column > keyed || (column == keyed && item) => {
+                reach(&mut keys, inner, number, end);
+            }
+            _ => {}
+        }
+    }
+    keys
+}
+
+/// The key a line of YAML begins with, as it is written, and what follows
+/// it: none of `- a`, of `{ a: 1 }`, of `{{- if .Values.a }}`.
+fn key_of(said: &str) -> Option<(&str, &str)> {
+    let mut at = match said.chars().next()? {
+        quote @ ('"' | '\'') => said[1..].find(quote)? + 2,
+        '[' | ']' | '}' | ',' | '?' | '|' | '>' | '%' | '#' => return None,
+        '{' if !said.starts_with("{{") => return None,
+        _ => 0,
+    };
+    while let Some(next) = said[at..].chars().next() {
+        if said[at..].starts_with("{{") {
+            at += said[at..].find("}}")? + 2;
+            continue;
+        }
+        let after = &said[at + next.len_utf8()..];
+        match next {
+            ':' if after.is_empty() || after.starts_with([' ', '\t']) => {
+                let name = said[..at].trim_end();
+                return (!name.is_empty()).then_some((name, after.trim_start()));
+            }
+            '#' if said[..at].ends_with([' ', '\t']) => return None,
+            _ => at += next.len_utf8(),
+        }
+    }
+    None
+}
+
+/// Whether a line of YAML ends by opening a text over the lines under it:
+/// `run: |`, `- >-`.
+fn opens_text(said: &str) -> bool {
+    let said = said.split(" #").next().unwrap_or(said).trim_end();
+    let (before, last) = said.rsplit_once([' ', '\t']).unwrap_or(("", said));
+    let before = before.trim_end();
+    last.strip_prefix(['|', '>'])
+        .is_some_and(|how| how.bytes().all(|b| matches!(b, b'+' | b'-' | b'0'..=b'9')))
+        && (before.is_empty()
+            || before.ends_with([':', '-'])
+            || before
+                .split_whitespace()
+                .next_back()
+                .is_some_and(|word| word.starts_with(['!', '&'])))
+}
+
 // -- TOML ----------------------------------------------------------------------
 
 /// `text` as TOML.
@@ -803,6 +1037,48 @@ jobs: {2}
             toml.copied(1),
             "{ b = { c = \"x\\ny\", \"d e\" = [1, 0xff] } }"
         );
+    }
+
+    /// The keys off a file's lines are those of its outline, where the
+    /// grammar can read it.
+    #[test]
+    fn yamls_keys_off_its_lines_are_its_outlines() {
+        for text in [
+            WORKFLOW,
+            "a:\n- b: 1\n  c: 2\n- d\ne:\n  - f: 1\n  - g:\n      h: 1\ni:\n  j:\n  - k: 1\n  l: 2\n",
+            "a: |\n  b: 1\n\n  c: 2\n# no\nd: &x !t\n  e: >-  # why\n    f: 1\n  g: !t |2\n      h: 1\n\n",
+            "- name: a\n  run: |\n    name: no\n  name2: b\n- |\n  name: no\n-\n  c: 1\n  name: \"b: c\"\n- name:\n    d: 1\n",
+            "%YAML 1.2\n---\na: 1\n...\n---  # two\n\"b: c\": {d: 1,\n  e: 2}\n'f': \"g\n\n  h: 1\"\ni: [\n  1,\n]\n",
+            "a: b\r\nc:\r\n  # d\r\n  e: 1\r\n\r\n  <<: *x\r\n  f:\r\n    g: 1\r\n<<: *y\r\n",
+            "  a: 1\n  b:\n      c: 1\n      d#e: 1\n  http://x: 1\n",
+        ] {
+            same_keys(text).unwrap_or_else(|why| panic!("{why}\n{text}"));
+        }
+    }
+
+    /// That the keys of `text` off its lines are those of its outline.
+    fn same_keys(text: &str) -> Result<(), String> {
+        let tree = crate::highlight::parse(text, crate::highlight::Lang::Yaml).unwrap();
+        if tree.root_node().has_error() {
+            return Err("it cannot be read".into());
+        }
+        let outline: Vec<String> = crate::outline::extract(text, "yaml")
+            .iter()
+            .map(|s| format!("{}-{} {}", s.line, s.end_line, s.name))
+            .collect();
+        let off_lines: Vec<String> = super::yaml_keys(text)
+            .iter()
+            .map(|key| {
+                let name = crate::outline::key_name(key.name);
+                format!("{}-{} {name}", key.lines.0 + 1, key.lines.1 + 1)
+            })
+            .collect();
+        match outline == off_lines {
+            true => Ok(()),
+            false => Err(format!(
+                "by its outline {outline:?}\noff its lines {off_lines:?}"
+            )),
+        }
     }
 
     /// The grammar's own limit, and what it did past it: it ended the

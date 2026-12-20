@@ -5236,6 +5236,10 @@ theorem one : 1 = 1 := rfl
                 "export function greet(name: string): string {\n  return `hi ${name}`;\n}\n",
             ),
             (
+                "src/sum.js",
+                "// Both.\nexport const add = (a, b) => {\n  return a + b;\n};\n",
+            ),
+            (
                 "src/util.c",
                 "int helper(int x);\n\nstatic int\nhelper_impl(int x)\n{\n  return x;\n}\n",
             ),
@@ -5301,6 +5305,12 @@ theorem one : 1 = 1 := rfl
                 "name",
                 "def name(self):",
                 "    def name(self):\n        return \"shape\"",
+            ),
+            (
+                "src/sum.js",
+                "add",
+                "export const add = (a, b) => {",
+                "export const add = (a, b) => {\n  return a + b;\n};",
             ),
             (
                 "src/util.c",

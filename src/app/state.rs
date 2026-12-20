@@ -3029,6 +3029,8 @@ pub struct ProjectSession {
     pub notes_query: String,
     /// Whether the Notes view lists the open file's notes or the project's.
     pub notes_level: ReadLevel,
+    /// The Outline view, as the reader has it.
+    pub outline: crate::app::outline::OutlineView,
     /// What is typed in the Reading trail's search, of its stops.
     pub trail_query: String,
     /// Whether the Progress view shows the open file's outline or every
@@ -3591,6 +3593,7 @@ impl Default for ProjectSession {
             // own already show beside its code. The outline to tick through
             // is the open file's.
             notes_level: ReadLevel::Project,
+            outline: Default::default(),
             trail_query: Default::default(),
             progress_level: ReadLevel::File,
             progress_query: Default::default(),

@@ -1,0 +1,16 @@
+@import "./base.css";
+
+:root {
+  --ink: #111;
+}
+
+.cart > .row,
+.cart a:hover {
+  color: var(--ink);
+}
+
+@media (min-width: 40em) {
+  .cart {
+    display: grid;
+  }
+}

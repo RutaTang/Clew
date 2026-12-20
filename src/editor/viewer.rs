@@ -161,6 +161,18 @@ pub const STICKY_MAX: usize = 5;
 /// body's region headed within them (`Viewer::skim_headers`).
 const SKIM_SIGNATURE_LINES: usize = 12;
 
+/// How far down a view `height` tall it is read, scrolled `y` of the `most`
+/// it goes: a third down, but what it begins with at its beginning and what
+/// it ends with at its end, so that all of it is read in its turn.
+pub fn read_at(y: f32, most: f32, height: f32) -> f32 {
+    let y = y.clamp(0.0, most.max(0.0));
+    if most < height {
+        // (All in view at once, it is at its beginning.)
+        return height * y / most.max(1.0);
+    }
+    y.min(height / 3.0).max(height - (most - y))
+}
+
 /// A file as a page to read (`app::pages`): where in it the reader is, and —
 /// of one whose page is made apart — what it was made of.
 #[derive(Debug, Clone, Default)]
@@ -184,6 +196,10 @@ pub struct Page {
     /// Which of it and its source the reader turned from to the other, with
     /// nothing scrolled since.
     pub turned: Option<Turned>,
+    /// Whether it is read where the caret is, which nothing in it shows: a
+    /// jump or a press put the reader there, with nothing scrolled since. So
+    /// for a notebook's cells.
+    pub at_caret: bool,
 }
 
 /// A place of a file that a page takes in, where a block of that one was
@@ -1892,6 +1908,33 @@ mod tests {
     use crate::highlight::plain_lines;
 
     const LH: f32 = 20.0;
+
+    /// What a view begins with is read at its beginning and what it ends with
+    /// at its end, however little it scrolls; between, a third down it. No
+    /// line is passed over on the way.
+    #[test]
+    fn a_scrolled_view_is_read_from_its_first_line_to_its_last() {
+        let height = 600.0;
+        assert_eq!(read_at(0.0, 3000.0, height), 0.0);
+        assert_eq!(read_at(1500.0, 3000.0, height), 200.0);
+        assert_eq!(read_at(3000.0, 3000.0, height), height);
+        // (As far as a view is dragged past either end.)
+        assert_eq!(read_at(-80.0, 3000.0, height), 0.0);
+        assert_eq!(read_at(3080.0, 3000.0, height), height);
+        assert_eq!(read_at(0.0, 0.0, height), 0.0);
+        for most in [40.0, 599.0, 600.0, 601.0, 790.0, 5000.0] {
+            let mut read = 0.0;
+            for y in 0..=most as usize {
+                let at = y as f32 + read_at(y as f32, most, height);
+                assert!(
+                    at >= read && at - read < LH,
+                    "{y} of {most}: {read} to {at}"
+                );
+                read = at;
+            }
+            assert_eq!(read, most + height, "{most}");
+        }
+    }
 
     fn viewer_with_lines(n: usize) -> Viewer {
         let source: String = (0..n).map(|i| format!("line {i}\n")).collect();

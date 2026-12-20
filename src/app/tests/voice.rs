@@ -1513,6 +1513,32 @@ fn say_words(app: &mut App, script: &Arc<Mutex<MicScript>>, words: &str) {
     }
 }
 
+/// The Outline is opened by its name, or by what it is of a document; what is
+/// listed there is gone to by its own.
+#[test]
+fn the_outline_is_opened_and_gone_through_by_saying_so() {
+    for (i, words) in [
+        "Open the outline.",
+        "Show the outline",
+        "Show me the table of contents.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut app, script, _) = voice_app(&format!("told-outline-{i}"), "");
+        app.show_left_sidebar = false;
+        open_synchronously(&mut app, "src/lib.rs", None);
+        dismiss_overlays(&mut app);
+        say_words(&mut app, &script, words);
+        assert_eq!(app.sidebar, SidebarTab::Outline, "{words}: {}", app.status);
+        assert!(app.outline_shows(), "{words}");
+        let outline = app.outline().expect("the file's");
+        let last = outline.parts.last().expect("a part");
+        say_words(&mut app, &script, &format!("open {}", last.name));
+        assert_eq!(caret_line(&app), Some(last.line), "{}", app.status);
+    }
+}
+
 /// The caret's line in the active pane, 1-based.
 fn caret_line(app: &App) -> Option<usize> {
     app.active_viewer()?.caret.map(|(line, _)| line + 1)

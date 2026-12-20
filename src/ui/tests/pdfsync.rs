@@ -40,6 +40,44 @@ fn open(window: &mut Window, rel: &str) {
     window.told(Message::Noop);
 }
 
+/// One file opened after another of its kind in the same pane knows the room
+/// it has: the view told it only as that changed, which for the second it had
+/// not. A line of the second was gone to, and its tree stayed at its top; its
+/// PDF was left blank.
+#[test]
+fn a_file_opened_after_another_of_its_kind_knows_its_room() {
+    let keys = |of: &str| {
+        let rows: Vec<String> = (0..300).map(|i| format!("  \"{of}{i}\": {i}")).collect();
+        format!("{{\n{}\n}}\n", rows.join(",\n"))
+    };
+    let (one, two) = (keys("one"), keys("two"));
+    let files = [("one.json", one.as_str()), ("two.json", two.as_str())];
+    let mut window = Window::of_project("window-one-after-another", &files);
+    window.awaited = Some(is_awaited);
+    for rel in ["one.json", "two.json", "one.json"] {
+        let (rel, line) = (rel.to_string(), Some(200));
+        window.told(Message::Editor(EditorMsg::OpenRel { rel, line }));
+        crate::app::tests::dismiss_overlays(&mut window.app);
+        window.told(Message::Noop);
+        let v = window.viewer();
+        let line_height = window.app.line_height();
+        let data = v.shows_data().expect("a tree");
+        let room = data.room.unwrap_or_else(|| panic!("{}: no room", v.rel));
+        // (The file's line 200 is its 199th key, below the line of its `{`.)
+        let at = 198.0 * line_height - v.scroll_y;
+        assert!(at > 0.0 && at < room.height, "{}: {at} of {room:?}", v.rel);
+    }
+
+    let root = window.app.proj.project.as_ref().unwrap().root.clone();
+    for rel in ["one.pdf", "two.pdf", "one.pdf"] {
+        std::fs::write(root.join(rel), crate::editor::pdf::written(&PAGES)).unwrap();
+        open(&mut window, rel);
+        let media = window.viewer().media.as_ref().expect("a PDF");
+        assert!(media.room.is_some(), "{rel}: no room");
+        assert!(!pdf_in(&window, 0).drawn.is_empty(), "{rel}: blank");
+    }
+}
+
 /// The header's control that keeps the two together: left of the file's tools.
 fn control(window: &Window) -> Point {
     let first = crate::ui::file_tool_rect(&window.app, 0).expect("the header's tools");
