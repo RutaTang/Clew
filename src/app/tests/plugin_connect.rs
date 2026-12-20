@@ -63,6 +63,7 @@ fn run(app: &mut App, command: &str, input: Option<&str>) {
         at: None,
         context: None,
         row: true,
+        shows: false,
     };
     send(app, PluginMsg::RunAgain(again));
 }
@@ -282,6 +283,7 @@ fn a_plugin_that_lists_no_such_service_opens_nothing() {
         at: None,
         context: None,
         row: false,
+        shows: false,
     };
     let task = app.ask_to_connect("service", "api".into(), again);
     settle(&mut app, task);

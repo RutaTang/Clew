@@ -337,6 +337,14 @@ fn shape_run(
         }
     }
 
+    // clew patch: the marks of Chinese and Japanese (`，`, `（`) are of no
+    // script, and after Latin letters alone (`SZ，`) they were set in
+    // whichever face has them. They are the Chinese face's, as beside
+    // Chinese letters — asked last, so that kana and Hangul keep theirs.
+    if !scripts.contains(&Script::Han) && line[start_run..end_run].chars().any(is_wide_mark) {
+        scripts.push(Script::Han);
+    }
+
     log::trace!("      Run {:?}: '{}'", &scripts, &line[start_run..end_run],);
 
     let attrs = attrs_list.get_span(start_run);
@@ -1800,6 +1808,11 @@ impl ShapeLine {
         scratch.cached_visual_lines = cached_visual_lines;
         scratch.glyph_sets = cached_glyph_sets;
     }
+}
+
+/// clew patch: whether `c` is a mark written as wide as a Chinese letter.
+fn is_wide_mark(c: char) -> bool {
+    matches!(c, '\u{3000}'..='\u{303f}' | '\u{ff01}'..='\u{ff60}' | '\u{ffe0}'..='\u{ffe6}')
 }
 
 /// clew patch: whether `c` is Hangul — a syllable or a jamo, of any block.

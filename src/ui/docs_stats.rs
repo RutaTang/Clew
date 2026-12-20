@@ -128,10 +128,9 @@ pub(crate) fn pane_area(app: &App) -> Element<'_, Message> {
             PaneCover::Glossary => glossary_home(app),
             PaneCover::Plugin(page) => {
                 let running = app.plugin_run().is_some();
-                let its_own = running
-                    && page.again.is_some()
-                    && app.plugins.running_again.as_ref() == page.again.as_ref();
-                super::plugins::plugin_page(page, running, its_own)
+                let run = app.plugins.awaited();
+                let run = run.filter(|run| running && run.id == page.id);
+                super::plugins::plugin_page(page, running, run)
             }
         };
         // Voice's pill floats over a page's foot at its right while it
@@ -650,7 +649,7 @@ pub(crate) fn docs_page<'a>(app: &'a App, page: &'a crate::DocPage) -> Element<'
             )
         } else if !e.doc_items.is_empty() {
             Some(
-                iced::widget::markdown::view(&e.doc_items, theme::markdown_settings())
+                super::explain_view::words(&e.doc_items)
                     .map(|url| Message::Content(ContentMsg::OpenLink(url.to_string()))),
             )
         } else if quiet {

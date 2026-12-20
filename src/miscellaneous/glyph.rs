@@ -140,6 +140,23 @@ pub enum Glyph {
     Bucket,
     /// An f, as mathematics writes one: a function.
     Function,
+    /// A star: what one keeps an eye on; filled for what one does.
+    Star,
+    StarFilled,
+    /// Two candles with their wicks: prices.
+    Candles,
+    /// A month's page: what is to come.
+    Calendar,
+    /// A paper, with a picture on its front.
+    News,
+    /// Two coins, one over the other: money put together.
+    Coins,
+    /// A paper with a seal on it: a bond.
+    Certificate,
+    /// An hourglass: what ends on a day.
+    Hourglass,
+    /// A front of columns: a bank, a state's money.
+    Bank,
     // Graph-map header
     List,
     Cube,
@@ -931,6 +948,47 @@ fn body(g: Glyph) -> &'static str {
         Function => {
             "<path d='M17.25 4.6c-3-1.1-4.7.3-5.25 3.4l-1.75 8.6c-.6 3-2.1 4-4.75 3'/>\
              <path d='M7.75 10.5h8'/>"
+        }
+        Star => {
+            "<path d='M12 2.95 14.56 9.03 21.13 9.58 16.14 13.89 17.64 20.32 12 16.9 6.36 20.32 7.86 13.89 2.87 9.58 9.44 9.03Z'/>"
+        }
+        StarFilled => {
+            "<path d='M12 2.95 14.56 9.03 21.13 9.58 16.14 13.89 17.64 20.32 12 16.9 6.36 20.32 7.86 13.89 2.87 9.58 9.44 9.03Z' fill='STROKE'/>"
+        }
+        Candles => {
+            "<rect x='4.75' y='6.75' width='5.25' height='8.25' rx='1.1'/>\
+             <path d='M7.375 3v3.75'/><path d='M7.375 15v3'/>\
+             <rect x='14' y='9' width='5.25' height='8.25' rx='1.1'/>\
+             <path d='M16.625 6v3'/><path d='M16.625 17.25V21'/>"
+        }
+        Calendar => {
+            "<rect x='3.5' y='4.75' width='17' height='15.75' rx='2'/><path d='M3.5 9.75h17'/>\
+             <path d='M8 2.75v4'/><path d='M16 2.75v4'/>"
+        }
+        News => {
+            "<rect x='3' y='4' width='18' height='16' rx='2'/>\
+             <rect x='6.75' y='8' width='4.5' height='4.25' rx='.6'/>\
+             <path d='M14.5 8.25h2.75'/><path d='M14.5 12h2.75'/><path d='M6.75 16h10.5'/>"
+        }
+        // The one behind ends short of the one before it.
+        Coins => {
+            "<circle cx='9' cy='9' r='6'/>\
+             <path d='M16.45 9.18A6 6 0 1 1 9.18 16.45'/>"
+        }
+        Certificate => {
+            "<path d='M11.25 16.5H5a2 2 0 0 1-2-2V5.75a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2V9.5'/>\
+             <path d='M7 8.25h7'/><path d='M7 12.25h3.25'/><circle cx='17' cy='14.25' r='2.9'/>\
+             <path d='M15.25 16.75v4.25L17 19.9l1.75 1.1v-4.25'/>"
+        }
+        Hourglass => {
+            "<path d='M5.75 3h12.5'/><path d='M5.75 21h12.5'/>\
+             <path d='M7.5 3v3.25C7.5 9.5 12 9.75 12 12s-4.5 2.5-4.5 5.75V21'/>\
+             <path d='M16.5 3v3.25C16.5 9.5 12 9.75 12 12s4.5 2.5 4.5 5.75V21'/>"
+        }
+        Bank => {
+            "<path d='M3.5 9.25 12 3.5l8.5 5.75Z'/><path d='M3.5 20.5h17'/>\
+             <path d='M6 12.75v4.5'/><path d='M10 12.75v4.5'/><path d='M14 12.75v4.5'/>\
+             <path d='M18 12.75v4.5'/>"
         }
         // A neck, a cone, and what is in it.
         Flask => {

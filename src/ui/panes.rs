@@ -2513,6 +2513,17 @@ pub(crate) fn short_date(time: i64, now: i64) -> String {
     date.replace(' ', "\u{a0}")
 }
 
+/// A month by its short name, in the reader's language: "Nov".
+pub(super) fn short_month(month: u32) -> String {
+    let month = SHORT_MONTHS[(month.clamp(1, 12) - 1) as usize];
+    crate::i18n::lookup(month).to_string()
+}
+
+/// A day of it: "Nov 21".
+pub(super) fn month_and_day(month: u32, day: u32) -> String {
+    tr!("{month} {day}", month = short_month(month), day = day)
+}
+
 /// The widest [`short_date`] can read, in the reader's language: a slot
 /// for one stays as wide as any.
 fn widest_short_date(size: f32, font: iced::Font) -> f32 {

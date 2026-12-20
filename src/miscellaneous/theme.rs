@@ -1845,6 +1845,10 @@ pub enum Mark {
     Blue,
     Pink,
     Teal,
+    /// What went up and what went down, a pair: told apart by readers who
+    /// see red and green alike, as [`Mark::Green`] beside a red is not.
+    Red,
+    Sea,
 }
 
 pub fn mark(mark: Mark) -> Color {
@@ -1855,8 +1859,20 @@ pub fn mark(mark: Mark) -> Color {
         Mark::Blue => [0x3b82f6, 0x60a5fa],
         Mark::Pink => [0xdb2777, 0xf472b6],
         Mark::Teal => [0x0d9488, 0x2dd4bf],
+        Mark::Red => [0xe5484d, 0xf2686b],
+        Mark::Sea => [0x0c9a82, 0x2fbfa0],
     };
     rgb(if is_light() { light } else { dark })
+}
+
+/// `color`, a mark's, as words are written in it: taken toward the text's own
+/// colour only as far as makes it read on the window's ground (4.5 to 1).
+pub fn mark_words(color: Color) -> Color {
+    const READS: f32 = 4.5;
+    (0..=20)
+        .map(|step| mix(color, fg(), step as f32 * 0.05))
+        .find(|shade| contrast(*shade, bg()) >= READS)
+        .unwrap_or_else(fg)
 }
 
 /// The ground an icon in `color` is set on: a tint of it.
@@ -2822,6 +2838,21 @@ pub fn stat_card(theme: &Theme, status: button::Status) -> button::Style {
             radius: 12.0.into(),
             ..card.border
         },
+        ..button::Style::default()
+    }
+}
+
+/// A panel of a plugin's page that does something when pressed: its card
+/// ([`form_card`]), washed under the pointer.
+pub fn panel_card(theme: &Theme, status: button::Status) -> button::Style {
+    let card = form_card(theme);
+    button::Style {
+        background: match status {
+            button::Status::Hovered | button::Status::Pressed => Some(wash(0.05).into()),
+            _ => card.background,
+        },
+        text_color: fg(),
+        border: card.border,
         ..button::Style::default()
     }
 }

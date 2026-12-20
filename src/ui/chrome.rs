@@ -425,7 +425,11 @@ pub(crate) fn as_remove(glyph: Glyph) -> [f32; 3] {
         Glyph::Edit => (15.0, false),
         Glyph::Expand => (16.0, true),
         Glyph::Shrink => (17.0, true),
-        Glyph::Refresh => (18.0, false),
+        Glyph::Refresh | Glyph::Star | Glyph::StarFilled => (18.0, false),
+        // Far less tall than it is wide.
+        Glyph::Code => (16.0, false),
+        // Less wide than it is tall, or a point at one of its ends.
+        Glyph::Candles | Glyph::Filter | Glyph::Key => (17.0, false),
         // Whatever else fills its grid as most glyphs do.
         _ => (18.0, true),
     };

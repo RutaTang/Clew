@@ -3135,6 +3135,8 @@ pub struct ProjectSession {
     /// to: put away for good, the next row meant running the command
     /// again (`PluginMsg::BackToPage`).
     pub last_plugin_page: Option<crate::app::plugins::PluginPage>,
+    /// The plugin pages gone through to the one shown.
+    pub page_trail: crate::app::plugins::PageTrail,
     /// Auto-refresh throttle: when the last refresh pass began (`None` until the
     /// first). A watched-file change starts a pass only once the cooldown has
     /// lifted; a manual refresh ignores it. Runtime-only (not persisted).
@@ -3568,6 +3570,7 @@ impl Default for ProjectSession {
             glossary: Default::default(),
             plugin_page: None,
             last_plugin_page: None,
+            page_trail: Default::default(),
             last_auto_refresh: Default::default(),
             refresh_pending: Default::default(),
             embed_index: Default::default(),

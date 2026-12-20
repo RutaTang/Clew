@@ -563,7 +563,7 @@ pub fn describe_outcome(outcome: &crate::runtime::Outcome) -> String {
             format!(
                 "It shows a page titled \"{}\":\n{}",
                 view.title,
-                blocks_text(view)
+                view_text(view)
             )
         }
     }
@@ -574,15 +574,59 @@ pub fn describe_outcome(outcome: &crate::runtime::Outcome) -> String {
 pub fn describe_view(view: &crate::runtime::View) -> String {
     format!(
         "The sidebar shows (after Clew's checks):\n{}",
-        blocks_text(view)
+        view_text(view)
     )
 }
 
-/// A view's blocks as text: what each row says, where it goes when
-/// pressed — a place in the code (`→`), or a command it runs (`⇒`).
+/// A view as text: its blocks, and its panels row by row, each with what is
+/// chosen from at its head.
 #[cfg(feature = "runtime")]
-fn blocks_text(view: &crate::runtime::View) -> String {
-    use crate::runtime::{Action, Block, Location};
+fn view_text(view: &crate::runtime::View) -> String {
+    use crate::runtime::Choice;
+    let choices = |all: &[Choice]| {
+        let said = all.iter().map(|c| match c.chosen {
+            true => format!("[{}]", c.title),
+            false => c.title.clone(),
+        });
+        match all.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", said.collect::<Vec<_>>().join(", ")),
+        }
+    };
+    let mut out = blocks_text(&view.blocks);
+    let Some(board) = &view.board else { return out };
+    if !board.choices.is_empty() {
+        out.push_str(&format!("Parts{}\n", choices(&board.choices)));
+    }
+    for (n, row) in board.rows.iter().enumerate() {
+        for (m, column) in row.columns.iter().enumerate() {
+            for panel in &column.panels {
+                out.push_str(&format!(
+                    "== Row {}, column {}: {}{} ==\n{}",
+                    n + 1,
+                    m + 1,
+                    match panel.note.is_empty() {
+                        true => panel.title.clone(),
+                        false => format!("{}, {}", panel.title, panel.note),
+                    },
+                    choices(&panel.choices),
+                    blocks_text(&panel.blocks)
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Blocks as text: what each row says, where it goes when pressed — a place
+/// in the code (`→`), or a command it runs (`⇒`).
+#[cfg(feature = "runtime")]
+fn blocks_text(blocks: &[crate::runtime::Block]) -> String {
+    use crate::runtime::{Action, Block, Index, Location};
+    let ends = |labels: &[String]| match (labels.first(), labels.last()) {
+        (Some(first), Some(last)) => format!("{} points, {first} to {last}", labels.len()),
+        _ => "no points".to_string(),
+    };
     let goes = |at: &Option<Location>, action: &Option<Action>| match (action, at) {
         (Some(a), _) => match &a.input {
             Some(input) => format!(" ⇒ runs {} with \"{input}\"", a.command),
@@ -592,12 +636,12 @@ fn blocks_text(view: &crate::runtime::View) -> String {
         (None, None) => String::new(),
     };
     let mut out = String::new();
-    for block in &view.blocks {
+    for block in blocks {
         let line = match block {
             Block::Heading(t) => format!("# {t}"),
             Block::Text(t) => t.lines().take(5).collect::<Vec<_>>().join("\n"),
             Block::Notice(n) => format!("[{:?}] {}", n.level, n.text),
-            Block::Items(items) => list(
+            Block::Items(items) | Block::Index(Index { items, .. }) => list(
                 items
                     .iter()
                     .map(|i| format!("- {}{}", i.title, goes(&i.at, &i.action))),
@@ -673,6 +717,42 @@ fn blocks_text(view: &crate::runtime::View) -> String {
                 )
                 .replace('\n', ", ")
             ),
+            Block::Figure(f) => {
+                let facts = f.facts.iter().map(|f| format!("\n{}: {}", f.name, f.value));
+                format!(
+                    "{} {} {}{}",
+                    f.value,
+                    f.change,
+                    f.note,
+                    facts.collect::<String>()
+                )
+            }
+            Block::Plot(p) => {
+                let pane = |pane: &crate::runtime::Pane| {
+                    let series = pane.series.iter().map(|s| {
+                        let last = s.values.iter().rev().find(|v| v.is_finite());
+                        let last = last.map_or("none".into(), |v| v.to_string());
+                        format!("{} ({:?}, last {last})", s.name, s.shape)
+                    });
+                    format!("\n- {}", series.collect::<Vec<_>>().join(", "))
+                };
+                let panes: String = p.panes.iter().map(pane).collect();
+                format!("A plot of {}:{panes}", ends(&p.labels))
+            }
+            Block::Profile(p) => format!("{} levels, now {}", p.steps.len(), p.now),
+            Block::Tiles(t) => list(
+                t.tiles
+                    .iter()
+                    .map(|t| format!("- {} {}{}", t.title, t.text, goes(&None, &t.action))),
+                t.tiles.len(),
+            ),
+            Block::Ranges(ranges) => list(
+                ranges
+                    .iter()
+                    .map(|r| format!("- {}: {} ({} to {})", r.title, r.value, r.low, r.high)),
+                ranges.len(),
+            ),
+            Block::Empty(e) => format!("({})", e.title),
         };
         out.push_str(&line);
         out.push('\n');

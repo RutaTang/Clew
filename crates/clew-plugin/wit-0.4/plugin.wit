@@ -1,0 +1,532 @@
+// The contract between Clew and its plugins: what a plugin may ask of Clew
+// (the interfaces it imports) and what Clew asks of a plugin (the ones it
+// exports). docs/plugins.md says how it is used; GUIDE.md beside this file is
+// what an agent reads to write a plugin.
+//
+// What a plugin imports is what it may do, and nothing else is linked: a
+// plugin that does not import `project` cannot read a file however it tries,
+// for the function to call is not there. Clew reads a plugin's permissions
+// from its imports (`clew_rules::plugin`), and asks the user for exactly
+// those.
+//
+// An already-built plugin keeps working: nothing here is changed in place.
+// What changes comes as a later version of this package, and Clew goes on
+// providing the earlier ones beside it (../wit-0.1/plugin.wit is 0.1.0,
+// ../wit-0.2/plugin.wit 0.2.0, ../wit-0.3/plugin.wit 0.3.0).
+//
+// 0.2.0 adds to 0.1.0: an `action` a row may carry (a command of the plugin
+// run again when the row is pressed), and `views`, the sidebar views a
+// plugin adds. 0.3.0 adds to 0.2.0: `host.setting`, what a setting the
+// plugin's plugin.toml lists is set to. 0.4.0 adds to 0.3.0: a table's cells
+// say how each is drawn (`cell`), a row may wear an icon (`icon`) and its
+// label be one (`tag-icon`), `stats`, `chart` and `diagram`, three blocks,
+// and `net`, the services a plugin connects to.
+package clew:plugin@0.4.0;
+
+/// What plugins and Clew say to each other about: places in the project,
+/// what a plugin shows, and what it is asked.
+interface types {
+    /// A file of the project: its path from the project's root, `/` between
+    /// folders, as `project.files` lists it.
+    type path = string;
+
+    /// A place in the project. `line` counts from 1; 0 means the file as a
+    /// whole.
+    record location {
+        path: path,
+        line: u32,
+    }
+
+    /// How much a notice or an item matters.
+    enum level {
+        info,
+        warning,
+        error,
+    }
+
+    /// What a row does when it is pressed, in place of opening a place: a
+    /// command of this plugin, run again. What the command answers is shown
+    /// where the row was: a view takes the place of the page the row is on
+    /// (pressed in the sidebar, it opens as the page over the code, and the
+    /// sidebar's view is built again), a place is opened, a sentence said.
+    record action {
+        /// The command to run: an id the plugin's `run` knows, whether
+        /// plugin.toml lists it (then it is in the palette too) or not.
+        /// Written as a command's id there is: lowercase letters, digits
+        /// and `-`, starting with a letter, 40 at most. A row whose action
+        /// names anything else is shown without it, and the plugin's log
+        /// says so.
+        command: string,
+        /// What the command is given as `invocation.input`: which row this
+        /// was, in the plugin's own words, 4096 bytes at most. A command
+        /// that asks the user for text is not asked when run from a row.
+        /// Its file, line and selection are the code's as the row was
+        /// pressed, as for a command run from the palette.
+        input: option<string>,
+    }
+
+    /// A row that may open the code it is about, or run an action.
+    record item {
+        title: string,
+        /// The icon of what the row is, before its words, one of those
+        /// plugin.toml may name ("table"). Each icon has a colour of its
+        /// own, the same wherever it is drawn.
+        icon: option<string>,
+        /// A second, quieter line.
+        detail: option<string>,
+        /// Where a click, Return or "open the third one" goes.
+        at: option<location>,
+        /// A short label at the row's end: a count, a kind, a name.
+        tag: option<string>,
+        /// The icon the label is drawn as, one of those plugin.toml may name
+        /// ("globe"): the label is then said under the pointer.
+        tag-icon: option<string>,
+        /// How much the row matters: the colour of its label's icon, else
+        /// of its own. Its words stay as they are.
+        level: option<level>,
+        /// What a press does instead, when the row has one.
+        action: option<action>,
+    }
+
+    /// A row of a tree: `depth` 0 is the top, each row a child of the
+    /// nearest row above it that is one less deep.
+    record tree-row {
+        depth: u32,
+        title: string,
+        /// As an item's.
+        icon: option<string>,
+        detail: option<string>,
+        at: option<location>,
+        tag: option<string>,
+        tag-icon: option<string>,
+        /// What a press does instead, when the row has one.
+        action: option<action>,
+    }
+
+    /// How a table's cell is drawn.
+    enum look {
+        /// In the text's own colour.
+        plain,
+        /// Quieter: what is there to be skipped ("None", a date).
+        quiet,
+        /// A grey chip, as an item's `tag`: a kind, a state.
+        tag,
+        /// Its icon alone; its text is said under the pointer. For the few
+        /// things a column says over and over.
+        icon,
+    }
+
+    record cell {
+        text: string,
+        look: look,
+        /// An icon before its text, or in place of it (`look`), one of those
+        /// plugin.toml may name ("globe").
+        icon: option<string>,
+        /// Its colour, where it matters: keep it for the few that do.
+        level: option<level>,
+    }
+
+    record row {
+        cells: list<cell>,
+        at: option<location>,
+        /// What a press does instead, when the row has one.
+        action: option<action>,
+    }
+
+    /// Rows under headings. A column takes the width its words need; one of
+    /// numbers is set at its right, and one of icons alone in its middle.
+    record table {
+        columns: list<string>,
+        rows: list<row>,
+    }
+
+    /// A name and its value, as "Files: 120".
+    record fact {
+        name: string,
+        value: string,
+    }
+
+    record code {
+        /// The language to colour it as (`rust`, `python`, …).
+        language: option<string>,
+        text: string,
+        at: option<location>,
+    }
+
+    record notice {
+        level: level,
+        text: string,
+    }
+
+    /// A number and what it counts, or a state and what is in it: "7",
+    /// "Tables"; "Healthy", "Database".
+    record stat {
+        value: string,
+        label: string,
+        /// The icon of what it is of, one of those plugin.toml may name.
+        icon: option<string>,
+        /// The colour of its icon, where it matters.
+        level: option<level>,
+        /// What a press does, when it has one.
+        action: option<action>,
+    }
+
+    /// A bar of a chart: what it stands for ("14:00"), and how much.
+    record bar {
+        label: string,
+        value: f64,
+    }
+
+    /// How one number went, as bars across the page. Several that go
+    /// together ("Database", "Storage", …) are a chart each, one under
+    /// another.
+    record chart {
+        title: string,
+        /// What it comes to, beside the title: "12,480 requests".
+        total: string,
+        bars: list<bar>,
+        level: option<level>,
+    }
+
+    /// What some of a diagram's cards are: "Edge Functions".
+    record diagram-group {
+        /// What heads them.
+        title: string,
+        /// The icon each wears, one of those plugin.toml may name ("bolt").
+        icon: option<string>,
+        /// The column they stand in, from 0 at the left to 7. Groups of one
+        /// column stand one under another.
+        column: u32,
+    }
+
+    /// A thing on a diagram. A click picks it, which lights what it uses
+    /// and what uses it; a click on it picked goes where it says.
+    record diagram-card {
+        title: string,
+        /// Which of the diagram's `groups` it is of, by its place there.
+        group: u32,
+        at: option<location>,
+        /// What is said under the pointer of the icon at its end, and that
+        /// icon, one of those plugin.toml may name ("globe").
+        tag: option<string>,
+        tag-icon: option<string>,
+        level: option<level>,
+        /// What a click on it picked does, in place of opening `at`.
+        action: option<action>,
+    }
+
+    /// A line from a card to one it uses, by their places in `cards`. It
+    /// reads best where `from` stands left of `to`.
+    record diagram-line {
+        %from: u32,
+        to: u32,
+        /// What the one does with the other, shown while either is picked:
+        /// "Read, Insert". Empty for nothing to say.
+        label: string,
+    }
+
+    /// What uses what: cards in columns and the lines between them. Clew
+    /// puts each column in an order that crosses few lines. It is for a
+    /// page: a sidebar has no room for one.
+    record diagram {
+        groups: list<diagram-group>,
+        cards: list<diagram-card>,
+        lines: list<diagram-line>,
+        /// The card picked to begin with, by its place in `cards`: the one
+        /// the page is about.
+        about: option<u32>,
+    }
+
+    /// One part of a view, drawn by Clew in its own style: the theme's
+    /// colours and fonts, the keyboard, jump badges and voice all work on it
+    /// as on Clew's own views.
+    variant block {
+        heading(string),
+        /// Markdown.
+        text(string),
+        notice(notice),
+        items(list<item>),
+        tree(list<tree-row>),
+        table(table),
+        facts(list<fact>),
+        /// The few that sum a page up, side by side: 8 at most.
+        stats(list<stat>),
+        code(code),
+        chart(chart),
+        diagram(diagram),
+    }
+
+    record view {
+        title: string,
+        blocks: list<block>,
+    }
+
+    /// What a command leaves for the user.
+    variant outcome {
+        /// A page over the code.
+        show(view),
+        /// The code at a place.
+        open(location),
+        /// A line in the status bar.
+        say(string),
+        nothing,
+    }
+
+    /// Where a command was run from.
+    record invocation {
+        /// The file shown, if one is.
+        file: option<path>,
+        /// The caret's line in it, from 1.
+        line: option<u32>,
+        /// The text selected, if any.
+        selection: option<string>,
+        /// What the user typed when the command asks for something
+        /// (`input` in plugin.toml).
+        input: option<string>,
+    }
+
+    /// A thing on a graph.
+    record graph-node {
+        label: string,
+        /// What it is (`topic`, `handler`, `table`, …): nodes are grouped
+        /// and coloured by it.
+        kind: string,
+        at: option<location>,
+        /// More to say of it, shown when it is picked.
+        detail: string,
+    }
+
+    /// An arrow from one node to another, by their places in `nodes`.
+    record graph-edge {
+        %from: u32,
+        to: u32,
+        label: string,
+    }
+
+    record graph {
+        nodes: list<graph-node>,
+        edges: list<graph-edge>,
+    }
+
+    /// A definition in a file, as the outline shows it.
+    record symbol {
+        name: string,
+        /// `function`, `struct`, `class`, `method`, …
+        kind: string,
+        line: u32,
+        end-line: u32,
+    }
+
+    record query {
+        query: string,
+        /// `query` is a regular expression, not text.
+        regex: bool,
+        case-sensitive: bool,
+        whole-word: bool,
+        /// Globs a file must match, if any are given (`src/**/*.rs`).
+        %include: list<string>,
+        /// Globs that leave a file out.
+        exclude: list<string>,
+    }
+
+    record hit {
+        path: path,
+        line: u32,
+        /// The line's text.
+        text: string,
+    }
+
+    record commit {
+        id: string,
+        author: string,
+        /// Seconds since 1970, UTC.
+        time: s64,
+        subject: string,
+    }
+
+    /// Who last changed a line.
+    record blame-line {
+        line: u32,
+        author: string,
+        time: s64,
+        commit: string,
+    }
+
+    /// What a setting of the plugin is set to.
+    variant setting-value {
+        /// A `switch`: on or off.
+        switch(bool),
+        /// A `number`: a whole one, within the bounds plugin.toml sets.
+        number(s64),
+        /// A `text` as typed, or the `id` of the `choice` chosen.
+        text(string),
+    }
+}
+
+/// What every plugin may use: it touches nothing of the user's.
+interface host {
+    use types.{level, setting-value};
+
+    /// A line in the plugin's log (Settings → Plugins shows it).
+    log: func(level: level, message: string);
+
+    /// How far a long task has come, shown in the status bar.
+    progress: func(done: u32, total: u32);
+
+    /// What the plugin saved under `key`, in its own small store (1 MiB in
+    /// all), kept between runs.
+    load: func(key: string) -> option<list<u8>>;
+    save: func(key: string, value: list<u8>) -> result<_, string>;
+
+    /// What the setting `id` (a `[[setting]]` of plugin.toml) is set to:
+    /// what the user chose on the plugin's page in Settings, else its
+    /// default. None for an id plugin.toml does not list. Asked each time
+    /// it is wanted: the plugin is told of no change, and its views and
+    /// graphs are built again after one.
+    setting: func(id: string) -> option<setting-value>;
+}
+
+/// The open project's files and what Clew knows of them. Permission: read
+/// the project's files.
+interface project {
+    use types.{path, symbol, query, hit};
+
+    record project-info {
+        /// The project folder's name.
+        name: string,
+        /// How many files `files` lists.
+        files: u32,
+        /// The project is larger than Clew lists in full.
+        partial: bool,
+        /// It is on another machine, reached over SSH: reading is slower.
+        remote: bool,
+    }
+
+    info: func() -> project-info;
+
+    /// Every file of the project Clew lists (what `.gitignore` leaves out
+    /// is not among them).
+    files: func() -> list<path>;
+
+    /// A file's text. Files that are not text, or larger than 4 MiB, are
+    /// refused.
+    read: func(path: path) -> result<string, string>;
+
+    /// The definitions in a file.
+    outline: func(path: path) -> result<list<symbol>, string>;
+
+    /// Lines that match, across the project (2000 at most).
+    search: func(query: query) -> result<list<hit>, string>;
+}
+
+/// The project's git history. Permission: read the project's history.
+interface git {
+    use types.{path, commit, blame-line};
+
+    /// The latest commits, newest first: of the project, or of one file.
+    log: func(path: option<path>, limit: u32) -> result<list<commit>, string>;
+
+    /// Who last changed each line of a file.
+    blame: func(path: path) -> result<list<blame-line>, string>;
+}
+
+/// The services on the internet the plugin's plugin.toml lists, each a
+/// `[[connection]]`. Importing this takes the permission *network*.
+///
+/// Clew sends the requests itself: over HTTPS, only to a connection's own
+/// address and the paths it lists, with the token the user gave Clew for it.
+/// The plugin never has the token. A redirect is not followed: it is an
+/// answer as any other.
+interface net {
+    record request {
+        /// The `id` of the `[[connection]]`.
+        connection: string,
+        /// What is asked for, from the connection's address on:
+        /// `/v1/projects`. Each part as it is, not escaped.
+        path: string,
+        /// The names and values after the `?`, not escaped.
+        query: list<tuple<string, string>>,
+        /// JSON to send. With it the request is a POST, to a path the
+        /// connection's `post` lists; without it a GET, of one its `get`
+        /// lists.
+        body: option<string>,
+    }
+
+    record response {
+        /// The HTTP status: 200, 404, 429.
+        status: u16,
+        body: string,
+    }
+
+    /// Why a request was not answered.
+    variant failure {
+        /// The user has not connected the service.
+        not-connected,
+        /// plugin.toml does not let the request go there: why.
+        not-allowed(string),
+        /// The service could not be reached, or gave no whole answer: why.
+        unreachable(string),
+    }
+
+    /// Send `requests`, six at a time, and wait for every answer: each is in
+    /// its request's place. An answer may be 4 MiB; a run may send 100
+    /// requests.
+    send: func(requests: list<request>) -> list<result<response, failure>>;
+
+    /// Whether the user has connected `connection`. It asks nobody: the
+    /// service may still turn the token away (status 401).
+    connected: func(connection: string) -> bool;
+
+    /// Where `connection` goes, for one the user has connected: its
+    /// `address`, or, where plugin.toml leaves that to the user, the one
+    /// they gave (`http://localhost:8000`).
+    address: func(connection: string) -> option<string>;
+
+    /// Show the user where `connection` is connected, once the command
+    /// running is done: the plugin's page in Settings. While a view or a
+    /// graph is built, which nobody pressed for, it does nothing.
+    connect: func(connection: string);
+}
+
+/// The commands a plugin adds, as its plugin.toml lists them.
+interface commands {
+    use types.{invocation, outcome};
+
+    /// Run the command `command` (its `id` in plugin.toml).
+    run: func(command: string, context: invocation) -> result<outcome, string>;
+}
+
+/// The graphs a plugin adds to Project graphs, as its plugin.toml lists
+/// them.
+interface graphs {
+    use types.{graph};
+
+    /// Build the graph `graph` (its `id` in plugin.toml).
+    build: func(graph: string) -> result<graph, string>;
+}
+
+/// The sidebar views a plugin adds, as its plugin.toml lists them.
+interface views {
+    use types.{invocation, view};
+
+    /// Build the view `view` (its `id` in plugin.toml): what the sidebar
+    /// shows under the view's icon, beneath a search field of Clew's that
+    /// narrows its rows. Built when the view is shown, again after the
+    /// project's files change or another file is shown, and again after a
+    /// command of its plugin ran. `context` says the file shown; its
+    /// line, selection and input are none — the view is not built again
+    /// as the caret moves. An error is the view's own words for having
+    /// nothing to show ("No tables in this project").
+    build: func(view: string, context: invocation) -> result<view, string>;
+}
+
+world plugin {
+    import host;
+    import project;
+    import git;
+    import net;
+
+    export commands;
+    export graphs;
+    export views;
+}

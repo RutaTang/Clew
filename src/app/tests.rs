@@ -29,6 +29,7 @@ pub(crate) mod pdfsync;
 // A service run here in place of a plugin's is for debug builds alone.
 #[cfg(debug_assertions)]
 mod plugin_connect;
+mod plugin_pages;
 mod plugin_places;
 mod plugin_store;
 mod projectmap;
@@ -34989,14 +34990,7 @@ fn every_overlay_over_a_time_travel_session_holds_its_chords() {
                 .offer(pending_plugin_install("word-count", 1, None));
         }),
         Box::new(|a| {
-            a.plugins.prompt = Some(crate::app::plugins::Prompt {
-                id: "word-count".into(),
-                command: "count".into(),
-                title: "Count words".into(),
-                asks: "Which word?".into(),
-                text: String::new(),
-                at: None,
-            })
+            a.plugins.prompt = Some(asked_for_a_word("", None));
         }),
         Box::new(|a| {
             a.plugins.confirm = Some(crate::app::plugins::Confirm {
@@ -43979,7 +43973,7 @@ fn a_plugins_code_command_is_in_the_code_menu_and_runs_at_the_line_clicked() {
     assert!(app.proj.context_menu.is_none());
     let prompt = app.plugins.prompt.as_ref().expect("it asks first");
     assert_eq!(prompt.asks, "Which word?");
-    let at = prompt.at.expect("the line clicked is kept");
+    let at = prompt.press.run.at.expect("the line clicked is kept");
     assert_eq!(at, Spot { pane: 0, line: 2 });
     let run = app.invocation(Some("origin".into()), Some(at));
     assert_eq!(run.file.as_deref(), Some("src/lib.rs"));
@@ -43997,14 +43991,8 @@ fn a_plugin_run_does_not_outlive_its_project() {
     let mut app = scanned_app("plugin-run-project");
     app.plugins.installed = vec![installed_plugin(true)];
     app.plugins.running = Some("Count words".into());
-    app.plugins.prompt = Some(crate::app::plugins::Prompt {
-        id: "word-count".into(),
-        command: "count".into(),
-        title: "Count words".into(),
-        asks: "Which word?".into(),
-        text: String::new(),
-        at: Some(crate::app::plugins::Spot { pane: 0, line: 4 }),
-    });
+    let at = crate::app::plugins::Spot { pane: 0, line: 4 };
+    app.plugins.prompt = Some(asked_for_a_word("", Some(at)));
     let other = fixture_project("plugin-run-project-other");
     scan_synchronously(&mut app, other);
     assert!(app.plugins.running.is_none());
@@ -44119,6 +44107,30 @@ fn a_running_command_stopped_ends_at_once_and_says_so() {
     assert_eq!(app.status, "Views: Say something: Said in two lines");
 }
 
+/// What the command of `installed_plugin` asks before it runs, with `text`
+/// typed; `at`: asked from the code's menu, at this line.
+fn asked_for_a_word(
+    text: &str,
+    at: Option<crate::app::plugins::Spot>,
+) -> crate::app::plugins::Prompt {
+    use crate::app::plugins::{Again, Press, Prompt};
+    let run = Again {
+        id: "word-count".into(),
+        command: "count".into(),
+        input: None,
+        at,
+        context: None,
+        row: false,
+        shows: false,
+    };
+    Prompt {
+        press: Press { run, on: None },
+        title: "Word count: Count words".into(),
+        asks: "Which word?".into(),
+        text: text.into(),
+    }
+}
+
 /// The question a command asks before it runs: nothing typed, Run does not
 /// run it (said by voice, or Enter), and is not offered.
 #[test]
@@ -44126,14 +44138,7 @@ fn a_commands_question_names_its_field_and_needs_an_answer() {
     use crate::app::plugins::PluginMsg;
     let mut app = scanned_app("plugin-question");
     app.plugins.installed = vec![installed_plugin(true)];
-    app.plugins.prompt = Some(crate::app::plugins::Prompt {
-        id: "word-count".into(),
-        command: "count".into(),
-        title: "Word count: Count words".into(),
-        asks: "Which word?".into(),
-        text: "   ".into(),
-        at: None,
-    });
+    app.plugins.prompt = Some(asked_for_a_word("   ", None));
     let _ = app.update(Message::Plugin(PluginMsg::PromptRun));
     assert!(app.plugins.prompt.is_some(), "still asked");
     assert!(app.plugins.running.is_none(), "not run on nothing");
@@ -44171,6 +44176,7 @@ fn a_runs_follow_ups_are_at_hand() {
         at: None,
         context: None,
         row: false,
+        shows: false,
     };
     let ran = |app: &mut App, outcome: Result<Outcome, Failure>| {
         let _ = app.update(Message::Plugin(PluginMsg::Ran {
@@ -44193,13 +44199,15 @@ fn a_runs_follow_ups_are_at_hand() {
         Ok(Outcome::Show(View {
             title: "Words".into(),
             blocks: Vec::new(),
+            ..View::default()
         })),
     );
     let page = app.proj.plugin_page.clone().expect("shown");
     assert!(matches!(&page.again, Some(a) if a.id == "word-count" && a.command == "count"));
     let run_again = |running: bool, its_own: bool| {
+        let run = page.again.as_ref().filter(|_| its_own);
         let (targets, _) =
-            crate::ui::heard::gather_all_of(|| crate::ui::plugin_page(&page, running, its_own));
+            crate::ui::heard::gather_all_of(|| crate::ui::plugin_page(&page, running, run));
         targets.into_iter().any(|t| {
             t.shown == "Run Again"
                 && matches!(&t.message, Message::Plugin(PluginMsg::RunAgain(a)) if a.command == "count")
@@ -44279,6 +44287,7 @@ fn a_runs_follow_ups_are_at_hand() {
         Ok(Outcome::Show(View {
             title: "Words".into(),
             blocks: Vec::new(),
+            ..View::default()
         })),
     );
     assert!(app.proj.plugin_page.is_none(), "no page headed by no name");
@@ -44324,6 +44333,7 @@ fn a_failed_plugin_run_stands_with_its_next_steps() {
         at: Some(Spot { pane: 0, line: 4 }),
         context: None,
         row: false,
+        shows: false,
     };
     let ran = |app: &mut App, outcome: Result<Outcome, Failure>| {
         let _ = app.update(Message::Plugin(PluginMsg::Ran {
@@ -44547,6 +44557,7 @@ fn a_plugins_own_reason_is_its_answer_and_failures_stay_with_their_plugin() {
                 at: None,
                 context: None,
                 row: false,
+                shows: false,
             },
             fingerprint: "fp-word-count".into(),
             ran: Arc::new(std::sync::Mutex::new(Some(Ran {
@@ -44862,11 +44873,13 @@ fn the_largest_plugin_page_is_drawn_in_time() {
             tag_icon: None,
             level: None,
             action: None,
+            ..Item::default()
         })
         .collect();
     let view = clew_plugin::runtime::checked_view(View {
         title: "Everything".into(),
         blocks: vec![Block::Items(items)],
+        ..View::default()
     });
     let page = PluginPage::new("big".into(), "Big".into(), view);
     assert!(
@@ -44879,7 +44892,7 @@ fn the_largest_plugin_page_is_drawn_in_time() {
     app.proj.plugin_page = Some(page);
     let start = std::time::Instant::now();
     for _ in 0..3 {
-        let _ = crate::ui::plugin_page(app.proj.plugin_page.as_ref().unwrap(), false, false);
+        let _ = crate::ui::plugin_page(app.proj.plugin_page.as_ref().unwrap(), false, None);
     }
     let each = start.elapsed() / 3;
     eprintln!(
@@ -44978,6 +44991,7 @@ fn a_plugin_page_draws_every_block_and_its_rows_open_the_code() {
                 tag_icon: None,
                 level: None,
                 action: None,
+                ..Item::default()
             }]),
             Block::Tree(vec![
                 TreeRow {
@@ -45007,11 +45021,14 @@ fn a_plugin_page_draws_every_block_and_its_rows_open_the_code() {
                     cells: vec!["src/lib.rs".into(), "12".into()],
                     at: at(1),
                     action: None,
+                    ..Row::default()
                 }],
+                ..Table::default()
             }),
             Block::Facts(vec![Fact {
                 name: "Files".into(),
                 value: "1".into(),
+                ..Fact::default()
             }]),
             Block::Code(Code {
                 language: Some("rust".into()),
@@ -45019,6 +45036,7 @@ fn a_plugin_page_draws_every_block_and_its_rows_open_the_code() {
                 at: at(3),
             }),
         ],
+        ..View::default()
     };
     app.show_plugin_page(PluginPage::new(
         "word-count".into(),
@@ -45026,7 +45044,7 @@ fn a_plugin_page_draws_every_block_and_its_rows_open_the_code() {
         view,
     ));
     let page = app.proj.plugin_page.as_ref().expect("the page is up");
-    let mut drawn = iced_test::simulator(crate::ui::plugin_page(page, false, false));
+    let mut drawn = iced_test::simulator(crate::ui::plugin_page(page, false, None));
     for shown in [
         "Words by file",
         "Word count",
@@ -45561,6 +45579,7 @@ fn a_plugin_installed_again_or_removed_elsewhere_is_forgotten_here() {
                 at: None,
                 context: None,
                 row: false,
+                shows: false,
             },
         ))),
         crate::app::state::FailureOf::PluginRun,
@@ -45572,6 +45591,7 @@ fn a_plugin_installed_again_or_removed_elsewhere_is_forgotten_here() {
         View {
             title: "Pairs".into(),
             blocks: Vec::new(),
+            ..View::default()
         },
     ));
     clew_plugin::store::remove(data.path(), "views").unwrap();
@@ -45653,6 +45673,7 @@ fn a_run_of_a_build_replaced_meanwhile_is_not_the_new_ones() {
         at: None,
         context: None,
         row: false,
+        shows: false,
     };
     let ran = |app: &mut App, fingerprint: &str, outcome: Result<Outcome, Failure>| {
         let _ = app.update(Message::Plugin(PluginMsg::Ran {
@@ -45727,6 +45748,7 @@ fn running_a_plugin_turned_off_says_so_with_its_row() {
         at: None,
         context: None,
         row: false,
+        shows: false,
     })));
     assert!(
         app.status.ends_with("did not run: it is turned off"),
@@ -45813,6 +45835,7 @@ fn a_page_run_again_that_answers_in_words_says_them_in_place_of_its_rows() {
         at: None,
         context: None,
         row: false,
+        shows: false,
     };
     let ran = |app: &mut App, again: Again, outcome: Result<Outcome, Failure>| {
         let _ = app.update(Message::Plugin(PluginMsg::Ran {
@@ -45839,7 +45862,9 @@ fn a_page_run_again_that_answers_in_words_says_them_in_place_of_its_rows() {
             tag_icon: None,
             level: None,
             action: None,
+            ..Item::default()
         }])],
+        ..View::default()
     };
     let shows = |app: &App| {
         let page = app.proj.plugin_page.as_ref().expect("a page");
@@ -46002,6 +46027,7 @@ fn an_unreadable_plugin_list_is_said_and_runs_and_deletes_nothing() {
             at: None,
             context: None,
             row: false,
+            shows: false,
         },
         fingerprint: "fp".into(),
         ran: Arc::new(std::sync::Mutex::new(Some(Ran {
@@ -46174,6 +46200,7 @@ fn a_long_log_says_how_much_of_it_was_let_go() {
             at: None,
             context: None,
             row: false,
+            shows: false,
         },
         fingerprint: "fp-word-count".into(),
         ran: Arc::new(std::sync::Mutex::new(Some(Ran {
@@ -46427,6 +46454,7 @@ fn a_link_to_a_file_keeps_the_page_to_go_back_to() {
         clew_plugin::runtime::View {
             title: "Links".into(),
             blocks: Vec::new(),
+            ..clew_plugin::runtime::View::default()
         },
     ));
     let _ = app.update(Message::Plugin(PluginMsg::Link("clew:src/lib.rs:3".into())));

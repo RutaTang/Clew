@@ -435,9 +435,10 @@ fn plugin_command(args: &[&str]) -> (Option<i32>, String, String) {
 fn plugin_inspect_prints_what_a_plugin_is() {
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../clew-plugin/fixtures");
     for (file, id, api, permission, views) in [
-        ("views.wasm", "views", "0.4", "read", 3),
-        ("git-log.wasm", "git-log", "0.4", "git", 0),
-        ("service.wasm", "service", "0.4", "network", 0),
+        ("views.wasm", "views", "0.5", "read", 3),
+        ("git-log.wasm", "git-log", "0.5", "git", 0),
+        ("service.wasm", "service", "0.5", "network", 0),
+        ("api-0.4/service.wasm", "service", "0.4", "network", 0),
         ("api-0.3/views.wasm", "views", "0.3", "read", 3),
         ("api-0.2/views.wasm", "views", "0.2", "read", 3),
         ("api-0.1/git-log.wasm", "git-log", "0.1", "git", 0),

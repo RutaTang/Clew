@@ -8,7 +8,7 @@ use crate::keymap::{Chord, KeyRef, Rebind};
 use clew_plugin::runtime::Block;
 
 /// The `views` test plugin installed in `data`, and read by `app`.
-fn with_views(app: &mut App, data: &Path) {
+pub(super) fn with_views(app: &mut App, data: &Path) {
     let bytes = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/clew-plugin/fixtures/views.wasm"),
     )
@@ -19,20 +19,20 @@ fn with_views(app: &mut App, data: &Path) {
     settle(app, reloaded);
 }
 
-fn side(view: &str) -> SideRef {
+pub(super) fn side(view: &str) -> SideRef {
     SideRef {
         plugin: "views".into(),
         view: view.into(),
     }
 }
 
-fn send(app: &mut App, msg: PluginMsg) {
+pub(super) fn send(app: &mut App, msg: PluginMsg) {
     let task = app.update(Message::Plugin(msg));
     settle(app, task);
 }
 
 /// Whether the window shows `words` as one of its texts.
-fn says(app: &App, words: &str) -> bool {
+pub(super) fn says(app: &App, words: &str) -> bool {
     iced_test::simulator(crate::ui::view(app))
         .find(words)
         .is_ok()
@@ -320,6 +320,7 @@ fn a_rows_action_runs_a_command_and_its_page_is_replaced_in_place() {
         at: None,
         context: Some(app.invocation(None, None)),
         row: false,
+        shows: false,
     };
     send(&mut app, PluginMsg::RunAgain(dropped));
     assert_eq!(app.status, "Views has no such command");
@@ -1098,6 +1099,7 @@ fn a_long_file_name_leaves_a_sidebar_row_its_words() {
         tag_icon: None,
         level: None,
         action: None,
+        ..clew_plugin::runtime::Item::default()
     };
     let mut height = |path: &str, shown: &str| {
         let built = app.proj.side_views.values_mut().next().unwrap();
@@ -1132,11 +1134,14 @@ fn a_long_name_stays_in_its_column() {
                 .to_vec(),
             at: None,
             action: None,
+            ..clew_plugin::runtime::Row::default()
         }],
+        ..clew_plugin::runtime::Table::default()
     };
     let view = clew_plugin::runtime::View {
         title: "Views".into(),
         blocks: vec![Block::Table(table)],
+        ..clew_plugin::runtime::View::default()
     };
     app.show_plugin_page(crate::app::plugins::PluginPage::new(
         "views".into(),
@@ -1158,6 +1163,7 @@ fn page_of(app: &mut App, block: Block) {
         clew_plugin::runtime::View {
             title: "Page".into(),
             blocks: vec![block],
+            ..clew_plugin::runtime::View::default()
         },
     ));
 }
@@ -1168,6 +1174,7 @@ fn table_row(cells: Vec<clew_plugin::runtime::Cell>) -> clew_plugin::runtime::Ro
         cells,
         at: None,
         action: None,
+        ..clew_plugin::runtime::Row::default()
     }
 }
 
@@ -1192,6 +1199,7 @@ fn an_icon_stands_for_its_words_until_pointed_at() {
                 cell("Anyone", Look::Icon, Some("globe")),
                 cell("Own Rows", Look::Plain, Some("user")),
             ])],
+            ..Table::default()
         }),
     );
     let mut window = iced_test::simulator(crate::ui::view(&app));
@@ -1218,6 +1226,7 @@ fn an_icon_stands_for_its_words_until_pointed_at() {
         tag_icon: icon.map(String::from),
         level: None,
         action: None,
+        ..Item::default()
     };
     drop(window);
     page_of(&mut app, Block::Items(vec![item(None)]));
@@ -1238,6 +1247,7 @@ fn a_tables_columns_fit_what_is_in_them() {
         Block::Table(Table {
             columns: ["Status", "Means", "Seen"].map(String::from).to_vec(),
             rows: rows.map(|r| table_row(r.map(Cell::from).to_vec())).to_vec(),
+            ..Table::default()
         }),
     );
     let mut window = iced_test::simulator(crate::ui::view(&app));
@@ -1267,6 +1277,7 @@ fn a_page_shows_the_end_of_a_long_place() {
         tag_icon: None,
         level: None,
         action: None,
+        ..clew_plugin::runtime::Item::default()
     };
     for (path, shown) in [
         ("src/main.rs", "src/main.rs:7"),
@@ -1324,6 +1335,7 @@ fn a_pages_numbers_stand_side_by_side_and_are_pressed() {
         action: action.then(|| clew_plugin::runtime::Action {
             command: "say".into(),
             input: None,
+            ..clew_plugin::runtime::Action::default()
         }),
     };
     let stats = vec![stat("12", "Tables", true), stat("3", "Functions", false)];

@@ -4049,11 +4049,34 @@ pub(crate) fn search_box<'a>(
     placeholder: &'a str,
     value: &'a str,
     id: Option<iced::widget::Id>,
-    on_input: fn(String) -> Message,
+    on_input: impl Fn(String) -> Message + 'a,
     on_submit: Option<Message>,
     escaped: Message,
     down: Option<Message>,
 ) -> Element<'a, Message> {
+    search_well(placeholder, value, id, on_input, on_submit, escaped)
+        .on_down(down)
+        .into()
+}
+
+/// How wide a [`search_box`] is that says `placeholder` whole.
+pub(crate) fn search_width(placeholder: &str) -> f32 {
+    // As the field sets them: in its own spacing, inside its own edges.
+    let face = crate::fonts::in_control(crate::fonts::UI);
+    let words = super::steady::width_of(placeholder, FIELD_SIZE, face);
+    (2.0 * (11.0 + ts::FIELD_INSET) + 13.0 + 8.0 + words).ceil() + 1.0
+}
+
+/// [`search_box`], for what is done with the arrows to be said of it.
+pub(crate) fn search_well<'a>(
+    placeholder: &'a str,
+    value: &'a str,
+    id: Option<iced::widget::Id>,
+    on_input: impl Fn(String) -> Message + 'a,
+    on_submit: Option<Message>,
+    escaped: Message,
+) -> super::escape_clears::EscapeClears<'a, Message> {
+    let emptied = on_input(String::new());
     let mut input = text_input(placeholder, value)
         .on_input(on_input)
         .style(theme::bare_input);
@@ -4071,10 +4094,7 @@ pub(crate) fn search_box<'a>(
     .height(Fill)
     .align_y(iced::Center);
     if !value.is_empty() {
-        field = field.push(super::chrome::remove_button(
-            tr!("Clear Search"),
-            on_input(String::new()),
-        ));
+        field = field.push(super::chrome::remove_button(tr!("Clear Search"), emptied));
     }
     super::escape_clears::EscapeClears::new(
         container(field)
@@ -4086,6 +4106,4 @@ pub(crate) fn search_box<'a>(
         escaped,
     )
     .ringed(9.0)
-    .on_down(down)
-    .into()
 }

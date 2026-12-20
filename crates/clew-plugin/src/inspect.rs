@@ -22,7 +22,7 @@ pub const MAX_PLUGIN_BYTES: usize = 32 * 1024 * 1024;
 
 /// The latest version of `clew:plugin` this Clew provides, which a plugin
 /// built now is built for.
-pub const API_VERSION: &str = "0.4";
+pub const API_VERSION: &str = "0.5";
 
 /// A version of `clew:plugin` this Clew provides. A plugin is built for
 /// one, imports and exports its interfaces by it, and is loaded and called
@@ -35,15 +35,18 @@ pub enum Api {
     V0_2,
     /// 0.3: settings of the plugin's own too (Clew 0.10).
     V0_3,
-    /// 0.4: cells that say how they are drawn, icons for labels, and charts.
+    /// 0.4: cells that say how they are drawn, icons for labels, charts and
+    /// services (Clew 0.11 to 0.13).
     V0_4,
+    /// 0.5: panels side by side, and the plots, tiles and numbers in them.
+    V0_5,
 }
 
 impl Api {
     /// The version `version` of an interface's name (`0.2.0`) is, by its
     /// first two numbers, if Clew provides it.
     pub(crate) fn of(version: &str) -> Option<Api> {
-        let all = [Api::V0_1, Api::V0_2, Api::V0_3, Api::V0_4];
+        let all = [Api::V0_1, Api::V0_2, Api::V0_3, Api::V0_4, Api::V0_5];
         all.into_iter().find(|api| {
             version
                 .strip_prefix(api.version())
@@ -58,6 +61,7 @@ impl Api {
             Api::V0_2 => "0.2",
             Api::V0_3 => "0.3",
             Api::V0_4 => "0.4",
+            Api::V0_5 => "0.5",
         }
     }
 
@@ -66,7 +70,9 @@ impl Api {
     fn exports(self) -> &'static [&'static str] {
         match self {
             Api::V0_1 => &[COMMANDS_EXPORT, GRAPHS_EXPORT],
-            Api::V0_2 | Api::V0_3 | Api::V0_4 => &[COMMANDS_EXPORT, GRAPHS_EXPORT, VIEWS_EXPORT],
+            Api::V0_2 | Api::V0_3 | Api::V0_4 | Api::V0_5 => {
+                &[COMMANDS_EXPORT, GRAPHS_EXPORT, VIEWS_EXPORT]
+            }
         }
     }
 }
@@ -429,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn the_apis_spoken_are_0_1_to_0_4() {
+    fn the_apis_spoken_are_0_1_to_0_5() {
         assert_eq!(Api::of("0.1.0"), Some(Api::V0_1));
         assert_eq!(Api::of("0.1.7"), Some(Api::V0_1));
         assert_eq!(Api::of("0.1"), Some(Api::V0_1));
@@ -439,13 +445,15 @@ mod tests {
         assert_eq!(Api::of("0.20.0"), None);
         assert_eq!(Api::of("0.3.0"), Some(Api::V0_3));
         assert_eq!(Api::of("0.4.0"), Some(Api::V0_4));
-        assert_eq!(Api::of("0.5.0"), None);
+        assert_eq!(Api::of("0.5.0"), Some(Api::V0_5));
+        assert_eq!(Api::of("0.6.0"), None);
         assert_eq!(Api::of(""), None);
-        assert_eq!(Api::of(API_VERSION), Some(Api::V0_4), "the latest");
+        assert_eq!(Api::of(API_VERSION), Some(Api::V0_5), "the latest");
         // Which side is behind says what to do.
-        assert!(api_newer("0.5.0"));
+        assert!(api_newer("0.6.0"));
         assert!(api_newer("0.10.0"));
         assert!(api_newer("1.0.0"));
+        assert!(!api_newer("0.5.0"));
         assert!(!api_newer("0.4.0"));
         assert!(!api_newer("0.3.0"));
         assert!(!api_newer("0.0.9"));
@@ -493,7 +501,7 @@ mod tests {
     #[test]
     fn a_plugin_is_of_the_version_it_was_built_for() {
         let now = inspect(&fixture("views")).unwrap();
-        assert_eq!(now.api, Api::V0_4);
+        assert_eq!(now.api, Api::V0_5);
         assert!(!now.manifest.views.is_empty());
         let old_bytes = fixture("api-0.1/views");
         let old = inspect(&old_bytes).unwrap();
@@ -515,7 +523,7 @@ mod tests {
     #[test]
     fn settings_need_the_api_that_brought_them() {
         let now = inspect(&fixture("views")).unwrap();
-        assert_eq!(now.api, Api::V0_4);
+        assert_eq!(now.api, Api::V0_5);
         assert!(!now.manifest.settings.is_empty());
         let old_bytes = fixture("api-0.2/views");
         let old = inspect(&old_bytes).unwrap();
@@ -535,6 +543,9 @@ mod tests {
         for name in [
             "views",
             "git-log",
+            "api-0.4/views",
+            "api-0.4/git-log",
+            "api-0.4/service",
             "api-0.3/views",
             "api-0.3/git-log",
             "api-0.2/views",
@@ -583,7 +594,8 @@ mod tests {
     #[test]
     fn a_plugin_of_two_versions_of_the_api_is_refused() {
         for (name, built, other) in [
-            ("views", "@0.4.0", "@0.3.0"),
+            ("views", "@0.5.0", "@0.4.0"),
+            ("api-0.4/views", "@0.4.0", "@0.5.0"),
             ("api-0.3/views", "@0.3.0", "@0.4.0"),
             ("api-0.2/views", "@0.2.0", "@0.1.0"),
             ("api-0.1/views", "@0.1.0", "@0.2.0"),

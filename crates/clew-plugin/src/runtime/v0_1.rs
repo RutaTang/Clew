@@ -8,7 +8,7 @@ use wasmtime::component::{HasSelf, Linker};
 
 use super::State;
 use super::bindings::clew::plugin as now;
-use super::older::{older, older_action, older_setting};
+use super::older::{older, older_action, older_calls, older_rows, older_setting, older_words};
 
 #[allow(missing_docs, clippy::all)]
 pub(super) mod bindings {

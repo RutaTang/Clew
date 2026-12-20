@@ -10,13 +10,24 @@ pub(super) fn each<A, B: From<A>>(all: Vec<A>) -> Vec<B> {
     all.into_iter().map(B::from).collect()
 }
 
-/// A table's cell as it was before a cell said how it is drawn.
-pub(super) fn plain_cell(text: String) -> now::types::Cell {
-    now::types::Cell {
-        text,
-        look: now::types::Look::Plain,
-        icon: None,
-        level: None,
+/// A row's action as it was before one asked for text of its own or said
+/// that it only shows something: it may change something.
+pub(super) fn action(command: String, input: Option<String>) -> now::types::Action {
+    now::types::Action {
+        command,
+        input,
+        ask: None,
+        only_shows: false,
+    }
+}
+
+/// A view as it was before it had panels.
+pub(super) fn view(title: String, blocks: Vec<now::types::Block>) -> now::types::View {
+    now::types::View {
+        title,
+        note: String::new(),
+        blocks,
+        board: None,
     }
 }
 
@@ -41,8 +52,19 @@ macro_rules! older_setting {
 }
 
 /// Answer plugins built for the version whose bindings are `old`, whose rows
-/// have an action (`with`) or not (`without`), as today's are answered.
+/// have an action (`with`) or not (`without`), as today's are answered, and
+/// read what they say as today's: rows that say less than 0.4's do.
 macro_rules! older {
+    ($action:ident) => {
+        older_calls!($action);
+        older_words!();
+        older_rows!($action);
+    };
+}
+
+/// What a plugin built for the version whose bindings are `old` asks of
+/// Clew, answered as today's are.
+macro_rules! older_calls {
     ($action:ident) => {
         use super::older::each;
 
@@ -91,7 +113,11 @@ macro_rules! older {
         }
 
         impl old::git::Host for State {
-            fn log(&mut self, path: Option<String>, limit: u32) -> Result<Vec<old::types::Commit>, String> {
+            fn log(
+                &mut self,
+                path: Option<String>,
+                limit: u32,
+            ) -> Result<Vec<old::types::Commit>, String> {
                 now::git::Host::log(self, path, limit).map(each)
             }
 
@@ -166,9 +192,12 @@ macro_rules! older {
                 }
             }
         }
+    };
+}
 
-        // -- what its plugin says, as today's
-
+/// What such a plugin says, as today's, but for its blocks.
+macro_rules! older_words {
+    () => {
         impl From<old::types::Level> for now::types::Level {
             fn from(level: old::types::Level) -> Self {
                 match level {
@@ -201,88 +230,9 @@ macro_rules! older {
             }
         }
 
-        impl From<old::types::Item> for now::types::Item {
-            fn from(i: old::types::Item) -> Self {
-                now::types::Item {
-                    title: i.title,
-                    icon: None,
-                    detail: i.detail,
-                    at: i.at.map(Into::into),
-                    tag: i.tag,
-                    tag_icon: None,
-                    level: i.level.map(Into::into),
-                    action: older_action!($action i),
-                }
-            }
-        }
-
-        impl From<old::types::TreeRow> for now::types::TreeRow {
-            fn from(r: old::types::TreeRow) -> Self {
-                now::types::TreeRow {
-                    depth: r.depth,
-                    title: r.title,
-                    icon: None,
-                    detail: r.detail,
-                    at: r.at.map(Into::into),
-                    tag: r.tag,
-                    tag_icon: None,
-                    action: older_action!($action r),
-                }
-            }
-        }
-
-        impl From<old::types::Row> for now::types::Row {
-            fn from(r: old::types::Row) -> Self {
-                now::types::Row {
-                    cells: r.cells.into_iter().map(super::older::plain_cell).collect(),
-                    at: r.at.map(Into::into),
-                    action: older_action!($action r),
-                }
-            }
-        }
-
-        impl From<old::types::Fact> for now::types::Fact {
-            fn from(f: old::types::Fact) -> Self {
-                now::types::Fact {
-                    name: f.name,
-                    value: f.value,
-                }
-            }
-        }
-
-        impl From<old::types::Block> for now::types::Block {
-            fn from(block: old::types::Block) -> Self {
-                use now::types::Block as Now;
-                use old::types::Block as Old;
-                match block {
-                    Old::Heading(words) => Now::Heading(words),
-                    Old::Text(words) => Now::Text(words),
-                    Old::Notice(n) => Now::Notice(now::types::Notice {
-                        level: n.level.into(),
-                        text: n.text,
-                    }),
-                    Old::Items(items) => Now::Items(each(items)),
-                    Old::Tree(rows) => Now::Tree(each(rows)),
-                    Old::Table(t) => Now::Table(now::types::Table {
-                        columns: t.columns,
-                        rows: each(t.rows),
-                    }),
-                    Old::Facts(facts) => Now::Facts(each(facts)),
-                    Old::Code(c) => Now::Code(now::types::Code {
-                        language: c.language,
-                        text: c.text,
-                        at: c.at.map(Into::into),
-                    }),
-                }
-            }
-        }
-
         impl From<old::types::View> for now::types::View {
             fn from(view: old::types::View) -> Self {
-                now::types::View {
-                    title: view.title,
-                    blocks: each(view.blocks),
-                }
+                super::older::view(view.title, each(view.blocks))
             }
         }
 
@@ -327,4 +277,91 @@ macro_rules! older {
     };
 }
 
-pub(super) use {older, older_action, older_setting};
+/// Its rows and its blocks, which say less than 0.4's do.
+macro_rules! older_rows {
+    ($action:ident) => {
+        impl From<old::types::Item> for now::types::Item {
+            fn from(i: old::types::Item) -> Self {
+                now::types::Item {
+                    title: i.title,
+                    icon: None,
+                    detail: i.detail,
+                    at: i.at.map(Into::into),
+                    tag: i.tag,
+                    tag_icon: None,
+                    level: i.level.map(Into::into),
+                    action: older_action!($action i),
+                    link: None,
+                    words: String::new(),
+                    ink: None,
+                }
+            }
+        }
+
+        impl From<old::types::TreeRow> for now::types::TreeRow {
+            fn from(r: old::types::TreeRow) -> Self {
+                now::types::TreeRow {
+                    depth: r.depth,
+                    title: r.title,
+                    icon: None,
+                    detail: r.detail,
+                    at: r.at.map(Into::into),
+                    tag: r.tag,
+                    tag_icon: None,
+                    action: older_action!($action r),
+                }
+            }
+        }
+
+        impl From<old::types::Row> for now::types::Row {
+            fn from(r: old::types::Row) -> Self {
+                now::types::Row {
+                    cells: each(r.cells),
+                    at: r.at.map(Into::into),
+                    action: older_action!($action r),
+                    link: None,
+                }
+            }
+        }
+
+        impl From<old::types::Fact> for now::types::Fact {
+            fn from(f: old::types::Fact) -> Self {
+                now::types::Fact {
+                    name: f.name,
+                    value: f.value,
+                    ink: None,
+                }
+            }
+        }
+
+        impl From<old::types::Block> for now::types::Block {
+            fn from(block: old::types::Block) -> Self {
+                use now::types::Block as Now;
+                use old::types::Block as Old;
+                match block {
+                    Old::Heading(words) => Now::Heading(words),
+                    Old::Text(words) => Now::Text(words),
+                    Old::Notice(n) => Now::Notice(now::types::Notice {
+                        level: n.level.into(),
+                        text: n.text,
+                    }),
+                    Old::Items(items) => Now::Items(each(items)),
+                    Old::Tree(rows) => Now::Tree(each(rows)),
+                    Old::Table(t) => Now::Table(now::types::Table {
+                        columns: t.columns,
+                        rows: each(t.rows),
+                        sorted: None,
+                    }),
+                    Old::Facts(facts) => Now::Facts(each(facts)),
+                    Old::Code(c) => Now::Code(now::types::Code {
+                        language: c.language,
+                        text: c.text,
+                        at: c.at.map(Into::into),
+                    }),
+                }
+            }
+        }
+    };
+}
+
+pub(super) use {older, older_action, older_calls, older_rows, older_setting, older_words};

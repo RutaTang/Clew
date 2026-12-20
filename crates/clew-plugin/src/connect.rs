@@ -75,12 +75,12 @@ pub fn connect(
         address,
         token: token.to_string(),
     };
-    if let Some(path) = connection.probe() {
+    if let Some((path, body)) = connection.probe() {
         let request = Request {
             connection: connection.id.clone(),
             path: path.to_string(),
             query: Vec::new(),
-            body: None,
+            body: body.map(str::to_string),
         };
         let answer = ask(connection, &request, &given, REQUEST_DEADLINE, &|| false)
             .map_err(NotConnected::Failed)?;
@@ -89,6 +89,10 @@ pub fn connect(
             // Where its user says it is there may be any page instead.
             200..=299 if own && serde_json::from_str::<IgnoredAny>(&answer.body).is_err() => {
                 return failed(NOT_THERE);
+            }
+            // Some say so in a whole answer of their own.
+            200..=299 if says(&answer.body, &connection.refused) => {
+                return Err(NotConnected::Refused);
             }
             200..=299 => {}
             404 if own => return failed(NOT_THERE),
@@ -133,27 +137,100 @@ fn ask(
     let token = given.token.as_str();
     let url = net::address_of(&served_at(&given.address), &request.path, &request.query)?;
     let bearer = format!("Bearer {token}");
-    let mut headers = vec![
-        ("authorization", bearer.as_str()),
-        ("accept", "application/json"),
-    ];
+    let within_body = !connection.field.is_empty();
+    let mut headers = Vec::new();
+    if !within_body {
+        headers.push(("authorization", bearer.as_str()));
+    }
+    headers.push(("accept", "application/json"));
     if !connection.header.is_empty() {
         headers.push((&connection.header, token));
     }
+    let body = match &request.body {
+        Some(body) if within_body => Some(with_token(body, &connection.field, token)?),
+        body => body.clone(),
+    };
     let limits = net::Limits {
         max_bytes: MAX_RESPONSE_BYTES,
         deadline: within,
     };
-    let reply = net::ask(&url, &headers, request.body.as_deref(), limits, cancelled)
-        .map_err(|why| why.replace(token, HIDDEN))?;
-    let body = String::from_utf8_lossy(&reply.body);
+    let reply = net::ask(&url, &headers, body.as_deref(), limits, cancelled)
+        .map_err(|why| without(&why, token))?;
     Ok(Response {
         status: reply.status,
-        body: match body.contains(token) {
-            true => body.replace(token, HIDDEN),
-            false => body.into_owned(),
-        },
+        body: without(&String::from_utf8_lossy(&reply.body), token),
     })
+}
+
+/// `text` with `token` nowhere in it: not as it is, nor as JSON may write it.
+fn without(text: &str, token: &str) -> String {
+    let text = text.replace(token, HIDDEN);
+    let Some(first) = token.chars().next().filter(|_| text.contains('\\')) else {
+        return text;
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find([first, '\\']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match written(rest, token) {
+            Some(after) => {
+                out.push_str(HIDDEN);
+                rest = after;
+            }
+            None => {
+                let next = rest.chars().next().map_or(0, char::len_utf8);
+                out.push_str(&rest[..next]);
+                rest = &rest[next..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What is after `token` at the head of `text`, each of its letters as it is
+/// or as JSON may write it: `\/`, `\u002B`.
+fn written<'a>(text: &'a str, token: &str) -> Option<&'a str> {
+    let mut rest = text;
+    for letter in token.chars() {
+        let escaped = rest.strip_prefix('\\').and_then(|after| {
+            let by_number = || {
+                let digits = after.strip_prefix('u')?.get(..4)?;
+                let code = u32::from_str_radix(digits, 16).ok()?;
+                (char::from_u32(code) == Some(letter)).then(|| &after[5..])
+            };
+            after.strip_prefix(letter).or_else(by_number)
+        });
+        rest = escaped.or_else(|| rest.strip_prefix(letter))?;
+    }
+    Some(rest)
+}
+
+/// The JSON object `body` with `token` in its `field`, in place of what may
+/// be there: where a service that looks for it in what it is sent finds it.
+fn with_token(body: &str, field: &str, token: &str) -> Result<String, String> {
+    let mut sent: serde_json::Map<String, serde_json::Value> = serde_json::from_str(body)
+        .map_err(|_| "what is sent to this service must be a JSON object".to_string())?;
+    sent.insert(field.to_string(), token.into());
+    serde_json::to_string(&sent).map_err(|e| e.to_string())
+}
+
+/// Whether the answer `body` says any of `words`: in one of its texts,
+/// where it is JSON, for the same words may be written there as escapes.
+fn says(body: &str, words: &[String]) -> bool {
+    fn within(value: &serde_json::Value, words: &[String]) -> bool {
+        match value {
+            serde_json::Value::String(text) => words.iter().any(|said| text.contains(said)),
+            serde_json::Value::Array(all) => all.iter().any(|value| within(value, words)),
+            serde_json::Value::Object(all) => all.values().any(|value| within(value, words)),
+            _ => false,
+        }
+    }
+    match serde_json::from_str(body) {
+        Ok(value) => within(&value, words),
+        Err(_) => words.iter().any(|said| body.contains(said)),
+    }
 }
 
 /// Where the service of `address` is: there, or, in a test that serves it,
@@ -205,6 +282,9 @@ mod tests {
             post: vec!["/v1/query".into()],
             token: "https://example.com/tokens".into(),
             header: String::new(),
+            field: String::new(),
+            probe: String::new(),
+            refused: Vec::new(),
             description: String::new(),
             translations: Default::default(),
         }
@@ -298,6 +378,79 @@ mod tests {
         let answer = send(data.path(), "live", &c, &query, WITHIN, &|| false).unwrap();
         assert_eq!(answer.status, 201);
         assert_eq!(answer.body, "{\"got\":{\"query\":\"select 1\"}}");
+    }
+
+    /// A service that looks for its token in what it is sent has it there,
+    /// in place of what the plugin put there and in no header; and one that
+    /// answers 200 whatever it was sent says in words that a token is wrong.
+    #[test]
+    fn a_token_goes_in_the_field_the_service_reads() {
+        let data = TempDir::new("connect-field");
+        let mut c = service("field.example.com");
+        c.get.clear();
+        c.field = "token".into();
+        c.probe = r#"{"api_name":"calendar"}"#.into();
+        c.refused = vec!["token 不对".into()];
+        let (bodies, sent) = std::sync::mpsc::channel();
+        let asked = serve(&c, 4, move |_, body| {
+            let _ = bodies.send(serde_json::from_str::<serde_json::Value>(body).unwrap());
+            match body.contains("\"right\"") {
+                true => (200, r#"{"code":0,"token":"right"}"#.into()),
+                // As a service in Python writes it.
+                false => (200, r#"{"code":40101,"msg":"token \u4e0d\u5bf9"}"#.into()),
+            }
+        });
+        let connect = |token: &str| connect(data.path(), "live", &c, "", token);
+        assert_eq!(connect("wrong"), Err(NotConnected::Refused));
+        assert!(!tokens::connected(data.path(), "live", &c));
+        connect("right").unwrap();
+        for token in ["wrong", "right"] {
+            let body = sent.recv().unwrap();
+            assert_eq!(body["api_name"], "calendar");
+            assert_eq!(body["token"], token);
+        }
+        let ask = |body: &str| {
+            let request = Request {
+                query: Vec::new(),
+                body: Some(body.into()),
+                ..get("/v1/query")
+            };
+            send(data.path(), "live", &c, &request, WITHIN, &|| false)
+        };
+        let answer = ask(r#"{"api_name":"daily","token":"mine"}"#).unwrap();
+        assert_eq!(answer.body, r#"{"code":0,"token":"[token]"}"#);
+        assert_eq!(sent.recv().unwrap()["token"], "right");
+        assert!(matches!(ask("[1]"), Err(NetFailure::Unreachable(_))));
+        for head in asked.try_iter() {
+            assert!(head.starts_with("POST /v1/query "), "{head}");
+            assert!(!head.to_lowercase().contains("authorization"), "{head}");
+        }
+    }
+
+    /// The token is taken out of an answer however it is written there: a
+    /// service that wrote its `/` as `\/` gave it to the plugin whole.
+    #[test]
+    fn a_token_is_taken_out_however_it_is_written() {
+        for (token, said) in [
+            ("ab/c+d==", r#"{"a":"ab/c+d==","b":1}"#),
+            ("ab/c+d==", r#"{"a":"ab\/c+d==","b":1}"#),
+            ("ab/c+d==", r#"{"a":"ab/c\u002Bd==","b":1}"#),
+            ("ab/c+d==", r#"{"a":"\u0061b\/c\u002bd=\u003d","b":1}"#),
+            (r#"a"b\c"#, r#"{"a":"a\"b\\c","b":1}"#),
+        ] {
+            assert_eq!(without(said, token), r#"{"a":"[token]","b":1}"#, "{said}");
+        }
+        // Nothing else is changed: what only begins as it does, or as an
+        // escape does, at the end of the text too.
+        for same in [
+            "",
+            r#"{"a":"ab\/c","b":"\u4e0d ab\u002B"}"#,
+            r"ab\",
+            r"ab\u00",
+            r"\u00e9é",
+        ] {
+            assert_eq!(without(same, "ab/c+d=="), same);
+        }
     }
 
     /// One the service does not take is not kept, nor takes the place of

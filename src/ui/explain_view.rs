@@ -188,6 +188,37 @@ pub(crate) fn held_together<L>(
     span
 }
 
+/// Markdown as iced sets it but for its bold words, which are in the
+/// interface's semibold ([`held_together`]): a plugin's page, a release's
+/// notes, a doc comment. Says the address of a link that is pressed.
+pub(crate) fn words(items: &[markdown::Item]) -> Element<'_, markdown::Uri> {
+    markdown::view_with(items, theme::markdown_settings(), &Words)
+}
+
+/// The viewer of [`words`].
+struct Words;
+
+impl<'a> markdown::Viewer<'a, markdown::Uri> for Words {
+    fn on_link_click(url: markdown::Uri) -> markdown::Uri {
+        url
+    }
+
+    fn paragraph(
+        &self,
+        settings: markdown::Settings,
+        text: &markdown::Text,
+    ) -> Element<'a, markdown::Uri> {
+        let code = settings.style.inline_code_font;
+        let spans = text.spans(settings.style);
+        let spans = spans.iter().cloned();
+        let spans: Vec<_> = spans.map(|span| held_together(span, code)).collect();
+        iced::widget::rich_text(spans)
+            .on_link_click(Self::on_link_click)
+            .size(settings.text_size)
+            .into()
+    }
+}
+
 /// A table as iced sets one, each cell in the middle of its row: its words
 /// are level with those beside a formula that makes the row taller. One wider
 /// than its room is scrolled sideways under the thin bar a block of code has:

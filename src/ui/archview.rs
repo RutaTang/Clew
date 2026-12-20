@@ -231,7 +231,7 @@ pub(crate) fn wrap(
 
 /// A character of a language written without spaces between its words,
 /// or one of its marks.
-fn wide(c: char) -> bool {
+pub(super) fn wide(c: char) -> bool {
     c as u32 >= 0x2E80
 }
 

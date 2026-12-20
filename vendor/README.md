@@ -92,6 +92,14 @@ table's columns are, made every later redraw of the window three to four
 times slower. When a release keeps fewer, or clears only those it uses, drop
 this patch with the others.
 
+A ninth patch sets a full-width mark after Latin letters in the Chinese face
+(`shape_run` in `src/shape.rs`). A mark (`，`, `（`) is of no script of its own,
+and the release looks for a face by the scripts in the word alone: the comma of
+`000858.SZ，` or of a file's name came from whichever face had one, narrower
+and higher than the next one in the same line. The UI test
+`a_wide_comma_is_the_chinese_faces` keeps it. When a release looks at what the
+marks are used with, drop this patch with the others.
+
 ## iced_wgpu 0.14.0
 
 iced 0.14's GPU renderer. On Windows it presents to a window's own swap
@@ -202,8 +210,13 @@ A fifth patch has the markdown parser read code written by its indent alone,
 four spaces with no fence round it. iced passed its start by and not its end:
 an empty block was drawn, and the code's own lines began the paragraph after
 it. The test `code_is_told_by_its_indent_alone` (`src/editor/mddoc.rs`) keeps
-it. When iced reads both kinds, drop this patch; with all five gone, delete
-this copy and the patch entry.
+it. When iced reads both kinds, drop this patch.
+
+A sixth patch ends a text field's placeholder in an ellipsis where the field
+is narrower than it (`fit_placeholder` in `src/text_input.rs`). iced drew it on
+to the field's edge, and it ended there in the middle of a letter. The UI test
+`a_fields_prompt_ends_in_an_ellipsis` keeps it. When iced cuts it so, drop this
+patch; with all six gone, delete this copy and the patch entry.
 
 ## iced_winit 0.14.1
 

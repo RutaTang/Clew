@@ -195,6 +195,10 @@ impl Host for ProjectHost {
         self.settings.get(id).cloned()
     }
 
+    fn language(&self) -> String {
+        crate::i18n::current().code().to_string()
+    }
+
     fn info(&self) -> ProjectInfo {
         ProjectInfo {
             name: self.name.clone(),

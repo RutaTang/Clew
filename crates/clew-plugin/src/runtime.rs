@@ -46,18 +46,24 @@ mod bindings {
     });
 }
 
+mod checked;
 mod older;
+mod unsaid;
 mod v0_1;
 mod v0_2;
 mod v0_3;
+mod v0_4;
 
 pub use bindings::clew::plugin::net::{Failure as NetFailure, Request, Response};
 pub use bindings::clew::plugin::project::ProjectInfo;
 pub use bindings::clew::plugin::types::{
-    Action, Bar, BlameLine, Block, Cell, Chart, Code, Commit, Diagram, DiagramCard, DiagramGroup,
-    DiagramLine, Fact, Graph, GraphEdge, GraphNode, Hit, Invocation, Item, Level, Location, Look,
-    Notice, Outcome, Query, Row, Stat, Symbol, Table, TreeRow, View,
+    Action, Bar, BlameLine, Block, Board, Cell, Chart, Choice, Code, Commit, Diagram, DiagramCard,
+    DiagramGroup, DiagramLine, Empty, Fact, Figure, Graph, GraphEdge, GraphNode, Hit, Index, Ink,
+    Invocation, Item, Level, Location, Look, Notice, Outcome, Pane, Panel, PanelColumn, PanelRow,
+    Plot, PlotMark, Profile, ProfileStep, Query, Range, Row, Rule, Series, Shape, Span, Stat,
+    Symbol, Table, Tile, Tiles, Tool, TreeRow, View,
 };
+pub use checked::*;
 
 impl<T: Into<String>> From<T> for Cell {
     /// `text` in a cell, drawn plain.
@@ -67,6 +73,10 @@ impl<T: Into<String>> From<T> for Cell {
             look: Look::Plain,
             icon: None,
             level: None,
+            ink: None,
+            number: None,
+            bar: None,
+            trend: Vec::new(),
         }
     }
 }
@@ -96,7 +106,7 @@ pub const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 const RECEIVE_BUDGET: usize = 64 * 1024 * 1024;
 
 /// The most a plugin may keep in its own store, and the longest key.
-const STORE_CAP: u64 = 1024 * 1024;
+const STORE_CAP: u64 = 8 * 1024 * 1024;
 /// The file in a plugin's store that one save at a time holds.
 const STORE_LOCK: &str = ".lock";
 const KEY_CAP: usize = clew_rules::plugin::KEY_MAX;
@@ -118,6 +128,10 @@ pub trait Host: Send + Sync {
     /// what the setting takes ([`Setting::value`]).
     fn setting(&self, _id: &str) -> Option<SettingValue> {
         None
+    }
+    /// The language Clew speaks to the user in, by its code.
+    fn language(&self) -> String {
+        "en".into()
     }
     /// Send `request` to `connection`, a service the plugin's manifest
     /// lists, for a path it lists there ([`Connection::allows`]), with the
@@ -383,7 +397,8 @@ impl Runtime {
             .instantiate_pre(&component)
             .map_err(|e| format!("{NOT_LINKED}: {e}"))?;
         let pre = match inspected.api {
-            crate::inspect::Api::V0_4 => bindings::PluginPre::new(pre).map(Pre::Now),
+            crate::inspect::Api::V0_5 => bindings::PluginPre::new(pre).map(Pre::Now),
+            crate::inspect::Api::V0_4 => v0_4::bindings::PluginPre::new(pre).map(Pre::V0_4),
             crate::inspect::Api::V0_3 => v0_3::bindings::PluginPre::new(pre).map(Pre::V0_3),
             crate::inspect::Api::V0_2 => v0_2::bindings::PluginPre::new(pre).map(Pre::V0_2),
             crate::inspect::Api::V0_1 => v0_1::bindings::PluginPre::new(pre).map(Pre::V0_1),
@@ -490,7 +505,7 @@ fn start_ticker(engine: &Engine) -> std::io::Result<()> {
 /// Add to `linker` what every plugin gets — WASI with nothing behind it,
 /// the types, the host — and the interfaces `granted` covers: of today's
 /// `clew:plugin`, and of each earlier version Clew still provides
-/// ([`v0_1`], [`v0_2`], [`v0_3`]), by the same permissions.
+/// ([`v0_1`] to [`v0_4`]), by the same permissions.
 fn link(linker: &mut Linker<State>, granted: u8) -> wasmtime::Result<()> {
     wasmtime_wasi::p2::add_to_linker_sync(linker)?;
     // WASI's own clock waits as long as it is asked to, in the host, where
@@ -514,6 +529,7 @@ fn link(linker: &mut Linker<State>, granted: u8) -> wasmtime::Result<()> {
     if granted & clew_rules::plugin::NET != 0 {
         bindings::clew::plugin::net::add_to_linker::<State, HasSelf<State>>(linker, |s| s)?;
     }
+    v0_4::link(linker, granted)?;
     v0_3::link(linker, granted)?;
     v0_2::link(linker, granted)?;
     v0_1::link(linker, granted)
@@ -522,6 +538,7 @@ fn link(linker: &mut Linker<State>, granted: u8) -> wasmtime::Result<()> {
 /// A plugin linked, by the version of `clew:plugin` it was built for.
 enum Pre {
     Now(bindings::PluginPre<State>),
+    V0_4(v0_4::bindings::PluginPre<State>),
     V0_3(v0_3::bindings::PluginPre<State>),
     V0_2(v0_2::bindings::PluginPre<State>),
     V0_1(v0_1::bindings::PluginPre<State>),
@@ -530,6 +547,7 @@ enum Pre {
 /// An instance of a plugin, by the version it was built for.
 enum Instance {
     Now(bindings::Plugin),
+    V0_4(v0_4::bindings::Plugin),
     V0_3(v0_3::bindings::Plugin),
     V0_2(v0_2::bindings::Plugin),
     V0_1(v0_1::bindings::Plugin),
@@ -539,6 +557,7 @@ impl Pre {
     fn engine(&self) -> &Engine {
         match self {
             Pre::Now(pre) => pre.engine(),
+            Pre::V0_4(pre) => pre.engine(),
             Pre::V0_3(pre) => pre.engine(),
             Pre::V0_2(pre) => pre.engine(),
             Pre::V0_1(pre) => pre.engine(),
@@ -548,6 +567,7 @@ impl Pre {
     fn instantiate(&self, store: &mut Store<State>) -> wasmtime::Result<Instance> {
         Ok(match self {
             Pre::Now(pre) => Instance::Now(pre.instantiate(store)?),
+            Pre::V0_4(pre) => Instance::V0_4(pre.instantiate(store)?),
             Pre::V0_3(pre) => Instance::V0_3(pre.instantiate(store)?),
             Pre::V0_2(pre) => Instance::V0_2(pre.instantiate(store)?),
             Pre::V0_1(pre) => Instance::V0_1(pre.instantiate(store)?),
@@ -641,6 +661,10 @@ impl Loaded {
             Instance::Now(plugin) => plugin
                 .clew_plugin_commands()
                 .call_run(store, command, invocation),
+            Instance::V0_4(plugin) => plugin
+                .clew_plugin_commands()
+                .call_run(store, command, &invocation.clone().into())
+                .map(|answer| answer.map(Outcome::from)),
             Instance::V0_3(plugin) => plugin
                 .clew_plugin_commands()
                 .call_run(store, command, &invocation.clone().into())
@@ -680,6 +704,10 @@ impl Loaded {
         let log = host.clone();
         let built = self.call(host, limits, |plugin, store| match plugin {
             Instance::Now(plugin) => plugin.clew_plugin_views().call_build(store, view, &context),
+            Instance::V0_4(plugin) => plugin
+                .clew_plugin_views()
+                .call_build(store, view, &context.into())
+                .map(|answer| answer.map(View::from)),
             Instance::V0_3(plugin) => plugin
                 .clew_plugin_views()
                 .call_build(store, view, &context.into())
@@ -703,6 +731,10 @@ impl Loaded {
     ) -> Result<Graph, Failure> {
         let graph = self.call(host, limits, |plugin, store| match plugin {
             Instance::Now(plugin) => plugin.clew_plugin_graphs().call_build(store, graph),
+            Instance::V0_4(plugin) => plugin
+                .clew_plugin_graphs()
+                .call_build(store, graph)
+                .map(|answer| answer.map(Graph::from)),
             Instance::V0_3(plugin) => plugin
                 .clew_plugin_graphs()
                 .call_build(store, graph)
@@ -1178,6 +1210,10 @@ impl bindings::clew::plugin::host::Host for State {
         })
     }
 
+    fn language(&mut self) -> String {
+        self.host.language()
+    }
+
     fn load(&mut self, key: String) -> Option<Vec<u8>> {
         let path = self.store.as_ref()?.join(key_file(&key)?);
         std::fs::read(path).ok()
@@ -1496,466 +1532,6 @@ impl tokio::io::AsyncWrite for Capture {
     }
 }
 
-// -- what a plugin returns, checked ------------------------------------------
-
-/// The most blocks a view may have, and rows in all its lists together.
-pub const MAX_BLOCKS: usize = 500;
-pub const MAX_ROWS: usize = 10_000;
-/// The most text a page holds, in bytes, across all its blocks.
-pub const MAX_VIEW_TEXT: usize = 4 * 1024 * 1024;
-/// The notice ending a page cut short (the window says it in the reader's
-/// language).
-pub const CUT_NOTICE: &str = "Too much for one page: the rest is left out";
-const MAX_COLUMNS: usize = 32;
-/// The most bars of a chart, and the longest what one stands for may be:
-/// more are thinner than a page has points for.
-pub const MAX_BARS: usize = 400;
-/// The most stats of one block: more are no summing up.
-const MAX_STATS: usize = 8;
-const BAR_LABEL_CAP: usize = 80;
-/// The most groups, columns, cards and lines of a diagram: more is not read
-/// as one, and its lines are drawn each time the page is.
-pub const MAX_GROUPS: usize = 16;
-pub const MAX_GROUP_COLUMNS: u32 = 8;
-pub const MAX_CARDS: usize = 300;
-pub const MAX_LINES: usize = 1500;
-const LINE_LABEL_CAP: usize = 80;
-/// The most nodes and edges a graph may have.
-pub const MAX_NODES: usize = 4000;
-pub const MAX_EDGES: usize = 20_000;
-/// The longest a line of a view (a title, a cell) and a block of text may
-/// be, in bytes.
-const LINE_CAP: usize = 1024;
-const TEXT_CAP: usize = 64 * 1024;
-
-/// `text`, cut at a character boundary to `max` bytes at most, with `…`
-/// where it was cut.
-fn capped(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_string();
-    }
-    let mut end = max.saturating_sub('…'.len_utf8());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &text[..end])
-}
-
-/// A line: capped, and its line breaks turned to spaces.
-fn line(text: &str) -> String {
-    capped(&text.replace(['\r', '\n'], " "), LINE_CAP)
-}
-
-/// A place, if it is one in the project.
-fn place(at: Option<Location>) -> Option<Location> {
-    at.filter(|l| confined(&l.path).is_ok())
-}
-
-/// The most a row's action may give its command as input, in bytes.
-pub const ACTION_INPUT_CAP: usize = 4096;
-
-/// What a row does when pressed, if it is something Clew can run: a
-/// command named by an id, given [`ACTION_INPUT_CAP`] bytes at most. One
-/// that is not is left out — the row then opens its place, or nothing —
-/// rather than run with its input cut to something the plugin did not say.
-fn action(action: Option<Action>) -> Option<Action> {
-    action.filter(action_ok)
-}
-
-/// An icon Clew has: by any other name it is none, and what it stood for
-/// is said in its words.
-fn icon(name: Option<String>) -> Option<String> {
-    name.filter(|name| crate::manifest::ICONS.contains(&name.as_str()))
-}
-
-/// Whether `action` is one Clew can run: its command an id
-/// (`clew_rules::plugin::id_ok`), its input [`ACTION_INPUT_CAP`] bytes at
-/// most.
-fn action_ok(action: &Action) -> bool {
-    clew_rules::plugin::id_ok(action.command.as_bytes(), 1)
-        && action
-            .input
-            .as_ref()
-            .is_none_or(|i| i.len() <= ACTION_INPUT_CAP)
-}
-
-/// Say in the plugin's log how many of `view`'s rows carry an action Clew
-/// cannot run, and what one must be: such a row is shown without it, and
-/// whoever wrote the plugin would else look for why it does nothing.
-fn say_unusable_actions(host: &dyn Host, view: &View) {
-    let bad = |action: &Option<Action>| action.as_ref().is_some_and(|a| !action_ok(a));
-    let unusable: usize = view
-        .blocks
-        .iter()
-        .take(MAX_BLOCKS)
-        .map(|block| match block {
-            Block::Items(items) => items.iter().filter(|i| bad(&i.action)).count(),
-            Block::Tree(rows) => rows.iter().filter(|r| bad(&r.action)).count(),
-            Block::Table(table) => table.rows.iter().filter(|r| bad(&r.action)).count(),
-            Block::Diagram(diagram) => diagram.cards.iter().filter(|c| bad(&c.action)).count(),
-            _ => 0,
-        })
-        .sum();
-    let rows = match unusable {
-        0 => return,
-        1 => "a row's action was left out".to_string(),
-        n => format!("{n} rows' actions were left out"),
-    };
-    host.log(
-        Level::Warning,
-        &format!(
-            "{rows}: an action names a command by an id (a-z, 0-9 and -, starting with a letter, 40 at most) and gives it {ACTION_INPUT_CAP} bytes of input at most"
-        ),
-    );
-}
-
-/// The bytes of a page's budget an action takes: what it gives its command.
-fn action_size(action: &Option<Action>) -> usize {
-    action.as_ref().map_or(0, |a| {
-        a.command.len() + a.input.as_ref().map_or(0, String::len)
-    })
-}
-
-/// What a command left, checked: capped, and with its places in the
-/// project. A command that says to open a place outside it is refused.
-pub fn checked_outcome(outcome: Outcome) -> Result<Outcome, Failure> {
-    Ok(match outcome {
-        Outcome::Show(view) => Outcome::Show(checked_view(view)),
-        Outcome::Open(at) => match place(Some(at)) {
-            Some(at) => Outcome::Open(at),
-            // Its fault, not its answer: a failure, said in Clew's words.
-            None => return Err(Failure::Stopped(OUTSIDE_PLACE.into())),
-        },
-        Outcome::Say(text) => Outcome::Say(line(&text)),
-        Outcome::Nothing => Outcome::Nothing,
-    })
-}
-
-/// A view, checked: [`MAX_BLOCKS`] blocks, [`MAX_ROWS`] rows and
-/// [`MAX_VIEW_TEXT`] bytes of text at most, each text capped, places
-/// outside the project dropped. A view cut short ends with a notice saying
-/// so, for the user to know there was more.
-pub fn checked_view(view: View) -> View {
-    /// What is left of a page's rows and text.
-    struct Budget {
-        rows: usize,
-        text: usize,
-    }
-    impl Budget {
-        /// Whether a row of `size` bytes still fits; counted if so.
-        fn row(&mut self, size: usize) -> bool {
-            if self.rows == 0 || size > self.text {
-                return false;
-            }
-            self.rows -= 1;
-            self.text -= size;
-            true
-        }
-        /// Whether a block of `size` bytes of text still fits; counted if so.
-        fn text(&mut self, size: usize) -> bool {
-            if size > self.text {
-                return false;
-            }
-            self.text -= size;
-            true
-        }
-    }
-    let mut left = Budget {
-        rows: MAX_ROWS,
-        text: MAX_VIEW_TEXT,
-    };
-    let mut cut = view.blocks.len() > MAX_BLOCKS;
-    let mut blocks = Vec::new();
-    for block in view.blocks.into_iter().take(MAX_BLOCKS) {
-        let checked = match block {
-            Block::Heading(words) => Block::Heading(line(&words)),
-            Block::Text(words) => Block::Text(capped(&words, TEXT_CAP)),
-            Block::Notice(n) => Block::Notice(Notice {
-                level: n.level,
-                text: capped(&n.text, TEXT_CAP),
-            }),
-            Block::Items(items) => {
-                let total = items.len();
-                let kept: Vec<Item> = items
-                    .into_iter()
-                    .map(|i| Item {
-                        title: line(&i.title),
-                        icon: icon(i.icon),
-                        detail: i.detail.as_deref().map(line),
-                        at: place(i.at),
-                        tag: i.tag.as_deref().map(line),
-                        tag_icon: icon(i.tag_icon),
-                        level: i.level,
-                        action: action(i.action),
-                    })
-                    .take_while(|i| {
-                        left.row(
-                            i.title.len()
-                                + i.detail.as_ref().map_or(0, String::len)
-                                + i.tag.as_ref().map_or(0, String::len)
-                                + action_size(&i.action),
-                        )
-                    })
-                    .collect();
-                cut |= kept.len() < total;
-                Block::Items(kept)
-            }
-            Block::Tree(tree) => {
-                let total = tree.len();
-                let kept: Vec<TreeRow> = tree
-                    .into_iter()
-                    .map(|r| TreeRow {
-                        depth: r.depth.min(32),
-                        title: line(&r.title),
-                        icon: icon(r.icon),
-                        detail: r.detail.as_deref().map(line),
-                        at: place(r.at),
-                        tag: r.tag.as_deref().map(line),
-                        tag_icon: icon(r.tag_icon),
-                        action: action(r.action),
-                    })
-                    .take_while(|r| {
-                        left.row(
-                            r.title.len()
-                                + r.detail.as_ref().map_or(0, String::len)
-                                + r.tag.as_ref().map_or(0, String::len)
-                                + action_size(&r.action),
-                        )
-                    })
-                    .collect();
-                cut |= kept.len() < total;
-                Block::Tree(kept)
-            }
-            Block::Table(t) => {
-                let columns: Vec<String> = t
-                    .columns
-                    .iter()
-                    .take(MAX_COLUMNS)
-                    .map(|c| line(c))
-                    .collect();
-                // Its headings are text of the page too: 32 of a kilobyte
-                // each, in each of 500 tables, were 16 MB the budget did
-                // not see.
-                if !left.text(columns.iter().map(String::len).sum()) {
-                    cut = true;
-                    break;
-                }
-                let width = columns.len();
-                let total = t.rows.len();
-                let kept: Vec<Row> = t
-                    .rows
-                    .into_iter()
-                    .map(|r| Row {
-                        cells: r
-                            .cells
-                            .into_iter()
-                            .take(width.max(1))
-                            .map(|c| Cell {
-                                text: line(&c.text),
-                                icon: icon(c.icon),
-                                ..c
-                            })
-                            .collect(),
-                        at: place(r.at),
-                        action: action(r.action),
-                    })
-                    .take_while(|r| {
-                        left.row(
-                            r.cells.iter().map(|c| c.text.len()).sum::<usize>()
-                                + action_size(&r.action),
-                        )
-                    })
-                    .collect();
-                cut |= kept.len() < total;
-                Block::Table(Table {
-                    rows: kept,
-                    columns,
-                })
-            }
-            Block::Facts(facts) => {
-                let total = facts.len();
-                let kept: Vec<Fact> = facts
-                    .into_iter()
-                    .map(|f| Fact {
-                        name: line(&f.name),
-                        value: line(&f.value),
-                    })
-                    .take_while(|f| left.row(f.name.len() + f.value.len()))
-                    .collect();
-                cut |= kept.len() < total;
-                Block::Facts(kept)
-            }
-            Block::Stats(stats) => {
-                let total = stats.len();
-                let kept: Vec<Stat> = stats
-                    .into_iter()
-                    .take(MAX_STATS)
-                    .map(|s| Stat {
-                        value: line(&s.value),
-                        label: line(&s.label),
-                        icon: icon(s.icon),
-                        level: s.level,
-                        action: action(s.action),
-                    })
-                    .take_while(|s| {
-                        left.row(s.value.len() + s.label.len() + action_size(&s.action))
-                    })
-                    .collect();
-                cut |= kept.len() < total;
-                Block::Stats(kept)
-            }
-            Block::Chart(c) => {
-                let total = c.bars.len();
-                let bars = c.bars.into_iter().take(MAX_BARS);
-                let kept: Vec<Bar> = bars
-                    .map(|b| Bar {
-                        label: capped(&line(&b.label), BAR_LABEL_CAP),
-                        // A bar of no number, or of less than none, has no
-                        // height to draw.
-                        value: if b.value.is_finite() {
-                            b.value.max(0.0)
-                        } else {
-                            0.0
-                        },
-                    })
-                    .take_while(|b| left.text(b.label.len()))
-                    .collect();
-                cut |= kept.len() < total;
-                Block::Chart(Chart {
-                    title: line(&c.title),
-                    total: line(&c.total),
-                    bars: kept,
-                    level: c.level,
-                })
-            }
-            Block::Diagram(d) => {
-                let given = d.groups.len();
-                let groups: Vec<DiagramGroup> = d
-                    .groups
-                    .into_iter()
-                    .take(MAX_GROUPS)
-                    .map(|g| DiagramGroup {
-                        title: line(&g.title),
-                        icon: icon(g.icon),
-                        column: g.column.min(MAX_GROUP_COLUMNS - 1),
-                    })
-                    .collect();
-                cut |= d.cards.len() > MAX_CARDS || d.lines.len() > MAX_LINES;
-                // A card of no group there is stands nowhere: kept out, and
-                // the lines by their places among the rest. One whose group
-                // was past the most there may be is left out as too much,
-                // which the page says.
-                let mut places: Vec<Option<u32>> = Vec::new();
-                let mut cards: Vec<DiagramCard> = Vec::new();
-                for c in d.cards.into_iter().take(MAX_CARDS) {
-                    let card = DiagramCard {
-                        title: line(&c.title),
-                        at: place(c.at),
-                        tag: c.tag.as_deref().map(line),
-                        tag_icon: icon(c.tag_icon),
-                        action: action(c.action),
-                        ..c
-                    };
-                    let size = card.title.len()
-                        + card.tag.as_ref().map_or(0, String::len)
-                        + action_size(&card.action);
-                    let grouped = (card.group as usize) < groups.len();
-                    let stands = grouped && left.row(size);
-                    cut |= grouped && !stands;
-                    cut |= !grouped && (card.group as usize) < given;
-                    places.push(stands.then_some(cards.len() as u32));
-                    cards.extend(stands.then_some(card));
-                }
-                let mut seen = std::collections::BTreeSet::new();
-                let lines: Vec<DiagramLine> = d
-                    .lines
-                    .into_iter()
-                    .take(MAX_LINES)
-                    .filter_map(|l| {
-                        let of = |at: u32| places.get(at as usize).copied().flatten();
-                        let (from, to) = (of(l.from)?, of(l.to)?);
-                        (from != to && seen.insert((from, to))).then(|| DiagramLine {
-                            from,
-                            to,
-                            label: capped(&line(&l.label), LINE_LABEL_CAP),
-                        })
-                    })
-                    .collect();
-                let about = d.about.and_then(|at| places.get(at as usize).copied()?);
-                Block::Diagram(Diagram {
-                    groups,
-                    cards,
-                    lines,
-                    about,
-                })
-            }
-            Block::Code(c) => Block::Code(Code {
-                language: c.language.as_deref().map(|l| capped(l, 32)),
-                text: capped(&c.text, TEXT_CAP),
-                at: place(c.at),
-            }),
-        };
-        // A block of text spends the same budget as rows do.
-        let size = match &checked {
-            Block::Heading(t) | Block::Text(t) => t.len(),
-            Block::Notice(n) => n.text.len(),
-            Block::Code(c) => c.text.len(),
-            Block::Chart(c) => c.title.len() + c.total.len(),
-            Block::Diagram(d) => {
-                let heads = d.groups.iter().map(|g| g.title.len());
-                let labels = d.lines.iter().map(|l| l.label.len());
-                heads.chain(labels).sum()
-            }
-            _ => 0,
-        };
-        if !left.text(size) {
-            cut = true;
-            break;
-        }
-        blocks.push(checked);
-    }
-    if cut {
-        blocks.push(Block::Notice(Notice {
-            level: Level::Info,
-            text: CUT_NOTICE.into(),
-        }));
-    }
-    View {
-        title: line(&view.title),
-        blocks,
-    }
-}
-
-/// A graph, checked: [`MAX_NODES`] nodes and [`MAX_EDGES`] edges at most,
-/// an edge only between nodes there are, places outside the project
-/// dropped.
-pub fn checked_graph(graph: Graph) -> Graph {
-    let nodes: Vec<GraphNode> = graph
-        .nodes
-        .into_iter()
-        .take(MAX_NODES)
-        .map(|n| GraphNode {
-            label: line(&n.label),
-            kind: capped(&n.kind, 64),
-            at: place(n.at),
-            detail: capped(&n.detail, 4096),
-        })
-        .collect();
-    let n = nodes.len() as u32;
-    let edges = graph
-        .edges
-        .into_iter()
-        .filter(|e| e.from < n && e.to < n)
-        .take(MAX_EDGES)
-        .map(|e| GraphEdge {
-            from: e.from,
-            to: e.to,
-            label: line(&e.label),
-        })
-        .collect();
-    Graph { nodes, edges }
-}
-
 /// Where a plugin's own store is; refused for what is not an id.
 pub fn store_dir(data: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(crate::store::plugins_dir(data)
@@ -2189,355 +1765,6 @@ mod tests {
             kept_output("{\"a\": 1, \"b\u{FFFD}", true),
             "{\"a\": 1, \"b"
         );
-    }
-
-    #[test]
-    fn places_outside_the_project_are_dropped() {
-        let at = |p: &str| {
-            Some(Location {
-                path: p.into(),
-                line: 3,
-            })
-        };
-        assert!(place(at("src/main.rs")).is_some());
-        for bad in ["../secret", "/etc/passwd", "", "a/../../b"] {
-            assert!(place(at(bad)).is_none(), "{bad}");
-        }
-        let open = checked_outcome(Outcome::Open(Location {
-            path: "../x".into(),
-            line: 1,
-        }));
-        // Refused by Clew, in Clew's words (translated where shown): not
-        // the plugin's own answer.
-        assert!(matches!(open, Err(Failure::Stopped(why)) if why == OUTSIDE_PLACE));
-    }
-
-    /// A chart is held to what a page has room for, and a bar to a height
-    /// there is: one of no number, or of less than none, is nothing.
-    #[test]
-    fn a_chart_is_held_to_what_can_be_drawn() {
-        let bar = |label: &str, value| Bar {
-            label: label.into(),
-            value,
-        };
-        let mut bars = vec![
-            bar("a", f64::NAN),
-            bar("b", f64::INFINITY),
-            bar("c", -3.0),
-            bar(&"d".repeat(BAR_LABEL_CAP + 1), 2.5),
-        ];
-        bars.resize(MAX_BARS + 5, bar("e", 1.0));
-        let view = checked_view(View {
-            title: "t".into(),
-            blocks: vec![Block::Chart(Chart {
-                title: "Requests\nby hour".into(),
-                total: "12".into(),
-                bars,
-                level: None,
-            })],
-        });
-        let Block::Chart(chart) = &view.blocks[0] else {
-            panic!("{:?}", view.blocks)
-        };
-        assert_eq!(chart.title, "Requests by hour");
-        assert_eq!(chart.bars.len(), MAX_BARS);
-        let first: Vec<f64> = chart.bars[..4].iter().map(|b| b.value).collect();
-        assert_eq!(first, [0.0, 0.0, 0.0, 2.5]);
-        assert!(chart.bars[3].label.len() <= BAR_LABEL_CAP + '…'.len_utf8());
-        assert!(
-            matches!(view.blocks.last(), Some(Block::Notice(n)) if n.text == CUT_NOTICE),
-            "said to be cut short"
-        );
-    }
-
-    /// A diagram keeps the groups there is room for. A card of a group
-    /// past them is left out with its lines, and the page says so; a card
-    /// that names no group at all was never part of it, and groups past
-    /// the most that hold no card are no loss.
-    #[test]
-    fn a_diagram_says_when_its_groups_were_too_many() {
-        let group = |n: usize| DiagramGroup {
-            title: format!("Group {n}"),
-            icon: None,
-            column: (n % 3) as u32,
-        };
-        let card = |group: usize| DiagramCard {
-            title: format!("Card of {group}"),
-            group: group as u32,
-            at: None,
-            tag: None,
-            tag_icon: None,
-            level: None,
-            action: None,
-        };
-        let line = |from: usize, to: usize| DiagramLine {
-            from: from as u32,
-            to: to as u32,
-            label: "uses".into(),
-        };
-        let checked = |groups: usize, cards: Vec<DiagramCard>, lines: Vec<DiagramLine>| {
-            checked_view(View {
-                title: "t".into(),
-                blocks: vec![Block::Diagram(Diagram {
-                    groups: (0..groups).map(group).collect(),
-                    cards,
-                    lines,
-                    about: None,
-                })],
-            })
-        };
-        let said = |view: &View| matches!(view.blocks.last(), Some(Block::Notice(n)) if n.text == CUT_NOTICE);
-        let drawn = |view: &View| match &view.blocks[0] {
-            Block::Diagram(d) => (d.groups.len(), d.cards.len(), d.lines.len()),
-            other => panic!("{other:?}"),
-        };
-
-        // Two groups too many, a card in each, each joined to the first.
-        let all = MAX_GROUPS + 2;
-        let view = checked(
-            all,
-            (0..all).map(card).collect(),
-            (1..all).map(|n| line(n, 0)).collect(),
-        );
-        assert_eq!(drawn(&view), (MAX_GROUPS, MAX_GROUPS, MAX_GROUPS - 1));
-        assert!(said(&view), "what was left out is said");
-
-        // As many as there may be: all of it, and nothing to say.
-        let view = checked(
-            MAX_GROUPS,
-            (0..MAX_GROUPS).map(card).collect(),
-            (1..MAX_GROUPS).map(|n| line(n, 0)).collect(),
-        );
-        assert_eq!(drawn(&view), (MAX_GROUPS, MAX_GROUPS, MAX_GROUPS - 1));
-        assert!(!said(&view));
-
-        // Groups past the most with no card in them: nothing is missing.
-        let view = checked(all, (0..3).map(card).collect(), vec![line(1, 0)]);
-        assert_eq!(drawn(&view), (MAX_GROUPS, 3, 1));
-        assert!(!said(&view));
-
-        // A card of a group that was never given is not of the diagram.
-        let view = checked(
-            2,
-            vec![card(0), card(1), card(7)],
-            vec![line(1, 0), line(2, 0)],
-        );
-        assert_eq!(drawn(&view), (2, 2, 1));
-        assert!(!said(&view));
-    }
-
-    /// A row's action is kept when Clew can run it, and left out — the
-    /// row with it — when it names no command or gives more than a command
-    /// may be given; what it gives is counted in the page's text.
-    #[test]
-    fn a_rows_action_is_a_command_and_what_it_is_given() {
-        let act = |command: &str, input: Option<String>| {
-            Some(Action {
-                command: command.into(),
-                input,
-            })
-        };
-        assert!(action(act("open-table", None)).is_some());
-        assert!(action(act("open-table", Some("users".into()))).is_some());
-        assert!(action(act("t", Some("x".repeat(ACTION_INPUT_CAP)))).is_some());
-        for bad in ["", "Open", "open table", "-x", "9lives", &"a".repeat(41)] {
-            assert!(action(act(bad, None)).is_none(), "{bad:?}");
-        }
-        assert!(action(act("t", Some("x".repeat(ACTION_INPUT_CAP + 1)))).is_none());
-        assert!(action(None).is_none());
-
-        let row = |action| Row {
-            cells: vec!["users".into()],
-            at: None,
-            action,
-        };
-        let view = checked_view(View {
-            title: "Tables".into(),
-            blocks: vec![Block::Table(Table {
-                columns: vec!["Table".into()],
-                rows: vec![
-                    row(act("open-table", Some("users".into()))),
-                    row(act("Not An Id", None)),
-                ],
-            })],
-        });
-        let Block::Table(table) = &view.blocks[0] else {
-            panic!()
-        };
-        assert_eq!(
-            table.rows[0].action,
-            act("open-table", Some("users".into()))
-        );
-        assert_eq!(table.rows[1].action, None, "the row stays, without it");
-
-        // What actions give their commands is text of the page: rows of a
-        // few bytes each carrying kilobytes are cut by the same budget.
-        let heavy = (0..MAX_ROWS)
-            .map(|_| row(act("t", Some("x".repeat(ACTION_INPUT_CAP)))))
-            .collect();
-        let view = checked_view(View {
-            title: "t".into(),
-            blocks: vec![Block::Table(Table {
-                columns: vec!["c".into()],
-                rows: heavy,
-            })],
-        });
-        let Block::Table(table) = &view.blocks[0] else {
-            panic!()
-        };
-        assert!(table.rows.len() <= MAX_VIEW_TEXT / ACTION_INPUT_CAP);
-        assert!(matches!(view.blocks.last(), Some(Block::Notice(_))));
-    }
-
-    #[test]
-    fn a_view_is_capped() {
-        let items = (0..MAX_ROWS + 50)
-            .map(|i| Item {
-                title: format!("row {i}\nsecond line"),
-                icon: None,
-                detail: None,
-                at: Some(Location {
-                    path: "../out".into(),
-                    line: 1,
-                }),
-                tag: None,
-                tag_icon: None,
-                level: None,
-                action: None,
-            })
-            .collect();
-        let more = vec![Item {
-            title: "never shown".into(),
-            icon: None,
-            detail: None,
-            at: None,
-            tag: None,
-            tag_icon: None,
-            level: None,
-            action: None,
-        }];
-        let view = checked_view(View {
-            title: "t".repeat(5000),
-            blocks: vec![Block::Items(items), Block::Items(more)],
-        });
-        assert!(view.title.len() <= LINE_CAP);
-        let Block::Items(first) = &view.blocks[0] else {
-            panic!()
-        };
-        assert_eq!(first.len(), MAX_ROWS);
-        assert_eq!(first[0].title, "row 0 second line");
-        assert!(first[0].at.is_none());
-        let Block::Items(second) = &view.blocks[1] else {
-            panic!()
-        };
-        assert!(second.is_empty());
-        // Cut short, the page says so.
-        assert!(matches!(
-            view.blocks.last(),
-            Some(Block::Notice(n)) if n.text.contains("the rest is left out")
-        ));
-
-        // Fewer rows, but long ones: the page's text runs out first.
-        let wide = (0..2000)
-            .map(|_| Row {
-                cells: vec!["x".repeat(LINE_CAP).into(); MAX_COLUMNS],
-                at: None,
-                action: None,
-            })
-            .collect();
-        let view = checked_view(View {
-            title: "t".into(),
-            blocks: vec![
-                Block::Table(Table {
-                    columns: vec!["c".into(); MAX_COLUMNS],
-                    rows: wide,
-                }),
-                Block::Text("after".into()),
-            ],
-        });
-        let Block::Table(table) = &view.blocks[0] else {
-            panic!()
-        };
-        // Its headings, a byte each, are counted before its rows.
-        assert_eq!(
-            table.rows.len(),
-            (MAX_VIEW_TEXT - MAX_COLUMNS) / (LINE_CAP * MAX_COLUMNS)
-        );
-        let text: usize = table
-            .rows
-            .iter()
-            .flat_map(|r| &r.cells)
-            .map(|c| c.text.len())
-            .sum();
-        assert!(text <= MAX_VIEW_TEXT);
-        assert!(matches!(view.blocks.last(), Some(Block::Notice(_))));
-
-        // Tables of headings alone: the headings are counted too.
-        let headings = (0..MAX_BLOCKS)
-            .map(|_| {
-                Block::Table(Table {
-                    columns: vec!["h".repeat(LINE_CAP); MAX_COLUMNS],
-                    rows: Vec::new(),
-                })
-            })
-            .collect();
-        let view = checked_view(View {
-            title: "t".into(),
-            blocks: headings,
-        });
-        let text: usize = view
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                Block::Table(t) => Some(t.columns.iter().map(String::len).sum::<usize>()),
-                _ => None,
-            })
-            .sum();
-        assert!(text <= MAX_VIEW_TEXT, "{text}");
-        assert_eq!(
-            view.blocks.len(),
-            MAX_VIEW_TEXT / (LINE_CAP * MAX_COLUMNS) + 1
-        );
-        assert!(matches!(view.blocks.last(), Some(Block::Notice(_))));
-
-        // A page within its limits is not marked.
-        let small = checked_view(View {
-            title: "t".into(),
-            blocks: vec![Block::Text("hello".into())],
-        });
-        assert_eq!(small.blocks.len(), 1);
-    }
-
-    #[test]
-    fn a_graph_keeps_only_edges_between_its_nodes() {
-        let node = |l: &str| GraphNode {
-            label: l.into(),
-            kind: "k".into(),
-            at: None,
-            detail: String::new(),
-        };
-        let graph = checked_graph(Graph {
-            nodes: vec![node("a"), node("b")],
-            edges: vec![
-                GraphEdge {
-                    from: 0,
-                    to: 1,
-                    label: "ok".into(),
-                },
-                GraphEdge {
-                    from: 1,
-                    to: 2,
-                    label: "dangling".into(),
-                },
-                GraphEdge {
-                    from: 7,
-                    to: 0,
-                    label: "dangling".into(),
-                },
-            ],
-        });
-        assert_eq!(graph.edges.len(), 1);
-        assert_eq!(graph.edges[0].label, "ok");
     }
 
     #[test]

@@ -26,6 +26,8 @@ where
     height: Length,
     /// How tall its program is for a width ([`Layered::fitted`]).
     tall: Option<fn(&P, f32) -> f32>,
+    /// How tall it is where nothing says ([`Layered::usual`]).
+    usual: f32,
     last_interaction: Option<mouse::Interaction>,
     message: PhantomData<Message>,
 }
@@ -47,6 +49,7 @@ where
             width: Length::Fill,
             height: Length::Fill,
             tall: None,
+            usual: 0.0,
             last_interaction: None,
             message: PhantomData,
         }
@@ -66,6 +69,14 @@ where
 
     pub(crate) fn width(mut self, width: impl Into<Length>) -> Self {
         self.width = width.into();
+        self
+    }
+
+    /// As tall as the room it is given, and `usual` tall where it is asked
+    /// how tall it would be: a chart has no height of its own, and one in a
+    /// card as tall as what it holds had none.
+    pub(crate) fn usual(mut self, usual: f32) -> Self {
+        self.usual = usual;
         self
     }
 
@@ -108,7 +119,8 @@ where
             }
             None => self.height,
         };
-        layout::atomic(limits, self.width, height)
+        let usual = Size::new(0.0, self.usual);
+        layout::Node::new(limits.resolve(self.width, height, usual))
     }
 
     fn update(

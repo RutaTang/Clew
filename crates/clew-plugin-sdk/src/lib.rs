@@ -52,15 +52,18 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub use bindings::clew::plugin::types::{
-    Action, Bar, BlameLine, Block, Cell, Chart, Code, Commit, Diagram, DiagramCard, DiagramGroup,
-    DiagramLine, Fact, Graph, GraphEdge, GraphNode, Hit, Invocation, Item, Level, Location, Look,
-    Notice, Outcome, Query, Row, Stat, Symbol, Table, TreeRow, View,
+    Action, Bar, BlameLine, Block, Board, Cell, Chart, Choice, Code, Commit, Diagram, DiagramCard,
+    DiagramGroup, DiagramLine, Empty, Fact, Figure, Graph, GraphEdge, GraphNode, Hit, Index, Ink,
+    Invocation, Item, Level, Location, Look, Notice, Outcome, Pane, Panel, PanelColumn, PanelRow,
+    Plot, PlotMark, Profile, ProfileStep, Query, Range, Row, Rule, Series, Shape, Span, Stat,
+    Symbol, Table, Tile, Tiles, Tool, TreeRow, View,
 };
 
-/// What every plugin may use: its log, the status bar's progress, and a
-/// small store of its own kept between runs. None of it needs a permission.
+/// What every plugin may use: its log, the status bar's progress, the
+/// language to write in, and a small store of its own kept between runs.
+/// None of it needs a permission.
 pub mod host {
-    pub use crate::bindings::clew::plugin::host::{load, log, progress, save};
+    pub use crate::bindings::clew::plugin::host::{language, load, log, progress, save};
 
     use crate::Level;
 
@@ -284,6 +287,8 @@ impl Action {
         Action {
             command: command.into(),
             input: None,
+            ask: None,
+            only_shows: false,
         }
     }
 
@@ -291,6 +296,23 @@ impl Action {
     /// 4096 bytes at most (an id or a path, not the row's data).
     pub fn input(mut self, input: impl Into<String>) -> Self {
         self.input = Some(input.into());
+        self
+    }
+
+    /// Ask the user for a line of text before running, with `prompt`
+    /// ("Stock, fund or index"): the command is given it as its input, after
+    /// this one's `input` and a space.
+    pub fn ask(mut self, prompt: impl Into<String>) -> Self {
+        self.ask = Some(prompt.into());
+        self
+    }
+
+    /// Say that it only shows something and changes nothing: where another
+    /// that does is pressed before what it shows has come, this one is
+    /// stopped. One that changes something (saves, sends, deletes) does not
+    /// say so, and is run to its end.
+    pub fn only_shows(mut self) -> Self {
+        self.only_shows = true;
         self
     }
 }
@@ -307,7 +329,32 @@ impl Item {
             tag_icon: None,
             level: None,
             action: None,
+            link: None,
+            words: String::new(),
+            ink: None,
         }
+    }
+
+    /// The page of the web a press opens, where the row has neither a place
+    /// nor an action: an `https://` address, which the user sees and allows
+    /// first.
+    pub fn link(mut self, url: impl Into<String>) -> Self {
+        self.link = Some(url.into());
+        self
+    }
+
+    /// Other words a search finds the row by, which it does not show: a
+    /// code, a name spelled another way.
+    pub fn words(mut self, words: impl Into<String>) -> Self {
+        self.words = words.into();
+        self
+    }
+
+    /// The colour of its label by name: for a number that rose or fell,
+    /// which is then drawn as words, not as a chip.
+    pub fn ink(mut self, ink: Ink) -> Self {
+        self.ink = Some(ink);
+        self
     }
 
     /// What a press does in place of opening a place: `action`, a command
@@ -450,7 +497,43 @@ impl Cell {
             look: Look::Plain,
             icon: None,
             level: None,
+            ink: None,
+            number: None,
+            bar: None,
+            trend: Vec::new(),
         }
+    }
+
+    /// Draw it heavier: the name a row goes by.
+    pub fn strong(mut self) -> Self {
+        self.look = Look::Strong;
+        self
+    }
+
+    /// Colour it by name: for a number that rose or fell.
+    pub fn ink(mut self, ink: Ink) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
+    /// The number it says, which a panel's table is put in the order of
+    /// when its heading is pressed.
+    pub fn number(mut self, number: f64) -> Self {
+        self.number = Some(number);
+        self
+    }
+
+    /// A bar beside its words, from 0 at nothing to 1 for the longest there
+    /// is room for; less than 0, it goes the other way.
+    pub fn bar(mut self, part: f32) -> Self {
+        self.bar = Some(part);
+        self
+    }
+
+    /// How it went, the oldest first, as a small line after its words.
+    pub fn trend(mut self, values: Vec<f32>) -> Self {
+        self.trend = values;
+        self
     }
 
     /// Draw it quieter: what is there to be skipped, as "None" or a date.
@@ -624,7 +707,14 @@ impl Row {
             cells: cells.into_iter().map(Into::into).collect(),
             at: None,
             action: None,
+            link: None,
         }
+    }
+
+    /// The page of the web it opens, as an [`Item`]'s.
+    pub fn link(mut self, url: impl Into<String>) -> Self {
+        self.link = Some(url.into());
+        self
     }
 
     /// What a press does in place of opening a place: `action`, a command
@@ -647,6 +737,7 @@ impl Table {
         Table {
             columns: columns.into_iter().map(Into::into).collect(),
             rows: Vec::new(),
+            sorted: None,
         }
     }
 
@@ -655,6 +746,678 @@ impl Table {
         self.rows.push(row);
         self
     }
+
+    /// Say that its rows are given in the order of the column `column`,
+    /// counted from 0: its heading is marked so.
+    pub fn sorted(mut self, column: u32) -> Self {
+        self.sorted = Some(column);
+        self
+    }
+}
+
+impl Fact {
+    /// A name and its value: "Files", "120".
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Fact {
+            name: name.into(),
+            value: value.into(),
+            ink: None,
+        }
+    }
+
+    /// The colour of its value by name.
+    pub fn ink(mut self, ink: Ink) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+}
+
+impl<N: Into<String>, V: Into<String>> From<(N, V)> for Fact {
+    fn from((name, value): (N, V)) -> Fact {
+        Fact::new(name, value)
+    }
+}
+
+impl Figure {
+    /// One number that moves: what it is now ("3,241.88").
+    pub fn new(value: impl Into<String>) -> Self {
+        Figure {
+            value: value.into(),
+            change: String::new(),
+            note: String::new(),
+            ink: None,
+            trend: Vec::new(),
+            base: None,
+            above: Ink::Accent,
+            below: Ink::Accent,
+            bars: Vec::new(),
+            facts: Vec::new(),
+        }
+    }
+
+    /// By how much it moved ("+14.52  +0.45%"), in `ink`.
+    pub fn change(mut self, change: impl Into<String>, ink: Ink) -> Self {
+        self.change = change.into();
+        self.ink = Some(ink);
+        self
+    }
+
+    /// What it was at, or when: "At Close, Dec 18".
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
+        self
+    }
+
+    /// The same number before now, the oldest first, drawn as a line.
+    pub fn trend(mut self, values: Vec<f32>) -> Self {
+        self.trend = values;
+        self
+    }
+
+    /// The level its line is measured from: drawn in `above` over it and in
+    /// `below` under it.
+    pub fn base(mut self, level: f32, above: Ink, below: Ink) -> Self {
+        (self.base, self.above, self.below) = (Some(level), above, below);
+        self
+    }
+
+    /// Small grey bars along the line's foot, one for each of its points.
+    pub fn bars(mut self, values: Vec<f32>) -> Self {
+        self.bars = values;
+        self
+    }
+
+    /// The numbers that go with it, for one with no line.
+    pub fn facts<F: Into<Fact>>(mut self, facts: impl IntoIterator<Item = F>) -> Self {
+        self.facts = facts.into_iter().map(Into::into).collect();
+        self
+    }
+}
+
+impl Series {
+    /// The numbers of one name, one for each of its plot's labels, not a
+    /// number (NaN) where there is none.
+    pub fn new(name: impl Into<String>, shape: Shape, ink: Ink, values: Vec<f64>) -> Self {
+        Series {
+            name: name.into(),
+            shape,
+            ink,
+            values,
+            joined: false,
+            falling: ink,
+            inks: Vec::new(),
+            opens: Vec::new(),
+            highs: Vec::new(),
+            lows: Vec::new(),
+            bases: Vec::new(),
+        }
+    }
+
+    /// Candles, in `rising` where one closed over where it opened, and in
+    /// `falling` where it closed under that.
+    pub fn candles(
+        opens: Vec<f64>,
+        highs: Vec<f64>,
+        lows: Vec<f64>,
+        closes: Vec<f64>,
+        rising: Ink,
+        falling: Ink,
+    ) -> Self {
+        Series {
+            opens,
+            highs,
+            lows,
+            falling,
+            ..Series::new("", Shape::Candles, rising, closes)
+        }
+    }
+
+    /// What the change of each candle is measured from, where that is not
+    /// the close before it: a future's from the settlement before. Not a
+    /// number (NaN) for the close.
+    pub fn bases(mut self, bases: Vec<f64>) -> Self {
+        self.bases = bases;
+        self
+    }
+
+    /// Its line goes on over where there is no number, where it would break:
+    /// a curve by terms, of which one was not there.
+    pub fn joined(mut self) -> Self {
+        self.joined = true;
+        self
+    }
+
+    /// The ink of what is less than 0, of `columns` and `stacked`.
+    pub fn falling(mut self, ink: Ink) -> Self {
+        self.falling = ink;
+        self
+    }
+
+    /// The ink of each point's bar, where it is not for the numbers
+    /// themselves to say: a day's volume by whether the price rose.
+    pub fn inks(mut self, inks: Vec<Ink>) -> Self {
+        self.inks = inks;
+        self
+    }
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pane {
+    /// A part of a plot, with a scale of its own and nothing on it yet.
+    pub fn new() -> Self {
+        Pane {
+            share: 1,
+            series: Vec::new(),
+            rules: Vec::new(),
+            decimals: 2,
+            unit: String::new(),
+        }
+    }
+
+    /// Its part of the plot's height beside the others'.
+    pub fn share(mut self, share: u32) -> Self {
+        self.share = share;
+        self
+    }
+
+    /// Add `series`.
+    pub fn series(mut self, series: Series) -> Self {
+        self.series.push(series);
+        self
+    }
+
+    /// Add a line across it at `value`, which `title` says what it is.
+    pub fn rule(mut self, value: f64, title: impl Into<String>, ink: Ink) -> Self {
+        self.rules.push(Rule {
+            value,
+            title: title.into(),
+            ink,
+        });
+        self
+    }
+
+    /// How many places after the point its numbers are said to: 2 unless
+    /// this says another.
+    pub fn decimals(mut self, places: u32) -> Self {
+        self.decimals = places;
+        self
+    }
+
+    /// What its numbers are in, written after each as it is: "%", "bn",
+    /// " ms".
+    pub fn unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = unit.into();
+        self
+    }
+}
+
+impl From<Series> for Pane {
+    fn from(series: Series) -> Pane {
+        Pane::new().series(series)
+    }
+}
+
+impl Plot {
+    /// Numbers along a line of `labels`: "2026-12-18", "2026Q3", "10Y".
+    pub fn new<S: Into<String>>(labels: impl IntoIterator<Item = S>) -> Self {
+        Plot {
+            labels: labels.into_iter().map(Into::into).collect(),
+            panes: Vec::new(),
+            marks: Vec::new(),
+            spans: Vec::new(),
+            span: 0,
+            tall: 0,
+        }
+    }
+
+    /// Add `pane` under those there are, or a series with a pane of its own.
+    pub fn pane(mut self, pane: impl Into<Pane>) -> Self {
+        self.panes.push(pane.into());
+        self
+    }
+
+    /// Mark the point `at`, by its place in the labels, with `letter`; what
+    /// happened there is said under the pointer.
+    pub fn mark(
+        mut self,
+        at: u32,
+        letter: impl Into<String>,
+        text: impl Into<String>,
+        ink: Ink,
+    ) -> Self {
+        self.marks.push(PlotMark {
+            at,
+            letter: letter.into(),
+            text: text.into(),
+            ink,
+        });
+        self
+    }
+
+    /// The spans the reader picks from, each its title and how many of the
+    /// last points it shows (0 for all), and which is shown first.
+    pub fn spans<S: Into<String>>(
+        mut self,
+        spans: impl IntoIterator<Item = (S, u32)>,
+        first: u32,
+    ) -> Self {
+        let span = |(title, points): (S, u32)| Span {
+            title: title.into(),
+            points,
+        };
+        self.spans = spans.into_iter().map(span).collect();
+        self.span = first;
+        self
+    }
+
+    /// How tall it is, in points, where its panel does not say.
+    pub fn tall(mut self, points: u32) -> Self {
+        self.tall = points;
+        self
+    }
+}
+
+impl Profile {
+    /// How much stands at each level, and the level `now`: what is over it
+    /// is drawn in `above`, what is under it in `below`.
+    pub fn new(now: f64, above: Ink, below: Ink) -> Self {
+        Profile {
+            steps: Vec::new(),
+            now,
+            above,
+            below,
+            decimals: 2,
+            facts: Vec::new(),
+        }
+    }
+
+    /// Add what stands at `level`.
+    pub fn step(mut self, level: f64, amount: f64) -> Self {
+        self.steps.push(ProfileStep { level, amount });
+        self
+    }
+
+    /// How many places after the point its levels are said to.
+    pub fn decimals(mut self, places: u32) -> Self {
+        self.decimals = places;
+        self
+    }
+
+    /// What is said of it at its head.
+    pub fn facts<F: Into<Fact>>(mut self, facts: impl IntoIterator<Item = F>) -> Self {
+        self.facts = facts.into_iter().map(Into::into).collect();
+        self
+    }
+}
+
+impl Tiles {
+    /// Things by how large they are, coloured by a number of each: at `full`
+    /// its colour is at its strongest, `above` over 0 and `below` under it.
+    pub fn new(full: f64, above: Ink, below: Ink) -> Self {
+        Tiles {
+            groups: Vec::new(),
+            tiles: Vec::new(),
+            full,
+            above,
+            below,
+            unit: String::new(),
+            tall: 0,
+        }
+    }
+
+    /// Add a group, and return its place for [`Tile::group`].
+    pub fn group(&mut self, title: impl Into<String>) -> u32 {
+        self.groups.push(title.into());
+        self.groups.len() as u32 - 1
+    }
+
+    /// Add `tile`.
+    pub fn tile(mut self, tile: Tile) -> Self {
+        self.tiles.push(tile);
+        self
+    }
+
+    /// What its numbers are in, for the scale at its head: "%".
+    pub fn unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = unit.into();
+        self
+    }
+
+    /// How tall it is, in points, where its panel does not say.
+    pub fn tall(mut self, points: u32) -> Self {
+        self.tall = points;
+        self
+    }
+}
+
+impl Tile {
+    /// A thing of `size` beside the others, coloured by `value`.
+    pub fn new(title: impl Into<String>, size: f64, value: f64) -> Self {
+        Tile {
+            title: title.into(),
+            text: String::new(),
+            size,
+            value,
+            group: 0,
+            action: None,
+        }
+    }
+
+    /// What it says under its title: "+2.14%".
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = text.into();
+        self
+    }
+
+    /// The group it stands in, by its place there.
+    pub fn group(mut self, group: u32) -> Self {
+        self.group = group;
+        self
+    }
+
+    /// What a press does: `action`, a command of the plugin run again.
+    pub fn action(mut self, action: Action) -> Self {
+        self.action = Some(action);
+        self
+    }
+}
+
+impl Range {
+    /// Where the number `value` stands from `low` to `high`, as `words`
+    /// says each.
+    pub fn new(
+        title: impl Into<String>,
+        value: f64,
+        (low, high): (f64, f64),
+        words: impl Fn(f64) -> String,
+    ) -> Self {
+        let room = high - low;
+        Range {
+            title: title.into(),
+            value: words(value),
+            low: words(low),
+            high: words(high),
+            at: match room > 0.0 {
+                true => ((value - low) / room).clamp(0.0, 1.0) as f32,
+                false => 0.5,
+            },
+            ink: Ink::Accent,
+        }
+    }
+
+    /// The colour of its dot.
+    pub fn ink(mut self, ink: Ink) -> Self {
+        self.ink = ink;
+        self
+    }
+}
+
+impl Empty {
+    /// What is said where there is nothing to show: "No Announcements".
+    pub fn new(title: impl Into<String>) -> Self {
+        Empty {
+            title: title.into(),
+            icon: None,
+        }
+    }
+
+    /// The icon over it, one of those `plugin.toml` may name.
+    pub fn icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+}
+
+impl Choice {
+    /// One of a few that are chosen from: `title`, and what choosing it runs.
+    pub fn new(title: impl Into<String>, action: Action) -> Self {
+        Choice {
+            title: title.into(),
+            action,
+            chosen: false,
+        }
+    }
+
+    /// Whether it is the one shown.
+    pub fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = chosen;
+        self
+    }
+}
+
+impl Tool {
+    /// A button of `icon` alone (one of those `plugin.toml` may name), its
+    /// `title` said under the pointer.
+    pub fn new(title: impl Into<String>, icon: impl Into<String>, action: Action) -> Self {
+        Tool {
+            title: title.into(),
+            icon: icon.into(),
+            action,
+            on: false,
+            ready: true,
+        }
+    }
+
+    /// Whether it is on, as a star is on what is kept.
+    pub fn on(mut self, on: bool) -> Self {
+        self.on = on;
+        self
+    }
+
+    /// Whether it can be pressed: one that cannot is drawn faded.
+    pub fn ready(mut self, ready: bool) -> Self {
+        self.ready = ready;
+        self
+    }
+}
+
+impl Panel {
+    /// A card headed `title`, with nothing in it yet; with no title, choice
+    /// or tool it has no head.
+    pub fn new(title: impl Into<String>) -> Self {
+        Panel {
+            title: title.into(),
+            note: String::new(),
+            search: String::new(),
+            choices: Vec::new(),
+            tools: Vec::new(),
+            blocks: Vec::new(),
+            share: 0,
+            action: None,
+        }
+    }
+
+    /// Give it a search at its head, which says `prompt` ("Search Boards")
+    /// and leaves the rows of its tables and lists that have what is typed.
+    pub fn search(mut self, prompt: impl Into<String>) -> Self {
+        self.search = prompt.into();
+        self
+    }
+
+    /// What its numbers are in, or of when, said quietly after its title.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
+        self
+    }
+
+    /// Add one of the few it is chosen from what it shows.
+    pub fn choice(mut self, choice: Choice) -> Self {
+        self.choices.push(choice);
+        self
+    }
+
+    /// Add a button at its head.
+    pub fn tool(mut self, tool: Tool) -> Self {
+        self.tools.push(tool);
+        self
+    }
+
+    /// Add a block: a [`Table`], a [`Plot`], a [`Figure`], …
+    pub fn block(mut self, block: impl Into<Block>) -> Self {
+        self.blocks.push(block.into());
+        self
+    }
+
+    /// Its part of its column's height beside the panels over and under it.
+    pub fn share(mut self, share: u32) -> Self {
+        self.share = share;
+        self
+    }
+
+    /// What a press of it does, where nothing in it is pressed itself.
+    pub fn action(mut self, action: Action) -> Self {
+        self.action = Some(action);
+        self
+    }
+}
+
+impl Default for PanelColumn {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PanelColumn {
+    /// A column with no panels yet.
+    pub fn new() -> Self {
+        PanelColumn {
+            share: 1,
+            least: 240,
+            panels: Vec::new(),
+        }
+    }
+
+    /// Its part of the row's width beside the others'.
+    pub fn share(mut self, share: u32) -> Self {
+        self.share = share;
+        self
+    }
+
+    /// The least it is read at, in points (240 unless this says another):
+    /// with less for each, a row's columns go on under one another.
+    pub fn least(mut self, points: u32) -> Self {
+        self.least = points;
+        self
+    }
+
+    /// Add `panel` under those there are.
+    pub fn panel(mut self, panel: Panel) -> Self {
+        self.panels.push(panel);
+        self
+    }
+}
+
+impl From<Panel> for PanelColumn {
+    fn from(panel: Panel) -> PanelColumn {
+        PanelColumn::new().panel(panel)
+    }
+}
+
+impl Default for PanelRow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PanelRow {
+    /// A row with no columns yet, as tall as its tallest.
+    pub fn new() -> Self {
+        PanelRow {
+            tall: 0,
+            columns: Vec::new(),
+        }
+    }
+
+    /// How tall it is, in points: what does not fit in a panel is scrolled
+    /// in it.
+    pub fn tall(mut self, points: u32) -> Self {
+        self.tall = points;
+        self
+    }
+
+    /// Add a column, or a panel as a column of its own.
+    pub fn column(mut self, column: impl Into<PanelColumn>) -> Self {
+        self.columns.push(column.into());
+        self
+    }
+}
+
+impl From<Panel> for PanelRow {
+    fn from(panel: Panel) -> PanelRow {
+        PanelRow::new().column(panel)
+    }
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Board {
+    /// Panels side by side, none yet.
+    pub fn new() -> Self {
+        Board {
+            choices: Vec::new(),
+            tools: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    /// Add one of the parts of the page, at its head.
+    pub fn choice(mut self, choice: Choice) -> Self {
+        self.choices.push(choice);
+        self
+    }
+
+    /// Add a button at the page's head.
+    pub fn tool(mut self, tool: Tool) -> Self {
+        self.tools.push(tool);
+        self
+    }
+
+    /// Add a row of panels, or a panel as a row of its own.
+    pub fn row(mut self, row: impl Into<PanelRow>) -> Self {
+        self.rows.push(row.into());
+        self
+    }
+}
+
+/// `Block`s of what each holds.
+macro_rules! blocks {
+    ($($kind:ty => $block:ident),* $(,)?) => {
+        $(
+            impl From<$kind> for Block {
+                fn from(it: $kind) -> Block {
+                    Block::$block(it)
+                }
+            }
+        )*
+    };
+}
+
+blocks! {
+    Notice => Notice,
+    Vec<Item> => Items,
+    Vec<TreeRow> => Tree,
+    Table => Table,
+    Vec<Fact> => Facts,
+    Vec<Stat> => Stats,
+    Code => Code,
+    Chart => Chart,
+    Diagram => Diagram,
+    Figure => Figure,
+    Plot => Plot,
+    Profile => Profile,
+    Tiles => Tiles,
+    Vec<Range> => Ranges,
+    Empty => Empty,
+    Index => Index,
 }
 
 impl View {
@@ -662,14 +1425,39 @@ impl View {
     pub fn new(title: impl Into<String>) -> Self {
         View {
             title: title.into(),
+            note: String::new(),
             blocks: Vec::new(),
+            board: None,
         }
     }
 
-    /// Add `block`.
-    pub fn block(mut self, block: Block) -> Self {
-        self.blocks.push(block);
+    /// What is said quietly under its title, in place of the plugin's name.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
         self
+    }
+
+    /// The panels of the page, under its blocks.
+    pub fn board(mut self, board: Board) -> Self {
+        self.board = Some(board);
+        self
+    }
+
+    /// Add a block: a [`Table`], a [`Plot`], a [`Figure`], …
+    pub fn block(mut self, block: impl Into<Block>) -> Self {
+        self.blocks.push(block.into());
+        self
+    }
+
+    /// Add rows that are shown only as a search finds them: more than would
+    /// be read down, as every stock of a market. In the sidebar the view's
+    /// search finds them; a page has one for them at its head. `prompt` is
+    /// what it says while nothing is typed: "Search Stocks and Funds".
+    pub fn index(self, prompt: impl Into<String>, items: Vec<Item>) -> Self {
+        self.block(Index {
+            prompt: prompt.into(),
+            items,
+        })
     }
 
     /// Add a heading.
@@ -725,15 +1513,7 @@ impl View {
         self,
         facts: impl IntoIterator<Item = (N, V)>,
     ) -> Self {
-        self.block(Block::Facts(
-            facts
-                .into_iter()
-                .map(|(name, value)| Fact {
-                    name: name.into(),
-                    value: value.into(),
-                })
-                .collect(),
-        ))
+        self.block(Block::Facts(facts.into_iter().map(Fact::from).collect()))
     }
 
     /// Add code, coloured as `language` (`rust`, `python`, …) if given.
