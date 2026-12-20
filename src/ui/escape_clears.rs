@@ -23,6 +23,8 @@ pub(crate) struct EscapeClears<'a, Message> {
     /// What ↓ sends while the field has the keyboard, if anything
     /// ([`Self::on_down`]).
     on_down: Option<Message>,
+    /// What ↑ sends likewise.
+    on_up: Option<Message>,
 }
 
 impl<'a, Message> EscapeClears<'a, Message> {
@@ -32,6 +34,7 @@ impl<'a, Message> EscapeClears<'a, Message> {
             on_escape,
             ring: None,
             on_down: None,
+            on_up: None,
         }
     }
 
@@ -39,6 +42,13 @@ impl<'a, Message> EscapeClears<'a, Message> {
     /// further: the list under the field takes the keyboard from it.
     pub(crate) fn on_down(mut self, message: Option<Message>) -> Self {
         self.on_down = message;
+        self
+    }
+
+    /// Likewise ↑: for a list the arrows walk while the field keeps the
+    /// keyboard.
+    pub(crate) fn on_up(mut self, message: Option<Message>) -> Self {
+        self.on_up = message;
         self
     }
 
@@ -184,16 +194,19 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for EscapeClea
                 shell.publish(self.on_escape.clone());
             }
         }
-        if let (
-            Some(down),
+        let walks = match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(key::Named::ArrowDown),
+                key: keyboard::Key::Named(named),
                 modifiers,
                 ..
-            }),
-        ) = (&self.on_down, event)
-            && !(modifiers.command() || modifiers.control() || modifiers.alt())
-        {
+            }) if !(modifiers.command() || modifiers.control() || modifiers.alt()) => match named {
+                key::Named::ArrowDown => self.on_down.as_ref(),
+                key::Named::ArrowUp => self.on_up.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(walks) = walks {
             let mut focused = AnyFocused(false);
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -202,7 +215,7 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for EscapeClea
                 &mut focused,
             );
             if focused.0 {
-                shell.publish(down.clone());
+                shell.publish(walks.clone());
                 shell.capture_event();
                 return;
             }

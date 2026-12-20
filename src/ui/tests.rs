@@ -30382,6 +30382,169 @@ fn a_word_in_two_faces_is_set_in_both() {
     assert_eq!(faces(&[code("ab"), words(".")]), [mono, mono, inter]);
 }
 
+/// A full-width comma is of the same face after a code as after Chinese: of
+/// no script of its own, it was set in any face that has one.
+#[test]
+fn a_wide_comma_is_the_chinese_faces() {
+    use iced::advanced::graphics::text::Paragraph;
+    use iced::advanced::text::{self, Paragraph as _};
+    crate::app::tests::isolated_data_dir();
+    crate::fonts::load();
+    let last = |words: &str| {
+        let paragraph = Paragraph::with_text(text::Text {
+            content: words,
+            bounds: Size::new(400.0, 100.0),
+            size: 16.0.into(),
+            line_height: text::LineHeight::default(),
+            font: crate::fonts::UI,
+            align_x: text::Alignment::Default,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::Word,
+        });
+        let runs = paragraph.buffer().layout_runs();
+        runs.flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.font_id, glyph.w)))
+            .last()
+    };
+    for mark in ["，", "。", "（"] {
+        let beside = last(&format!("白酒{mark}"));
+        assert!(beside.is_some());
+        assert_eq!(last(&format!("000858.SZ{mark}")), beside, "{mark}");
+    }
+}
+
+/// What a panel may show instead stands at the right of its title, and under
+/// it where there is no room for the two: in a narrow window the choices
+/// pushed the title out, and a page's ran past its edge.
+#[test]
+fn a_head_without_room_has_its_choices_under_it() {
+    use super::headline::{Headline, Wide};
+
+    /// Where the named parts of a view are, in order.
+    #[derive(Default)]
+    struct Placed(Vec<Rectangle>);
+    impl Operation for Placed {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            self.0.extend(id.map(|_| bounds));
+        }
+    }
+    let mut renderer = renderer();
+    let mut placed =
+        |wide: f32, of: fn(Headline<'static, Message>) -> Headline<'static, Message>| {
+            let part = |wide: f32, tall: f32| {
+                let of = Id::unique();
+                container(space().width(wide).height(tall)).id(of)
+            };
+            let choices = container(
+                iced::widget::Row::with_children(
+                    (0..6).map(|_| space().width(50).height(26).into()),
+                )
+                .wrap(),
+            );
+            let head = Headline::new(part(90.0, 20.0), choices.id(Id::unique()), part(28.0, 28.0));
+            let head = of(head.gaps([8.0, 8.0, 6.0]).padding(10.0));
+            let size = Size::new(wide, 400.0);
+            let mut ui = UserInterface::build(head, size, Cache::default(), &mut renderer);
+            let mut placed = Placed::default();
+            ui.operate(&renderer, &mut placed);
+            let [words, controls, end] = placed.0[..] else {
+                panic!("three parts");
+            };
+            (words, controls, end)
+        };
+    let whole = |x: f32, y: f32, wide: f32, tall: f32| {
+        Rectangle::new(Point::new(x, y), Size::new(wide, tall))
+    };
+
+    // 300 of choices, 90 of words and 28 that end the line: in one line,
+    // where what is between them and round them fits too, each with its
+    // middle on the line's.
+    let (words, choices, end) = placed(460.0, |head| head);
+    assert_eq!(words, whole(10.0, 14.0, 90.0, 20.0));
+    assert_eq!(choices, whole(114.0, 11.0, 300.0, 26.0));
+    assert_eq!(end, whole(422.0, 10.0, 28.0, 28.0));
+
+    // A little less, and they have the next line.
+    let (words, choices, end) = placed(450.0, |head| head);
+    assert_eq!(words, whole(10.0, 14.0, 90.0, 20.0));
+    assert_eq!(choices, whole(10.0, 44.0, 300.0, 26.0));
+    assert_eq!(end, whole(412.0, 10.0, 28.0, 28.0));
+
+    // And the one after that, where they are wider than the panel.
+    let (_, choices, _) = placed(250.0, |head| head);
+    assert_eq!(choices, whole(10.0, 44.0, 200.0, 52.0));
+
+    // A search is at one place on every page of a window, however long the
+    // page's name is.
+    let search = |head: Headline<'static, Message>| head.controls(Wide::Between(180.0, 320.0));
+    let long =
+        |head: Headline<'static, Message>| head.controls(Wide::Between(180.0, 320.0)).words(400.0);
+    assert!(placed(540.0, search).1.y < 20.0 && placed(540.0, long).1.y < 20.0);
+    assert!(placed(500.0, search).1.y > 40.0 && placed(500.0, long).1.y > 40.0);
+}
+
+/// What a field asks for ends in an ellipsis where the field is too narrow
+/// for it: it was cut at the field's edge, in the middle of a letter. One as
+/// wide as it needs says it whole, as does one made wider again.
+#[test]
+fn a_fields_prompt_ends_in_an_ellipsis() {
+    /// What the fields of a view say.
+    #[derive(Default)]
+    struct Said(Vec<String>);
+    impl Operation for Said {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text_input(
+            &mut self,
+            _id: Option<&Id>,
+            _bounds: Rectangle,
+            state: &mut dyn iced::advanced::widget::operation::TextInput,
+        ) {
+            self.0.push(state.text().to_string());
+        }
+    }
+    crate::app::tests::isolated_data_dir();
+    crate::fonts::load();
+    const PROMPT: &str = "Search Stocks, Indexes and Funds";
+    let mut renderer = renderer();
+    let mut cache = Cache::default();
+    let mut said = |prompt: &str, typed: &str, wide: f32| {
+        let typed_in = |_: String| Message::Noop;
+        let field =
+            super::sidebar::search_box(prompt, typed, None, typed_in, None, Message::Noop, None);
+        let size = Size::new(wide, 60.0);
+        let last = std::mem::take(&mut cache);
+        let mut ui = UserInterface::build(field, size, last, &mut renderer);
+        let mut said = Said::default();
+        ui.operate(&renderer, &mut said);
+        cache = ui.into_cache();
+        said.0.pop().expect("a field")
+    };
+    let whole = super::sidebar::search_width(PROMPT);
+    assert_eq!(said(PROMPT, "", whole), PROMPT);
+    let cut = said(PROMPT, "", whole - 60.0);
+    let kept = cut.strip_suffix('…').expect("an ellipsis");
+    assert!(
+        PROMPT.starts_with(kept) && kept.starts_with("Search Stocks"),
+        "{cut}"
+    );
+    // No comma before the ellipsis.
+    let at_comma = super::sidebar::search_width("Search Stocks,…");
+    assert_eq!(said(PROMPT, "", at_comma), "Search Stocks…");
+    assert_eq!(said(PROMPT, "", whole), PROMPT);
+    // What is typed is never cut, and no room at all is no fault.
+    assert_eq!(
+        said(PROMPT, "copper and crude oil", 90.0),
+        "copper and crude oil"
+    );
+    assert_eq!(said(PROMPT, "", 20.0), "…");
+    assert_eq!(said("", "", 20.0), "");
+}
+
 /// A GIF in a document plays, as it does on GitHub: it was shown still. Each
 /// frame is drawn in the place of the last, with none blank between them
 /// however large it is, and the window is asked to draw again when the next
@@ -36108,6 +36271,51 @@ fn frame_pointed(app: &App, dir: &std::path::Path, name: &str, size: Size, curso
     let _ = frame_of_window(app, &dir.join(name), size, cursor, &mut renderer, cache);
 }
 
+/// `app`'s window, `size` large, drawn by itself and again once the pointer
+/// was at each of `over` and the wheel turned sideways there: that all of it
+/// can be. At a quarter of its size, for the software renderer CI has on
+/// Linux takes seconds for a whole window, and minutes for many.
+pub(crate) fn draw_small(app: &App, size: Size, over: impl Iterator<Item = Point>) {
+    use iced::advanced::renderer::{Headless, Style};
+    const SCALE: f32 = 0.25;
+    let mut renderer = window_renderer();
+    let mut ui = UserInterface::build(super::view(app), size, Cache::default(), &mut renderer);
+    let theme = app.theme();
+    let style = Style {
+        text_color: crate::theme::fg(),
+    };
+    let small = Size::new(
+        (size.width * SCALE).round() as u32,
+        (size.height * SCALE).round() as u32,
+    );
+    let mut turn = |cursor, events: &[Event], drawn: bool| {
+        let (mut null, mut sent) = (clipboard::Null, Vec::new());
+        let _ = ui.update(events, cursor, &mut renderer, &mut null, &mut sent);
+        if drawn {
+            ui.draw(&mut renderer, &theme, &style, cursor);
+            let picture = renderer.screenshot(small, SCALE, crate::theme::bg());
+            assert_eq!(picture.len() as u32, small.width * small.height * 4);
+        }
+    };
+    let redraw = || {
+        [Event::Window(window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        ))]
+    };
+    let mut cursor = mouse::Cursor::Unavailable;
+    turn(cursor, &redraw(), true);
+    for position in over {
+        cursor = mouse::Cursor::Available(position);
+        let sideways = mouse::ScrollDelta::Pixels { x: 30.0, y: 0.0 };
+        let events = [
+            mouse::Event::CursorMoved { position },
+            mouse::Event::WheelScrolled { delta: sideways },
+        ];
+        turn(cursor, &events.map(Event::Mouse), false);
+    }
+    turn(cursor, &redraw(), true);
+}
+
 /// A renderer to draw whole windows with.
 fn window_renderer() -> iced::Renderer {
     use iced::advanced::renderer::Headless;
@@ -36118,6 +36326,77 @@ fn window_renderer() -> iced::Renderer {
         None,
     ))
     .expect("a headless renderer")
+}
+
+/// `app`'s window from one view to the next, its widgets' state (how far
+/// down a list is, a button held) kept as the real one keeps it.
+pub(crate) struct Window {
+    size: Size,
+    renderer: iced::Renderer,
+    cache: Cache,
+}
+
+impl Window {
+    pub(crate) fn new(size: Size) -> Self {
+        Self {
+            size,
+            renderer: window_renderer(),
+            cache: Cache::default(),
+        }
+    }
+
+    /// `events` with the pointer at `at`, each told of a window that was
+    /// drawn since the one before: what they send.
+    pub(crate) fn turn(&mut self, app: &App, at: Point, events: &[mouse::Event]) -> Vec<Message> {
+        use iced::advanced::renderer::Style;
+        let (cursor, cache) = (
+            mouse::Cursor::Available(at),
+            std::mem::take(&mut self.cache),
+        );
+        let renderer = &mut self.renderer;
+        let mut ui = UserInterface::build(super::view(app), self.size, cache, renderer);
+        let (mut null, mut sent) = (clipboard::Null, Vec::new());
+        let moved = [mouse::Event::CursorMoved { position: at }];
+        let theme = app.theme();
+        let style = Style {
+            text_color: crate::theme::fg(),
+        };
+        for event in moved.iter().chain(events) {
+            ui.draw(renderer, &theme, &style, cursor);
+            let event = [Event::Mouse(*event)];
+            let _ = ui.update(&event, cursor, renderer, &mut null, &mut sent);
+        }
+        ui.draw(renderer, &theme, &style, cursor);
+        self.cache = ui.into_cache();
+        sent
+    }
+
+    /// What is seen of each of the words in the window, which are drawn by
+    /// themselves and not as part of a picture.
+    pub(crate) fn words(&mut self, app: &App) -> Vec<(String, Rectangle)> {
+        use iced_test::selector::{Candidate, Selector};
+        let cache = std::mem::take(&mut self.cache);
+        let renderer = &mut self.renderer;
+        let mut ui = UserInterface::build(super::view(app), self.size, cache, renderer);
+        let every = |candidate: Candidate<'_>| match candidate {
+            Candidate::Text {
+                content,
+                visible_bounds,
+                ..
+            } => visible_bounds.map(|seen| (content.to_string(), seen)),
+            _ => None,
+        };
+        let seen = run_operation(&mut ui, renderer, every.find_all());
+        self.cache = ui.into_cache();
+        seen.unwrap_or_default()
+    }
+
+    /// Where the words `words` are seen, if any of them is.
+    pub(crate) fn place(&mut self, app: &App, words: &str) -> Option<Rectangle> {
+        let all = self.words(app);
+        all.into_iter()
+            .find_map(|(said, at)| (said == words).then_some(at))
+    }
 }
 
 /// [`frame_pointed`]'s picture at `to` (`.png` put after it), of the window

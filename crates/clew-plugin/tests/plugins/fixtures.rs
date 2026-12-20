@@ -14,10 +14,11 @@
 //!
 //! `fixtures/api-0.1/` holds the two as they were built for
 //! `clew:plugin@0.1.0`, by Clew 0.6, `fixtures/api-0.2/` for 0.2.0, by Clew
-//! 0.9, and `fixtures/api-0.3/` for 0.3.0, by Clew 0.10: never built again,
-//! they are what shows that a plugin built for an earlier version of the
-//! contract still loads and runs (`runtime::plugins_built_for_0_1_*`,
-//! `_0_2_*`, `_0_3_*`).
+//! 0.9, `fixtures/api-0.3/` for 0.3.0, by Clew 0.10, and `fixtures/api-0.4/`
+//! (with the one that connects to a service) for 0.4.0, by Clew 0.13: never
+//! built again, they are what shows that a plugin built for an earlier
+//! version of the contract still loads and runs
+//! (`runtime::plugins_built_for_0_1_*`, `_0_2_*`, `_0_3_*`, `_0_4_*`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;

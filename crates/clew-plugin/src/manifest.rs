@@ -46,10 +46,43 @@ pub const PERMISSIONS: [&str; 3] = ["read", "git", "network"];
 /// for a later Clew that names a new icon is not installed by this one to
 /// wear another. So a name is added here with a new version of the API
 /// (`inspect::Api`), never to a version that shipped.
-pub const ICONS: [&str; 25] = [
-    "plug", "database", "cloud", "server", "bolt", "key", "shield", "bell", "chart", "users",
-    "user", "globe", "lock", "filter", "eye", "pencil", "check", "minus", "question", "code",
-    "table", "bucket", "function", "warning", "cross",
+pub const ICONS: [&str; 35] = [
+    "plug",
+    "database",
+    "cloud",
+    "server",
+    "bolt",
+    "key",
+    "shield",
+    "bell",
+    "chart",
+    "users",
+    "user",
+    "globe",
+    "lock",
+    "filter",
+    "eye",
+    "pencil",
+    "check",
+    "minus",
+    "question",
+    "code",
+    "table",
+    "bucket",
+    "function",
+    "warning",
+    "cross",
+    // From 0.5 on.
+    "star",
+    "candles",
+    "calendar",
+    "news",
+    "coins",
+    "certificate",
+    "hourglass",
+    "bank",
+    "previous",
+    "next",
 ];
 /// The icon of a sidebar view that names none.
 pub const DEFAULT_VIEW_ICON: &str = "plug";
@@ -311,6 +344,19 @@ pub struct Connection {
     /// service that looks for it there: `apikey`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub header: String,
+    /// The field at the top of the JSON a POST sends that the token goes
+    /// in, for a service that looks for it there (`token`): in that field
+    /// alone, and in no header.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub field: String,
+    /// The JSON to send, to the first path `post` lists, to see whether a
+    /// token is taken: for a service with nothing a GET may ask for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub probe: String,
+    /// What the service says when it does not take a token, for one that
+    /// answers with status 200 all the same: any of these in its answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
     /// What to give the token, for the user to read as they make it: "Only
     /// this project, and only to read".
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -377,11 +423,17 @@ impl Connection {
             && self.post.iter().all(|path| other.post.contains(path))
     }
 
-    /// The path that shows whether a token is taken: the first a GET may
-    /// ask for that has nothing to fill in.
-    pub fn probe(&self) -> Option<&str> {
+    /// What shows whether a token is taken: the path to ask for, and what
+    /// to send there. The first a GET may ask for that has nothing to fill
+    /// in, or the first a POST may, with the connection's own `probe`.
+    pub fn probe(&self) -> Option<(&str, Option<&str>)> {
         let plain = |path: &&String| !path.contains('*');
-        self.get.iter().find(plain).map(String::as_str)
+        if !self.probe.is_empty() {
+            let path = self.post.iter().find(plain)?;
+            return Some((path, Some(&self.probe)));
+        }
+        let path = self.get.iter().find(plain)?;
+        Some((path, None))
     }
 
     /// Whether it is one Clew connects to: named, at one host of the
@@ -433,6 +485,46 @@ impl Connection {
                 self.header.chars().take(80).collect::<String>()
             ));
         }
+        if !self.field.is_empty() && !is_token_field(&self.field) {
+            return Err(format!(
+                "{this}: field \"{}\" is not the name of a field: letters, digits, - and _ (\"token\"), {MAX_FIELD} at most",
+                self.field.chars().take(80).collect::<String>()
+            ));
+        }
+        if !self.field.is_empty() && !self.header.is_empty() {
+            return Err(format!(
+                "{this}: a token goes in a field or in a header: leave out `field` or `header`"
+            ));
+        }
+        // Tried with a GET, which has no field to put it in, any would have
+        // been taken.
+        if !self.field.is_empty() && self.probe.is_empty() {
+            return Err(format!(
+                "{this}: a token that goes in a field is tried with a POST: give what to send as probe (\"{{}}\"), and what the service says when it does not take one as refused"
+            ));
+        }
+        if !self.probe.is_empty() {
+            let sent = serde_json::from_str::<serde_json::Value>(&self.probe);
+            if self.probe.len() > MAX_PROBE || !sent.is_ok_and(|sent| sent.is_object()) {
+                return Err(format!(
+                    "{this}: probe is not a JSON object of {MAX_PROBE} bytes at most"
+                ));
+            }
+            if !self.post.iter().any(|path| !path.contains('*')) {
+                return Err(format!(
+                    "{this}: probe is sent to the first path of `post` with no * in it, and there is none"
+                ));
+            }
+        }
+        if self.refused.len() > MAX_REFUSED {
+            return Err(format!(
+                "{this}: refused lists {} answers; it may list {MAX_REFUSED} at most",
+                self.refused.len()
+            ));
+        }
+        for said in &self.refused {
+            check_line(&format!("{this} refused"), said, 200)?;
+        }
         if self.is_own() && self.token.is_empty() {
             return Ok(());
         }
@@ -453,6 +545,18 @@ const HTTPS: &str = "https://";
 
 /// What is said in place of a host where it is the user's own server.
 pub const OWN_SERVER: &str = "*";
+
+/// The longest name of the field a token goes in, the longest JSON sent to
+/// see whether one is taken, and how many ways a service may say it is not.
+const MAX_FIELD: usize = 40;
+const MAX_PROBE: usize = 2000;
+const MAX_REFUSED: usize = 8;
+
+/// Whether `name` is one a JSON field goes by: `token`, `access_key`.
+fn is_token_field(name: &str) -> bool {
+    let of = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    (1..=MAX_FIELD).contains(&name.len()) && name.bytes().all(of)
+}
 
 /// Whether `name` is a header made up for a token: `apikey`, `x-api-key`.
 fn is_token_header(name: &str) -> bool {
@@ -508,13 +612,17 @@ fn is_path_pattern(path: &str) -> bool {
     path.len() <= 200
         && path
             .strip_prefix('/')
-            .is_some_and(|p| p.split('/').all(part))
+            .is_some_and(|p| p.is_empty() || p.split('/').all(part))
 }
 
 /// Whether `path` is one `pattern` stands for: part by part, `*` being any
 /// one. A part that is empty, `.` or `..` is none: a server may read it as
-/// another path than the one written.
+/// another path than the one written. `/` alone is itself: a service may take
+/// every question at its address, and read in the body what is asked.
 fn fits(pattern: &str, path: &str) -> bool {
+    if pattern == "/" {
+        return path == "/";
+    }
     let (Some(pattern), Some(path)) = (pattern.strip_prefix('/'), path.strip_prefix('/')) else {
         return false;
     };
@@ -1947,7 +2055,7 @@ mod connection_tests {
         let m = with(PROJECTS).unwrap();
         let c = m.connection("api").unwrap();
         assert_eq!(c.host(), "api.example.com");
-        assert_eq!(c.probe(), Some("/v1/projects"));
+        assert_eq!(c.probe(), Some(("/v1/projects", None)));
         assert!(m.connection("other").is_none());
         assert_eq!(Manifest::parse(&m.to_toml()).unwrap(), m);
     }
@@ -2008,7 +2116,7 @@ mod connection_tests {
         let c = m.connection("own").unwrap();
         assert!(c.is_own());
         assert_eq!(c.host(), OWN_SERVER);
-        assert_eq!(c.probe(), Some("/admin/tables"));
+        assert_eq!(c.probe(), Some(("/admin/tables", None)));
         assert_eq!(c.allows("/rows/users", false), Ok(()));
         assert!(c.allows("/rows/users", true).is_err());
         assert_eq!(Manifest::parse(&m.to_toml()).unwrap(), m);
@@ -2050,10 +2158,35 @@ mod connection_tests {
         }
     }
 
+    /// A service that reads its token in what it is sent is asked whether it
+    /// takes one with a POST: a GET has no field to put it in.
+    #[test]
+    fn a_token_in_a_field_is_tried_with_a_post() {
+        let field = |more: &str| with(&format!("{PROJECTS}{more}"));
+        let post = PROJECTS.replace("/v1/projects/*/query/read-only", "/v1/query");
+        let m = with(&format!("{post}field = \"token\"\nprobe = '{{}}'\n")).unwrap();
+        let c = m.connection("api").unwrap();
+        assert_eq!(c.probe(), Some(("/v1/query", Some("{}"))));
+        assert_eq!(Manifest::parse(&m.to_toml()).unwrap(), m);
+        for (bad, says) in [
+            ("field = \"token\"\n", "tried with a POST"),
+            ("field = \"token\"\nprobe = '{}'\n", "first path of `post`"),
+            ("field = \"a b\"\nprobe = '{}'\n", "not the name of a field"),
+            (
+                "field = \"token\"\nheader = \"apikey\"\nprobe = '{}'\n",
+                "in a field or in a header",
+            ),
+            ("probe = '[]'\n", "not a JSON object"),
+        ] {
+            let why = field(bad).unwrap_err();
+            assert!(why.contains(says), "{bad}: {why}");
+        }
+    }
+
     #[test]
     fn a_path_listed_is_one_of_plain_names() {
         for bad in [
-            "v1", "/", "/v1/", "/v1//x", "/v1/../x", "/v1/./x", "/v1/a*", "/v1?x=1", "/v1#a",
+            "v1", "//", "/v1/", "/v1//x", "/v1/../x", "/v1/./x", "/v1/a*", "/v1?x=1", "/v1#a",
             "/a b", "/%2e%2e", "/a\\\\b", "/é",
         ] {
             let why = with(&PROJECTS.replace("/v1/projects/*/health", bad)).unwrap_err();
@@ -2099,6 +2232,13 @@ mod connection_tests {
             ("", false),
             ("/", false),
         ] {
+            assert!(c.allows(path, post).is_err(), "{path:?}");
+        }
+        // A service that takes every question at its address.
+        let m = with(&PROJECTS.replace("/v1/projects/*/query/read-only", "/")).unwrap();
+        let c = m.connection("api").unwrap();
+        assert_eq!(c.allows("/", true), Ok(()));
+        for (path, post) in [("/", false), ("", true), ("//", true), ("/v1", true)] {
             assert!(c.allows(path, post).is_err(), "{path:?}");
         }
     }

@@ -820,14 +820,14 @@ impl App {
         if self.proj.overlay.is_some() {
             return self.graph_mode && self.proj.graph_trail.can_back();
         }
-        self.proj.history.can_back()
+        self.can_step_pages(false) || self.proj.history.can_back()
     }
 
     pub(crate) fn can_go_forward(&self) -> bool {
         if self.proj.overlay.is_some() {
             return self.graph_mode && self.proj.graph_trail.can_forward();
         }
-        self.proj.history.can_forward()
+        self.can_step_pages(true) || self.proj.history.can_forward()
     }
 
     /// `pick` as the map shown now has it: the map may have been laid out

@@ -80,6 +80,36 @@ pub(crate) fn reveal_operation(target: Id, top: f32, bottom: f32) -> impl Operat
     }
 }
 
+/// How far down the scrollable `id` is.
+pub(crate) fn how_far_down(id: Id) -> Task<f32> {
+    struct Read {
+        id: Id,
+        down: Option<f32>,
+    }
+    impl Operation<f32> for Read {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<f32>)) {
+            operate(self);
+        }
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            _bounds: Rectangle,
+            _content_bounds: Rectangle,
+            translation: Vector,
+            _state: &mut dyn Scrollable,
+        ) {
+            if id == Some(&self.id) {
+                self.down = Some(translation.y);
+            }
+        }
+        fn finish(&self) -> iced::advanced::widget::operation::Outcome<f32> {
+            use iced::advanced::widget::operation::Outcome;
+            self.down.map_or(Outcome::None, Outcome::Some)
+        }
+    }
+    iced::advanced::widget::operate(Read { id, down: None })
+}
+
 /// Scroll the scrollable `scroll` minimally so the container `row` in it
 /// is seen: where the row is is found where it is laid out, then it is
 /// revealed (Settings opened about one plugin, at its row).

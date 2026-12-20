@@ -1051,6 +1051,12 @@ impl App {
                 let up = self.proj.road.path.len() - 1;
                 self.update(Message::Road(RoadMsg::Up(up)))
             }
+            // Along the pages of a plugin, while one of them is shown.
+            ReadingMsg::GoBack | ReadingMsg::GoForward
+                if self.can_step_pages(matches!(message, ReadingMsg::GoForward)) =>
+            {
+                self.go_along_pages(matches!(message, ReadingMsg::GoForward))
+            }
             // Back from a page over the file being read is to that file —
             // it went to the one read before it, skipping this one.
             ReadingMsg::GoBack if self.active_viewer().is_some() && self.put_away_page() => {

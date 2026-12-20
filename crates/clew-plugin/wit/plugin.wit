@@ -12,7 +12,8 @@
 // An already-built plugin keeps working: nothing here is changed in place.
 // What changes comes as a later version of this package, and Clew goes on
 // providing the earlier ones beside it (../wit-0.1/plugin.wit is 0.1.0,
-// ../wit-0.2/plugin.wit 0.2.0, ../wit-0.3/plugin.wit 0.3.0).
+// ../wit-0.2/plugin.wit 0.2.0, ../wit-0.3/plugin.wit 0.3.0,
+// ../wit-0.4/plugin.wit 0.4.0).
 //
 // 0.2.0 adds to 0.1.0: an `action` a row may carry (a command of the plugin
 // run again when the row is pressed), and `views`, the sidebar views a
@@ -20,8 +21,14 @@
 // plugin's plugin.toml lists is set to. 0.4.0 adds to 0.3.0: a table's cells
 // say how each is drawn (`cell`), a row may wear an icon (`icon`) and its
 // label be one (`tag-icon`), `stats`, `chart` and `diagram`, three blocks,
-// and `net`, the services a plugin connects to.
-package clew:plugin@0.4.0;
+// and `net`, the services a plugin connects to. 0.5.0 adds to 0.4.0: a page
+// of panels side by side (`board`), blocks for numbers (`figure`, `plot`,
+// `profile`, `tiles`, `ranges`) and for none (`empty`), a search at a page's
+// head (`index`) and at a panel's, colours by name (`ink`), a bar and a small
+// line in a table's cell, rows that open a web page (`link`), an action that
+// asks for text first (`ask`) or says that it only shows something
+// (`only-shows`), and `host.language`.
+package clew:plugin@0.5.0;
 
 /// What plugins and Clew say to each other about: places in the project,
 /// what a plugin shows, and what it is asked.
@@ -63,6 +70,35 @@ interface types {
         /// Its file, line and selection are the code's as the row was
         /// pressed, as for a command run from the palette.
         input: option<string>,
+        /// Ask the user for a line of text before running, with this prompt
+        /// ("Stock, fund or index"), and give the command that as its input,
+        /// after `input` and a space where there is one.
+        ask: option<string>,
+        /// It only shows something, and changes nothing. Another row that
+        /// does, pressed before what this one shows has come, is then the
+        /// one that is wanted, and this one is stopped, as a page of the web
+        /// is by the next link. One that changes something says no: it is
+        /// run to its end, and what is pressed meanwhile waits for it.
+        only-shows: bool,
+    }
+
+    /// A colour by its name, in the shade that reads in the theme it is
+    /// drawn in. What a colour means is the plugin's to say and to keep: the
+    /// same series in the same ink on every page.
+    enum ink {
+        /// The text's own.
+        plain,
+        /// A quieter grey.
+        quiet,
+        /// The theme's.
+        accent,
+        red,
+        green,
+        amber,
+        blue,
+        indigo,
+        teal,
+        pink,
     }
 
     /// A row that may open the code it is about, or run an action.
@@ -86,6 +122,16 @@ interface types {
         level: option<level>,
         /// What a press does instead, when the row has one.
         action: option<action>,
+        /// The page of the web a press opens, where the row has neither a
+        /// place nor an action: an `https://` address, which Clew shows in
+        /// full and asks before it opens it in the browser.
+        link: option<string>,
+        /// Other words a search finds the row by, which it does not show: a
+        /// code, a name spelled another way.
+        words: string,
+        /// The colour of its label by name: for a number that rose or fell,
+        /// which is then drawn as words, not as a chip.
+        ink: option<ink>,
     }
 
     /// A row of a tree: `depth` 0 is the top, each row a child of the
@@ -107,6 +153,8 @@ interface types {
     enum look {
         /// In the text's own colour.
         plain,
+        /// Heavier: the name a row goes by.
+        strong,
         /// Quieter: what is there to be skipped ("None", a date).
         quiet,
         /// A grey chip, as an item's `tag`: a kind, a state.
@@ -124,6 +172,18 @@ interface types {
         icon: option<string>,
         /// Its colour, where it matters: keep it for the few that do.
         level: option<level>,
+        /// Its colour by name, in place of a level's: for a number that
+        /// rose or fell.
+        ink: option<ink>,
+        /// The number it says. A press on a heading of a panel's table puts
+        /// its rows in the order of these, else of their words.
+        number: option<f64>,
+        /// A bar beside its text in its ink, from 0 at nothing to 1 for
+        /// the longest there is room for; less than 0, it goes the other
+        /// way from where the column's bars begin.
+        bar: option<f32>,
+        /// How it went, as a small line after its text.
+        trend: list<f32>,
     }
 
     record row {
@@ -131,19 +191,29 @@ interface types {
         at: option<location>,
         /// What a press does instead, when the row has one.
         action: option<action>,
+        /// The page of the web it opens, as an item's.
+        link: option<string>,
     }
 
     /// Rows under headings. A column takes the width its words need; one of
     /// numbers is set at its right, and one of icons alone in its middle.
+    /// Where there is less room than that, words are cut, the first
+    /// column's last.
     record table {
+        /// The headings. With none that says anything the rows stand alone.
         columns: list<string>,
         rows: list<row>,
+        /// The column whose order its rows are given in, by its place; its
+        /// heading is marked so.
+        sorted: option<u32>,
     }
 
     /// A name and its value, as "Files: 120".
     record fact {
         name: string,
         value: string,
+        /// Its value's colour by name.
+        ink: option<ink>,
     }
 
     record code {
@@ -237,6 +307,223 @@ interface types {
         about: option<u32>,
     }
 
+    /// One number that moves, large: what it is now, by how much it moved,
+    /// and how it went. Given a `trend` it is drawn as a line, beside the
+    /// number in a wide panel and under it in a narrow one. Given `facts`
+    /// and no trend it leads its page: it is larger, with those in small
+    /// type beside it or under it.
+    record figure {
+        /// "3,241.88". With none its facts stand alone, each name over its
+        /// value.
+        value: string,
+        /// "+0.45%", or both the amount and the part: "+14.52  +0.45%".
+        change: string,
+        /// What it was at, or when: "At Close, Dec 18".
+        note: string,
+        /// The colour of its change.
+        ink: option<ink>,
+        /// The same number before now, the oldest first.
+        trend: list<f32>,
+        /// The level the line is measured from: it is drawn in `above` over
+        /// it and in `below` under it. With none, in the change's ink.
+        base: option<f32>,
+        above: ink,
+        below: ink,
+        /// Small grey bars along the line's foot, one for each of its
+        /// points, or none: how much was traded.
+        bars: list<f32>,
+        facts: list<fact>,
+    }
+
+    /// How a plot's series is drawn.
+    enum shape {
+        /// A body from `opens` to `values` and a line from `lows` to
+        /// `highs`, for each point.
+        candles,
+        line,
+        /// A line, and a tint under it down to the foot (or to 0).
+        area,
+        /// A bar for each point, from 0. Those of two series of one pane
+        /// stand side by side.
+        columns,
+        /// Likewise, on the ones of the series before it in its pane.
+        stacked,
+        dots,
+        /// A line of dashes: what is expected, or what it was before.
+        dashed,
+    }
+
+    /// The numbers of one name, one for each of its plot's `labels`.
+    record series {
+        name: string,
+        shape: shape,
+        ink: ink,
+        /// Not a number (NaN) where there is none.
+        values: list<f64>,
+        /// Whether its line goes on over where there is no number, from the
+        /// one before to the one after: a curve by terms, of which one was
+        /// not there. One that is not breaks there.
+        joined: bool,
+        /// The ink of what falls: a candle that closed under where it
+        /// opened, a bar of less than 0.
+        falling: ink,
+        /// The ink of each point's bar or candle, where it is not for the
+        /// numbers themselves to say: a day's volume by whether the price
+        /// rose. Empty for none.
+        inks: list<ink>,
+        /// For `candles` only.
+        opens: list<f64>,
+        highs: list<f64>,
+        lows: list<f64>,
+        /// For `candles`, what the change of each is measured from, where
+        /// that is not the close before it: a future's from the settlement
+        /// before. Not a number (NaN), or none at all, for the close.
+        bases: list<f64>,
+    }
+
+    /// A line across a pane at one value: a limit, an average.
+    record rule {
+        value: f64,
+        /// What it is, said at its left: "Limit Up". May be empty.
+        title: string,
+        ink: ink,
+    }
+
+    /// One of a plot's parts, one under another, each with a scale of its
+    /// own at its right. Two things of different units are two panes.
+    record pane {
+        /// Its part of the plot's height beside the others'.
+        share: u32,
+        series: list<series>,
+        rules: list<rule>,
+        /// How many places after the point its numbers are said to.
+        decimals: u32,
+        /// What its numbers are in, written after each as it is: "%",
+        /// "bn", " ms". May be empty.
+        unit: string,
+    }
+
+    /// Something that happened at one point of a plot: a letter at its foot,
+    /// and what it was under the pointer.
+    record plot-mark {
+        /// The point, by its place in `labels`.
+        at: u32,
+        /// One letter, or two: "D".
+        letter: string,
+        /// "Dividend of 27.67 per share".
+        text: string,
+        ink: ink,
+    }
+
+    /// How much of a plot is shown: its last `points`. 0 is all of it.
+    record span {
+        /// "3M".
+        title: string,
+        points: u32,
+    }
+
+    /// Numbers along one line of time or terms, in panes one under another.
+    /// Under the pointer a plot says what each was there; dragged and
+    /// pinched it shows less of itself or more.
+    record plot {
+        /// What each point stands for: "2026-12-18", "2026Q3", "10Y". Those
+        /// that are days are written along the foot by their months.
+        labels: list<string>,
+        panes: list<pane>,
+        marks: list<plot-mark>,
+        /// The spans the reader picks from, and which is shown first, by its
+        /// place. With none, all of it is shown.
+        spans: list<span>,
+        span: u32,
+        /// How tall it is where its panel does not say: 0 for the usual.
+        tall: u32,
+    }
+
+    /// One level of a profile, and how much stands at it.
+    record profile-step {
+        level: f64,
+        amount: f64,
+    }
+
+    /// How much stands at each level of a scale that runs up its side: what
+    /// the holders of a stock paid, the orders at each price.
+    record profile {
+        steps: list<profile-step>,
+        /// The level now, drawn across it: what stands over it is in
+        /// `above`, what stands under it in `below`. Not a number (NaN)
+        /// where it is not known: all of it is then in `quiet`.
+        now: f64,
+        above: ink,
+        below: ink,
+        decimals: u32,
+        /// What is said of it in a line or two at its head.
+        facts: list<fact>,
+    }
+
+    /// One of `tiles`.
+    record tile {
+        title: string,
+        /// What it says under its title: "+2.14%".
+        text: string,
+        /// How large it is beside the others.
+        size: f64,
+        /// What colours it.
+        value: f64,
+        /// Which of the `groups` it stands in, by its place there.
+        group: u32,
+        action: option<action>,
+    }
+
+    /// Things by how large they are, coloured by one number of each: a
+    /// market's industries by what they are worth and how they moved.
+    record tiles {
+        groups: list<string>,
+        tiles: list<tile>,
+        /// The value at which a colour is at its strongest, either way
+        /// from 0.
+        full: f64,
+        above: ink,
+        below: ink,
+        /// What its numbers are in, for the scale at its head: "%".
+        unit: string,
+        /// How tall it is where its panel does not say: 0 for the usual.
+        tall: u32,
+    }
+
+    /// Where one number stands between two others, as a dot on a line: the
+    /// price of a stock in its year's lows and highs.
+    record range {
+        title: string,
+        /// The number: "1,412.30".
+        value: string,
+        /// What the line's two ends are: "1,245.00", "1,769.00".
+        low: string,
+        high: string,
+        /// Where it stands, from 0 at the low end to 1 at the high.
+        at: f32,
+        ink: ink,
+    }
+
+    /// What is said in the middle of a panel, or a page, with nothing in it:
+    /// "No Announcements". A few words and no sentence.
+    record empty {
+        title: string,
+        /// One of those plugin.toml may name; else the plugins' own mark.
+        icon: option<string>,
+    }
+
+    /// Rows that are shown only as a search finds them: more than would be
+    /// read down, as every stock of a market. In the sidebar the view's own
+    /// search finds them. On a page they are its search: a field at its
+    /// head, and what it finds in a list under it.
+    record index {
+        /// What the search says while nothing is typed in it: "Search Stocks
+        /// and Funds". Empty for what it says without them.
+        prompt: string,
+        /// Those that come first are found first, of those found alike.
+        items: list<item>,
+    }
+
     /// One part of a view, drawn by Clew in its own style: the theme's
     /// colours and fonts, the keyboard, jump badges and voice all work on it
     /// as on Clew's own views.
@@ -254,11 +541,98 @@ interface types {
         code(code),
         chart(chart),
         diagram(diagram),
+        figure(figure),
+        plot(plot),
+        profile(profile),
+        tiles(tiles),
+        ranges(list<range>),
+        empty(empty),
+        index(index),
+    }
+
+    /// One of a few that are chosen from, side by side: the parts of a page,
+    /// the periods of a panel.
+    record choice {
+        title: string,
+        /// What choosing it runs, which only shows something, whether the
+        /// action says so or not.
+        action: action,
+        chosen: bool,
+    }
+
+    /// A button of an icon alone, its title said under the pointer.
+    record tool {
+        title: string,
+        /// One of those plugin.toml may name.
+        icon: string,
+        action: action,
+        /// It is on, as a star is on what is kept.
+        on: bool,
+        /// It can be pressed. One that cannot is drawn faded.
+        ready: bool,
+    }
+
+    /// A part of a board: a card with a head over what it shows. The last
+    /// plot, tiles, profile or figure in it takes the height that is left.
+    record panel {
+        /// What it shows: "Money Flow". With no title, choices or tools it
+        /// has no head.
+        title: string,
+        /// What its numbers are in, or of when, said quietly after its
+        /// title: "bn yuan".
+        note: string,
+        /// What a search at its head says while nothing is typed in it:
+        /// "Search Boards". It leaves the rows of the panel's tables and
+        /// lists that have what is typed. Empty for none.
+        search: string,
+        choices: list<choice>,
+        tools: list<tool>,
+        blocks: list<block>,
+        /// Its part of its column's height beside the panels over and under
+        /// it, where its row's height is said; 0 for what it needs.
+        share: u32,
+        /// What a press of it does, where nothing in it is pressed itself.
+        action: option<action>,
+    }
+
+    /// Panels one under another.
+    record panel-column {
+        /// Its part of the row's width beside the others'.
+        share: u32,
+        /// The least it is read at, in points: with less for each, a row's
+        /// columns go on under one another.
+        least: u32,
+        panels: list<panel>,
+    }
+
+    /// Columns side by side, as tall as each other.
+    record panel-row {
+        /// How tall, in points: what does not fit in a panel is scrolled in
+        /// it. 0 for as tall as its tallest column.
+        tall: u32,
+        columns: list<panel-column>,
+    }
+
+    /// A page of panels: several kinds of one thing's numbers, to be seen
+    /// side by side. In a window taller than the page its rows with a height
+    /// are drawn taller, though none past the end of what it lists.
+    record board {
+        /// The parts of the page, at its head.
+        choices: list<choice>,
+        /// The buttons at its head, before Clew's own.
+        tools: list<tool>,
+        rows: list<panel-row>,
     }
 
     record view {
         title: string,
+        /// What is said quietly under its title, in place of the plugin's
+        /// name; empty for that.
+        note: string,
         blocks: list<block>,
+        /// The panels of the page, under its blocks. A sidebar has no room
+        /// for one.
+        board: option<board>,
     }
 
     /// What a command leaves for the user.
@@ -373,7 +747,7 @@ interface host {
     /// How far a long task has come, shown in the status bar.
     progress: func(done: u32, total: u32);
 
-    /// What the plugin saved under `key`, in its own small store (1 MiB in
+    /// What the plugin saved under `key`, in its own small store (8 MiB in
     /// all), kept between runs.
     load: func(key: string) -> option<list<u8>>;
     save: func(key: string, value: list<u8>) -> result<_, string>;
@@ -384,6 +758,11 @@ interface host {
     /// it is wanted: the plugin is told of no change, and its views and
     /// graphs are built again after one.
     setting: func(id: string) -> option<setting-value>;
+
+    /// The language Clew speaks to the user in, by its code: `en`, `zh`,
+    /// `fr`, `ja`, `ko`, …. A plugin's pages are drawn as it writes them, so
+    /// this is the one to write them in, where it can.
+    language: func() -> string;
 }
 
 /// The open project's files and what Clew knows of them. Permission: read

@@ -604,7 +604,7 @@ impl canvas::Program<Message> for Cards<'_> {
 
 /// `words` in a box over the card `card`, or under it where there is no
 /// room over it.
-fn draw_tip(frame: &mut Frame, size: Size, card: Rectangle, words: String) {
+pub(super) fn draw_tip(frame: &mut Frame, size: Size, card: Rectangle, words: String) {
     let wide = super::steady::width_of(&words, ts::SMALL, crate::fonts::UI) + 16.0;
     let tall = 24.0;
     let y = match card.y - tall - 6.0 >= 0.0 {

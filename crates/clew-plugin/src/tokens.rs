@@ -197,6 +197,9 @@ mod tests {
             post: Vec::new(),
             token: "https://example.com/tokens".into(),
             header: String::new(),
+            field: String::new(),
+            probe: String::new(),
+            refused: Vec::new(),
             description: String::new(),
             translations: Default::default(),
         }

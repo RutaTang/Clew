@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use clew_plugin::manifest::SettingValue;
 use clew_plugin::runtime::{
-    BlameLine, Block, Cell, Commit, Failure, Hit, Host, Invocation, Level, Limits, Loaded, Look,
-    Outcome, ProjectInfo, Query, Runtime, Symbol,
+    BlameLine, Block, Cell, Commit, Failure, Hit, Host, Ink, Invocation, Level, Limits, Loaded,
+    Look, Outcome, ProjectInfo, Query, Runtime, Symbol,
 };
 use clew_rules::plugin::{GIT, READ};
 
@@ -673,7 +673,7 @@ fn a_manifest_that_hides_a_permission_is_refused() {
 fn a_sidebar_view_is_built_and_its_rows_say_what_they_run() {
     use clew_plugin::runtime::Action;
     let (_, inspected) = fixture("views");
-    assert_eq!(inspected.api, clew_plugin::inspect::Api::V0_4);
+    assert_eq!(inspected.api, clew_plugin::inspect::Api::V0_5);
     let listed: Vec<(&str, &str)> = inspected
         .manifest
         .views
@@ -713,7 +713,9 @@ fn a_sidebar_view_is_built_and_its_rows_say_what_they_run() {
         rows[1].action,
         Some(Action {
             command: "table".into(),
-            input: Some("users".into())
+            input: Some("users".into()),
+            ask: None,
+            only_shows: false,
         })
     );
     assert_eq!(rows[3].at.as_ref().unwrap().path, "src/lib.rs");
@@ -735,7 +737,7 @@ fn a_sidebar_view_is_built_and_its_rows_say_what_they_run() {
         .collect();
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].starts_with("a row's action was left out: an action names a command by an id"),
+        said[0].starts_with("an action was left out: an action names a command by an id"),
         "{said:?}"
     );
     // Told what is being read, as a command is.
@@ -747,6 +749,20 @@ fn a_sidebar_view_is_built_and_its_rows_say_what_they_run() {
         panic!()
     };
     assert_eq!(reading[0].title, "Reading nothing");
+    // Rows a search finds, their other words with them.
+    let Block::Index(index) = &view.blocks[3] else {
+        panic!("{:?}", view.blocks)
+    };
+    assert_eq!(index.prompt, "Search Tables");
+    let index = &index.items;
+    assert_eq!(index[0].words, "bills");
+    assert_eq!(index[0].ink, Some(Ink::Red));
+    assert_eq!(
+        index[1].link.as_deref(),
+        Some("https://example.com/invoices")
+    );
+    let asks = index[2].action.as_ref().and_then(|a| a.ask.as_deref());
+    assert_eq!(asks, Some("Table"));
 
     // A row's action runs its command — one plugin.toml need not list —
     // with what the row gives it; the page it shows has rows that run on.
@@ -773,7 +789,9 @@ fn a_sidebar_view_is_built_and_its_rows_say_what_they_run() {
         t.rows[1].action,
         Some(Action {
             command: "row".into(),
-            input: Some("users/2".into())
+            input: Some("users/2".into()),
+            ask: None,
+            only_shows: true,
         })
     );
     let Outcome::Show(row) = run("row", "users/2").unwrap() else {
@@ -867,6 +885,230 @@ fn a_plugin_reads_what_its_settings_are_set_to() {
     );
 }
 
+// -- clew:plugin 0.5: panels side by side, and blocks for numbers -----------------
+
+/// A page of panels comes as its plugin wrote it: what heads it, its rows
+/// and their columns, and each block for numbers with all it was given.
+#[test]
+fn a_page_of_panels_comes_as_it_was_written() {
+    use clew_plugin::runtime::{Shape, all_blocks};
+    let runtime = Runtime::new(None).unwrap();
+    let loaded = views(&runtime);
+    let host = Arc::new(FakeHost::default());
+    let run = |command: &str| loaded.run(host.clone(), command, &at(None, None), quick());
+    let Outcome::Show(view) = run("board").unwrap() else {
+        panic!("not a view")
+    };
+    assert_eq!(
+        (view.title.as_str(), view.note.as_str()),
+        ("Moutai", "600519.SH, Liquor")
+    );
+    let [Block::Index(search)] = &view.blocks[..] else {
+        panic!("{:?}", view.blocks)
+    };
+    assert_eq!(
+        (search.prompt.as_str(), search.items.len()),
+        ("Search Stocks", 2)
+    );
+    let board = view.board.as_ref().expect("has one");
+    assert_eq!(board.rows[3].columns[0].panels[0].search, "Search Movers");
+    let choices: Vec<(&str, bool)> = board
+        .choices
+        .iter()
+        .map(|c| (c.title.as_str(), c.chosen))
+        .collect();
+    assert_eq!(choices, [("Day", true), ("Week", false)]);
+    let tools: Vec<(&str, bool, bool)> = board
+        .tools
+        .iter()
+        .map(|t| (t.icon.as_str(), t.on, t.ready))
+        .collect();
+    assert_eq!(tools, [("star", true, true), ("next", false, false)]);
+    let shape: Vec<(u32, Vec<usize>)> = board
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                row.tall,
+                row.columns.iter().map(|c| c.panels.len()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (0, vec![1]),
+            (420, vec![1, 2]),
+            (0, vec![1]),
+            (0, vec![1]),
+            (0, vec![1])
+        ]
+    );
+    let blocks: Vec<&Block> = all_blocks(&view).skip(1).collect();
+    let [
+        Block::Figure(figure),
+        Block::Plot(plot),
+        Block::Profile(profile),
+        Block::Ranges(ranges),
+        Block::Tiles(tiles),
+        Block::Table(table),
+        Block::Empty(empty),
+    ] = blocks.as_slice()
+    else {
+        panic!("{blocks:?}")
+    };
+    assert_eq!(
+        (figure.ink, figure.facts[1].ink),
+        (Some(Ink::Green), Some(Ink::Red))
+    );
+    let price = &plot.panes[0];
+    assert_eq!(
+        (price.share, price.rules[0].title.as_str()),
+        (3, "Limit Up")
+    );
+    let candles = &price.series[0];
+    assert_eq!(
+        (candles.shape, candles.ink, candles.falling),
+        (Shape::Candles, Ink::Red, Ink::Green)
+    );
+    assert_eq!((candles.opens[2], candles.values[2]), (12.5, 12.0));
+    assert!(price.series[1].values[0].is_nan());
+    assert_eq!((candles.joined, price.series[1].joined), (false, true));
+    assert_eq!(
+        plot.panes[1].series[0].inks,
+        [Ink::Red, Ink::Red, Ink::Green]
+    );
+    assert_eq!((plot.marks[0].at, plot.span), (1, 1));
+    assert_eq!(profile.steps.len(), 2);
+    assert_eq!((ranges[0].low.as_str(), ranges[0].at), ("10.0", 0.25));
+    assert_eq!((tiles.groups.len(), tiles.tall), (1, 200));
+    assert_eq!(tiles.tiles[1].action.as_ref().unwrap().command, "say");
+    assert_eq!(table.sorted, Some(2));
+    let cells = &table.rows[0].cells;
+    assert_eq!((cells[0].look, cells[1].trend.len()), (Look::Strong, 3));
+    assert_eq!((cells[2].bar, cells[2].number), (Some(-0.4), Some(-4.0)));
+    assert_eq!(
+        table.rows[1].link.as_deref(),
+        Some("https://example.com/moutai")
+    );
+    assert_eq!(empty.icon.as_deref(), Some("news"));
+}
+
+/// A plugin is told what language to write in, and knows the time.
+#[test]
+fn a_plugin_knows_the_language_and_the_time() {
+    let runtime = Runtime::new(None).unwrap();
+    let loaded = views(&runtime);
+    let host = Arc::new(FakeHost::default());
+    let run = |command: &str| loaded.run(host.clone(), command, &at(None, None), quick());
+    assert_eq!(run("language").unwrap(), Outcome::Say(host.language()));
+    let Outcome::Say(said) = run("clock").unwrap() else {
+        panic!()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(said.parse::<u64>().unwrap().abs_diff(now) < 60, "{said}");
+}
+
+// -- clew:plugin 0.4, as Clew 0.11 to 0.13 built plugins for it ------------------
+
+/// A plugin built for 0.4 runs as it did: its cells drawn as they say, its
+/// icons, stats, chart and diagram, and what it connects to by the same
+/// rule; what came later is not there.
+#[test]
+fn plugins_built_for_0_4_run_as_they_did() {
+    use clew_plugin::runtime::Action;
+    let data = data("api-0-4");
+    let runtime = Runtime::new(Some(data.to_path_buf())).unwrap();
+    let (bytes, inspected) = fixture("api-0.4/views");
+    assert_eq!(inspected.api, clew_plugin::inspect::Api::V0_4);
+    assert!(inspected.exports.iter().all(|e| e.ends_with("@0.4.0")));
+    assert!(
+        runtime.load(&bytes, &inspected, 0).is_err(),
+        "not without read"
+    );
+    let loaded = runtime.load(&bytes, &inspected, READ).unwrap();
+    let host = Arc::new(FakeHost {
+        set: vec![("limit", SettingValue::Number(7))],
+        ..Default::default()
+    });
+    let run = |command: &str| {
+        loaded.run(
+            host.clone(),
+            command,
+            &at(Some("src/main.rs"), Some(2)),
+            quick(),
+        )
+    };
+    assert_eq!(
+        run("read").unwrap(),
+        Outcome::Say("src/main.rs has 3 lines, 2 files in demo".into())
+    );
+    assert_eq!(run("store").unwrap(), Outcome::Say("run 1".into()));
+    assert!(matches!(run("settings").unwrap(), Outcome::Say(said) if said.contains("7 rows")));
+    let Outcome::Show(view) = run("all-blocks").unwrap() else {
+        panic!("not a view");
+    };
+    assert!(view.board.is_none() && view.note.is_empty());
+    assert_eq!(view.blocks.len(), 11);
+    let Block::Items(items) = &view.blocks[3] else {
+        panic!("{:?}", view.blocks)
+    };
+    assert_eq!(items[0].tag_icon.as_deref(), Some("globe"));
+    assert_eq!((items[0].ink, items[0].words.as_str()), (None, ""));
+    let Block::Table(table) = &view.blocks[5] else {
+        panic!("{:?}", view.blocks)
+    };
+    let looks: Vec<Look> = table.rows[1..]
+        .iter()
+        .flat_map(|r| r.cells.iter().map(|c| c.look))
+        .collect();
+    assert_eq!(looks, [Look::Plain, Look::Icon, Look::Tag, Look::Quiet]);
+    assert!(matches!(&view.blocks[8], Block::Chart(c) if c.bars.len() == 2));
+    assert!(matches!(&view.blocks[9], Block::Diagram(d) if d.cards.len() == 3));
+    assert!(matches!(&view.blocks[10], Block::Stats(s) if s.len() == 2));
+    let view = loaded
+        .view(host.clone(), "tables", Some("src/main.rs"), quick())
+        .unwrap();
+    let Block::Tree(rows) = &view.blocks[1] else {
+        panic!("{:?}", view.blocks)
+    };
+    let action = Action {
+        command: "table".into(),
+        input: Some("users".into()),
+        ask: None,
+        only_shows: false,
+    };
+    assert_eq!(rows[1].action, Some(action));
+    let graph = loaded.graph(host.clone(), "pair", Limits::GRAPH).unwrap();
+    assert_eq!((graph.nodes.len(), graph.edges.len()), (2, 1));
+
+    let (bytes, git) = fixture("api-0.4/git-log");
+    assert_eq!(git.needs, GIT);
+    let loaded = runtime.load(&bytes, &git, GIT).unwrap();
+    assert_eq!(
+        loaded
+            .run(host.clone(), "latest", &at(None, None), quick())
+            .unwrap(),
+        Outcome::Say("First by Ada".into())
+    );
+
+    let (bytes, service) = fixture("api-0.4/service");
+    assert!(
+        runtime.load(&bytes, &service, 0).is_err(),
+        "not without network"
+    );
+    let loaded = runtime.load(&bytes, &service, service.needs).unwrap();
+    assert_eq!(
+        loaded
+            .run(host, "connect", &at(None, None), quick())
+            .unwrap(),
+        Outcome::Say("not connected".into())
+    );
+}
+
 // -- clew:plugin 0.3, as Clew 0.10 built plugins for it --------------------------
 
 /// A plugin built for 0.3 runs as it did: its permissions by the same rule,
@@ -928,6 +1170,8 @@ fn plugins_built_for_0_3_run_as_they_did() {
     let action = Action {
         command: "table".into(),
         input: Some("users".into()),
+        ask: None,
+        only_shows: false,
     };
     assert_eq!(rows[1].action, Some(action));
     let graph = loaded.graph(host.clone(), "pair", Limits::GRAPH).unwrap();
@@ -990,7 +1234,9 @@ fn plugins_built_for_0_2_run_as_they_did() {
         rows[1].action,
         Some(Action {
             command: "table".into(),
-            input: Some("users".into())
+            input: Some("users".into()),
+            ask: None,
+            only_shows: false,
         })
     );
     let graph = loaded.graph(host.clone(), "pair", Limits::GRAPH).unwrap();

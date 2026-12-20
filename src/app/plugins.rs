@@ -20,9 +20,14 @@ use clew_plugin::{Inspected, Manifest};
 
 pub(crate) mod connecting;
 mod keys;
+mod pages;
+mod presses;
 mod registry;
 mod settings;
 mod side;
+pub use pages::PageTrail;
+use presses::Goes;
+pub(crate) use presses::{Press, Presses};
 pub(crate) use registry::{Offer, Registry};
 pub(crate) use settings::{Page, typed_value};
 pub(crate) use side::{RowPress, SideStatus, view_title};
@@ -226,6 +231,24 @@ pub struct Again {
     /// Run by a row's action: its command need not be one `plugin.toml`
     /// lists.
     pub(crate) row: bool,
+    /// It only shows something, and changes nothing (its action says so):
+    /// it may be let go for what is pressed after it (`presses`).
+    pub(crate) shows: bool,
+}
+
+/// A run that ended, for what comes of it.
+struct Done {
+    id: String,
+    /// Its plugin's name.
+    name: String,
+    title: String,
+    again: Again,
+    /// The copy that ran is the one installed.
+    current: bool,
+    /// Where the page it gave back goes.
+    goes: Goes,
+    /// It waited for one that failed ([`Presses::after_failure`]).
+    after_failure: bool,
 }
 
 /// Where a command run from the code's right-click menu was asked: the
@@ -326,7 +349,8 @@ impl PluginMap {
     }
 }
 
-/// A number no other plugin graph build of this process has.
+/// A number no other build of a plugin's graph or view, and no other page,
+/// of this process has.
 fn next_build() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -416,17 +440,28 @@ pub enum SettingsSpot {
 }
 
 /// A command asking for a line of text before it runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Prompt {
-    pub(crate) id: String,
-    pub(crate) command: String,
+    /// What is run with what is typed. For a part of a plugin's page or
+    /// view, what its command is given before that is its input.
+    pub(crate) press: Press,
     /// The command's title, as the prompt says it.
     pub(crate) title: String,
     /// What it asks for.
     pub(crate) asks: String,
     pub(crate) text: String,
-    /// Asked from the code's menu, at this line.
-    pub(crate) at: Option<Spot>,
+}
+
+/// A part of a plugin's page that is pressed and is no row of a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pressed {
+    /// A choice, by its place: the page's own (`None`), or of one of its
+    /// panels, by its place among them all.
+    Choice(Option<usize>, usize),
+    /// Likewise a tool.
+    Tool(Option<usize>, usize),
+    /// A panel itself.
+    Panel(usize),
 }
 
 /// Something asked before it is done, in one question.
@@ -475,7 +510,8 @@ pub struct PluginPage {
     /// The plugin's name, heading the page.
     pub(crate) plugin: String,
     pub(crate) view: View,
-    /// Each Markdown block parsed, by its place in the view.
+    /// Each Markdown block parsed, by its place in the view
+    /// (`clew_plugin::runtime::all_blocks`).
     pub(crate) markdown: HashMap<usize, Vec<iced::widget::markdown::Item>>,
     /// Each code block coloured, by its place in the view.
     pub(crate) code: HashMap<usize, Vec<crate::highlight::HlLine>>,
@@ -485,6 +521,33 @@ pub struct PluginPage {
     /// from a row opened, it may be stale, and running it again meant the
     /// palette and the question typed anew.
     pub(crate) again: Option<Again>,
+    /// The tables the reader put in another order, by their place in the
+    /// view: by which column, and their rows in it.
+    pub(crate) sorts: HashMap<usize, (crate::ui::TableSort, Vec<usize>)>,
+    /// How much of a plot the reader chose to see, by its place there: which
+    /// of its spans.
+    pub(crate) spans: HashMap<usize, usize>,
+    /// The search at its head, where it has one (`ui::pagesearch`).
+    pub(crate) search: PageSearch,
+    /// What is typed in the searches of its panels, by each panel's place
+    /// among them all.
+    pub(crate) narrowed: HashMap<usize, String>,
+    /// How far down it was when something on it was pressed, to come back
+    /// to (`PageTrail`).
+    pub(crate) down: f32,
+    /// Which page it is, among all there were: no other has it, but the same
+    /// page shown anew.
+    pub(crate) serial: u64,
+}
+
+/// What is typed in the search of a plugin's page, and what it finds.
+#[derive(Debug, Clone, Default)]
+pub struct PageSearch {
+    pub(crate) typed: String,
+    /// The rows of the page's index found, nearest first.
+    pub(crate) found: Vec<usize>,
+    /// The one the keys are on, by its place among those.
+    pub(crate) at: usize,
 }
 
 impl PluginPage {
@@ -503,7 +566,7 @@ impl PluginPage {
         let mut markdown = HashMap::new();
         let mut code = HashMap::new();
         let mut diagrams = HashMap::new();
-        for (i, block) in view.blocks.iter().enumerate() {
+        for (i, block) in clew_plugin::runtime::all_blocks(&view).enumerate() {
             match block {
                 Block::Text(text) => {
                     markdown.insert(i, iced::widget::markdown::parse(text).collect());
@@ -529,6 +592,118 @@ impl PluginPage {
             code,
             diagrams,
             again: None,
+            sorts: HashMap::new(),
+            spans: HashMap::new(),
+            search: PageSearch::default(),
+            narrowed: HashMap::new(),
+            down: 0.0,
+            serial: next_build(),
+        }
+    }
+
+    /// `typed` in the search at its head.
+    pub(crate) fn search(&mut self, typed: String) {
+        let index = crate::ui::pagesearch::index_of(self);
+        let found = index.map(|(_, index)| crate::ui::pagesearch::found(index, &typed));
+        self.search = PageSearch {
+            typed,
+            found: found.unwrap_or_default(),
+            at: 0,
+        };
+    }
+
+    /// Which of `plot`'s spans is shown, the page's block `block`.
+    pub(crate) fn span_of(&self, block: usize, plot: &clew_plugin::runtime::Plot) -> usize {
+        let chosen = self.spans.get(&block).copied();
+        let chosen = chosen.filter(|n| *n < plot.spans.len());
+        chosen.unwrap_or(plot.span as usize)
+    }
+
+    /// Put table `block`'s rows in the order of `column`: the largest first
+    /// of numbers, the first letter of words; and, where they are in it, the
+    /// other way round.
+    pub(crate) fn sort(&mut self, block: usize, column: usize) {
+        let mut all = clew_plugin::runtime::all_blocks(&self.view);
+        let Some(clew_plugin::runtime::Block::Table(table)) = all.nth(block) else {
+            return;
+        };
+        let now = self.sorts.get(&block).map(|(sort, _)| *sort);
+        let now = now.or_else(|| crate::ui::given_order(table));
+        let down = match now {
+            Some(sort) if sort.column == column => !sort.down,
+            _ => crate::ui::begins_down(table, column),
+        };
+        let sort = crate::ui::TableSort { column, down };
+        let rows = crate::ui::table_order(table, sort);
+        drop(all);
+        self.sorts.insert(block, (sort, rows));
+    }
+
+    /// Whether this is the page `before` is, or another part of it: of the
+    /// same plugin, under the same title.
+    fn is_titled_as(&self, before: &PluginPage) -> bool {
+        self.id == before.id && self.view.title == before.view.title
+    }
+
+    /// Whether this is another part of the page `before` is: another of the
+    /// choices at its head is chosen, and other panels are under it. (A day
+    /// and a week of the same panels are one part.)
+    fn is_another_part(&self, before: &PluginPage) -> bool {
+        let chosen = |page: &PluginPage| {
+            let mut choices = page.view.board.iter().flat_map(|board| &board.choices);
+            choices.position(|choice| choice.chosen)
+        };
+        let now = side::panels(&self.view).map(|panel| &panel.title);
+        let then = side::panels(&before.view).map(|panel| &panel.title);
+        chosen(self) != chosen(before) && !now.eq(then)
+    }
+
+    /// What the reader chose on `before`, the same page as it was shown
+    /// last, kept on this one where it is still there to choose: how much of
+    /// a plot is seen, and what is typed in a panel's search; and, with
+    /// `rows`, the order of a table under the same headings.
+    fn keep_choices(&mut self, before: &PluginPage, rows: bool) {
+        use clew_plugin::runtime::{Block, all_blocks};
+        let was: Vec<&Block> = match self.is_another_part(before) {
+            true => Vec::new(),
+            false => all_blocks(&before.view).collect(),
+        };
+        let mut spans = HashMap::new();
+        let mut sorts = HashMap::new();
+        for (at, block) in all_blocks(&self.view).enumerate() {
+            match (block, was.get(at)) {
+                (Block::Plot(now), Some(Block::Plot(then))) if now.spans == then.spans => {
+                    if let Some(span) = before.spans.get(&at) {
+                        spans.insert(at, *span);
+                    }
+                }
+                (Block::Table(now), Some(Block::Table(then)))
+                    if rows && now.columns == then.columns =>
+                {
+                    if let Some((sort, _)) = before.sorts.get(&at) {
+                        sorts.insert(at, (*sort, crate::ui::table_order(now, *sort)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.spans = spans;
+        self.sorts = sorts;
+        // With the panel it was typed in, wherever on the page that is now.
+        for (n, typed) in &before.narrowed {
+            let same = side::panels(&before.view).nth(*n).and_then(|was| {
+                let same = |now: &clew_plugin::runtime::Panel| {
+                    now.title == was.title && now.search == was.search
+                };
+                side::panels(&self.view).position(same)
+            });
+            if let Some(at) = same {
+                self.narrowed.insert(at, typed.clone());
+            }
+        }
+        // Being typed while the page was on its way.
+        if !before.search.typed.is_empty() {
+            self.search(before.search.typed.clone());
         }
     }
 }
@@ -545,6 +720,8 @@ pub struct Plugins {
     pub(crate) running: Option<String>,
     /// That command as it was run: a page's ↻ turns only for its own run.
     pub(crate) running_again: Option<Again>,
+    /// Where it was pressed, and what was pressed since and waits for it.
+    pub(crate) presses: Presses,
     /// Counts the services asked whether they take a token, to know an
     /// answer to the last asking from one before it.
     connects: u64,
@@ -946,6 +1123,31 @@ pub enum PluginMsg {
         block: usize,
         row: usize,
     },
+    /// A choice, a tool or a panel of the page shown was pressed: run the
+    /// command its action names.
+    Press(Pressed),
+    /// The heading of column `column` of the page's table `block`.
+    Sort {
+        block: usize,
+        column: usize,
+    },
+    /// Show this much of the page's plot `block`: which of its spans.
+    Span {
+        block: usize,
+        span: usize,
+    },
+    /// How far down the page shown is, as something on it was pressed.
+    PageDown(f32),
+    /// Show the page before the one shown, or after it (`true`).
+    StepPages(bool),
+    /// What is typed in the search at the page's head.
+    PageSearch(String),
+    /// The row after the one the keys are on there (`true`), or before it.
+    PageSearchStep(bool),
+    /// Go to one of the rows it found, or to the one the keys are on.
+    PageSearchGo(Option<usize>),
+    /// What is typed in the search of a panel of the page, by its place.
+    PanelSearch(usize, String),
     /// Show a plugin's view in the sidebar (its row of More Views, the
     /// palette).
     ShowSide(SideRef),
@@ -955,6 +1157,11 @@ pub enum PluginMsg {
     SideOpen {
         block: usize,
         row: usize,
+    },
+    /// The heading of column `column` of its table `block`.
+    SideSort {
+        block: usize,
+        column: usize,
     },
     /// A sidebar view's build ended: the view, the files and the copy of
     /// the plugin it was asked for.
@@ -2209,6 +2416,20 @@ impl App {
         }
     }
 
+    /// Run command `command` of plugin `id`, which its `plugin.toml` lists;
+    /// `at`: from the code's menu, at this line.
+    fn run_command(&mut self, id: String, command: String, at: Option<Spot>) -> Task<Message> {
+        self.run_again(Again {
+            id,
+            command,
+            input: None,
+            at,
+            context: None,
+            row: false,
+            shows: false,
+        })
+    }
+
     /// Where a command is run from: the file shown, the caret, the selection.
     pub(crate) fn invocation(&self, input: Option<String>, at: Option<Spot>) -> Invocation {
         // From the menu: the pane and line clicked. Otherwise the code
@@ -2231,23 +2452,18 @@ impl App {
         }
     }
 
-    /// Run plugin `id`'s command `command`, asking first for what it asks.
-    fn run_plugin(
-        &mut self,
-        id: &str,
-        command: &str,
-        input: Option<String>,
-        at: Option<Spot>,
-        context: Option<Invocation>,
-        row: bool,
-    ) -> Task<Message> {
+    /// The plugin of `run` and what the run goes by, where nothing is in its
+    /// way; else what is, said. Looked at before anything is asked for it,
+    /// too: what was typed for a run that could not start was lost.
+    fn able_to_run(&mut self, run: &Again) -> Option<(Installed, String)> {
+        let id = &run.id;
         // Turned off (here, or in another window as a page or a failed run
         // was left to run again): said so, with its row, where it is turned
         // on again — not a line in passing with nowhere to go.
         if let Some(off) = self.plugins.get(id).filter(|p| !p.record.enabled).cloned() {
             let title = off
                 .manifest
-                .command(command)
+                .command(&run.command)
                 .map(|cmd| command_label(&off, cmd))
                 .unwrap_or_else(|| off.name());
             let subject = title.clone();
@@ -2262,47 +2478,64 @@ impl App {
                 None,
                 FailureOf::PluginRun,
             );
-            self.failure_in(Some(subject), Some(SettingsSpot::Plugin(id.to_string())));
-            return Task::none();
+            self.failure_in(Some(subject), Some(SettingsSpot::Plugin(id.clone())));
+            return None;
         }
         let Some(plugin) = self.plugins.get(id).cloned() else {
             self.status = tr!("That plugin is not installed").into();
-            return Task::none();
+            return None;
         };
-        let cmd = plugin.manifest.command(command).cloned();
+        let cmd = plugin.manifest.command(&run.command);
         // A command plugin.toml does not list is one only a row's action
         // runs (given what the row gives it), or such a run made again.
         // Asked for any other way — a palette row, or the Run Again of a
         // page, of a build since replaced by one without it — it is not
         // a command the plugin has.
-        if cmd.is_none() && !row {
+        if cmd.is_none() && !run.row {
             self.status = tr!("{plugin} has no such command", plugin = plugin.name());
-            return Task::none();
+            return None;
         }
         // Named with its plugin: two plugins' "List" are told apart on the
         // status line, the prompt and the page. One no list names is its
         // plugin's, by its name.
-        let title = match &cmd {
+        let title = match cmd {
             Some(cmd) => command_label(&plugin, cmd),
             None => plugin.name(),
         };
-        // What would stop the run, said before the user types for it.
-        if let Some(running) = &self.plugins.running {
+        // One pressed on its plugin's page or view while another command of
+        // it runs waits for that one's end (`presses`).
+        let under_way = self.plugins.running_again.as_ref();
+        let waits = run.row
+            && under_way.is_some_and(|other| other.id == *id)
+            && self.plugins.presses.has_room_for(run);
+        if let Some(running) = self.plugins.running.as_ref().filter(|_| !waits) {
             self.status = tr!("{command} is still running", command = running.clone());
-            return Task::none();
+            return None;
         }
         if self.proj.project.is_none() {
             self.status = tr!("Open a project to run {command}", command = title);
+            return None;
+        }
+        Some((plugin, title))
+    }
+
+    /// Run `press`, asking first for what its command asks; or, while another
+    /// command of its plugin runs, as that one ends.
+    fn run_plugin(&mut self, press: Press) -> Task<Message> {
+        let Some((plugin, title)) = self.able_to_run(&press.run) else {
+            return Task::none();
+        };
+        if self.plugins.running.is_some() {
+            self.wait_in_line(press);
             return Task::none();
         }
-        if let (Some(asks), None) = (cmd.as_ref().and_then(|c| c.input.as_ref()), &input) {
+        let cmd = plugin.manifest.command(&press.run.command);
+        if let (Some(asks), None) = (cmd.and_then(|c| c.input.as_ref()), &press.run.input) {
             self.plugins.prompt = Some(Prompt {
-                id: id.to_string(),
-                command: command.to_string(),
+                press,
                 title,
                 asks: asks.clone(),
                 text: String::new(),
-                at,
             });
             return iced::widget::operation::focus(crate::ui::plugin_prompt_id());
         }
@@ -2326,20 +2559,17 @@ impl App {
         };
         // Run again on what it was first run on: the file a row opened
         // since is not what the page was about.
-        let invocation = match context {
+        let Press { run, on } = press;
+        let invocation = match run.context {
             Some(context) => Invocation {
-                input: input.clone(),
+                input: run.input.clone(),
                 ..context
             },
-            None => self.invocation(input.clone(), at),
+            None => self.invocation(run.input.clone(), run.at),
         };
         let again = Again {
-            id: id.to_string(),
-            command: command.to_string(),
-            input,
-            at,
             context: Some(invocation.clone()),
-            row,
+            ..run
         };
         let fingerprint = plugin.record.fingerprint.clone();
         let loaded = self.plugins.loaded.get(&plugin.record.fingerprint).cloned();
@@ -2350,18 +2580,22 @@ impl App {
         // else was said, and could not be stopped.
         self.plugins.running = Some(title.clone());
         self.plugins.running_again = Some(again.clone());
+        self.plugins.presses.on = on;
+        self.plugins.presses.let_go = false;
+        self.plugins.presses.after_failure = false;
         // What was said before ("… was stopped") does not stand beside
         // the new run's chip, saying the opposite.
         self.status.clear();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.plugins.stop = Some(stop.clone());
         let stamp = self.stamp();
-        let id = id.to_string();
-        let command = command.to_string();
+        let id = again.id.clone();
+        let command = again.command.clone();
         let record = plugin.record.clone();
         let done_id = id.clone();
         let done_title = title.clone();
-        Task::perform(
+        let down = self.note_how_far_down();
+        let run = Task::perform(
             async move {
                 let handle = tokio::runtime::Handle::current();
                 tokio::task::spawn_blocking(move || {
@@ -2414,19 +2648,16 @@ impl App {
                     ran: Arc::new(std::sync::Mutex::new(Some(ran))),
                 })
             },
-        )
+        );
+        Task::batch([down, run])
     }
 
     /// Run again what `again` says was run.
     pub(crate) fn run_again(&mut self, again: Again) -> Task<Message> {
-        self.run_plugin(
-            &again.id,
-            &again.command,
-            again.input,
-            again.at,
-            again.context,
-            again.row,
-        )
+        self.run_plugin(Press {
+            run: again,
+            on: None,
+        })
     }
 
     /// A run's end: show what it gave back, and where a service it asked
@@ -2446,29 +2677,40 @@ impl App {
             .get(&id)
             .is_some_and(|p| p.record.fingerprint == fingerprint);
         let answered = self.plugins.just_connected.take().as_ref() == Some(&again);
+        let wanted = !self.plugins.presses.let_go;
         let asked = ran.log.iter().rev().find_map(|event| match event {
-            HostEvent::Connect(connection) if current && !answered => Some(connection.clone()),
+            HostEvent::Connect(connection) if current && !answered && wanted => {
+                Some(connection.clone())
+            }
             _ => None,
         });
         // Done where it only asked for that: Settings is its answer.
         let nothing = matches!(ran.outcome, Ok(Outcome::Nothing));
         let only_asked = asked.is_some() && nothing;
+        let failed =
+            wanted && matches!(&ran.outcome, Err(why) if !matches!(why, Failure::Plugin(_)));
         let said = self.status.clone();
         let shown = self.show_plugin_ran(id.clone(), title, again.clone(), fingerprint, ran);
-        let Some(connection) = asked else {
+        let more = match asked {
+            Some(connection) => {
+                if only_asked {
+                    self.status = said;
+                }
+                self.ask_to_connect(&id, connection, again)
+            }
             // A row that does no more than have a service connected (its
             // token replaced): what it stands on is shown by the new one.
-            let page = self.proj.plugin_page.as_ref();
-            let page = page.filter(|page| answered && nothing && page.id == id);
-            return match page.and_then(|page| page.again.clone()) {
-                Some(again) => Task::batch([shown, self.run_again(again)]),
-                None => shown,
-            };
+            None => {
+                let page = self.proj.plugin_page.as_ref();
+                let page = page.filter(|page| answered && nothing && page.id == id);
+                let run = page.and_then(|page| Some((page.again.clone()?, page.serial)));
+                match run {
+                    Some((run, on)) => self.run_plugin(Press { run, on: Some(on) }),
+                    None => Task::none(),
+                }
+            }
         };
-        if only_asked {
-            self.status = said;
-        }
-        Task::batch([shown, self.ask_to_connect(&id, connection, again)])
+        Task::batch([shown, more, self.run_next(failed)])
     }
 
     /// [`App::on_plugin_ran`], but for a service asked for.
@@ -2480,6 +2722,9 @@ impl App {
         fingerprint: String,
         ran: Ran,
     ) -> Task<Message> {
+        let goes = self.plugins.presses.goes(self.page_shown());
+        let after_failure = self.plugins.presses.after_failure;
+        let let_go = self.plugins.presses.let_go;
         self.plugins.running = None;
         self.plugins.running_again = None;
         self.plugins.progress = None;
@@ -2502,6 +2747,7 @@ impl App {
         // headed by no name), nor counted against a plugin that is gone.
         let Some(name) = self.plugins.get(&id).map(Installed::name) else {
             self.plugins.log.remove(&id);
+            self.plugins.presses.waiting.clear();
             // What it saved while it ran went after its removal had taken
             // its store: a later install of the same id found it.
             removed_store_of(&id);
@@ -2519,9 +2765,43 @@ impl App {
             };
             return Task::none();
         };
+        // Let go: what is wanted now is something else. (It only showed
+        // something: nothing else of it is missed.)
+        if let_go {
+            if let Err(why) = &ran.outcome
+                && current
+                && !matches!(why, Failure::Plugin(_) | Failure::Stopped(_))
+            {
+                self.plugins.note(&id, Level::Error, failure_words(why));
+            }
+            return Task::none();
+        }
+        let done = Done {
+            id,
+            name,
+            title,
+            again,
+            current,
+            goes,
+            after_failure,
+        };
+        self.show_outcome(done, ran.outcome)
+    }
+
+    /// What a run gave back: shown, opened or said.
+    fn show_outcome(&mut self, done: Done, outcome: Result<Outcome, Failure>) -> Task<Message> {
+        let Done {
+            id,
+            name,
+            title,
+            again,
+            current,
+            goes,
+            after_failure,
+        } = done;
         // Stopped by the user: what it did so far is in its log; it did
         // not fail, and what it gave back is not shown.
-        if matches!(&ran.outcome, Err(Failure::Stopped(why)) if why == clew_plugin::runtime::STOPPED_BY_USER)
+        if matches!(&outcome, Err(Failure::Stopped(why)) if why == clew_plugin::runtime::STOPPED_BY_USER)
         {
             self.status = tr!("{command} was stopped", command = title);
             return Task::none();
@@ -2529,7 +2809,7 @@ impl App {
         // Not run at all: turned off, removed or replaced since this window
         // read the list (in another copy of Clew). The list is read again;
         // nothing failed, and there is nothing to try again.
-        if let Err(failure) = &ran.outcome
+        if let Err(failure) = &outcome
             && is_withdrawn(failure)
         {
             // The list read again first: what this window kept of the copy
@@ -2596,7 +2876,7 @@ impl App {
         // of a build replaced while it ran is gone with it: said as that,
         // below; the new copy is not damaged.)
         if current
-            && matches!(&ran.outcome, Err(Failure::Stopped(why)) if why == clew_plugin::store::CHANGED)
+            && matches!(&outcome, Err(Failure::Stopped(why)) if why == clew_plugin::store::CHANGED)
         {
             self.plugins.failed.remove(&id);
             self.plugins.damaged.insert(id.clone());
@@ -2623,7 +2903,7 @@ impl App {
         }
         // A failure of the copy replaced is not the new build's: the run is
         // offered again, on the new build, and nothing is marked failing.
-        if !current && !matches!(ran.outcome, Ok(_) | Err(Failure::Plugin(_))) {
+        if !current && !matches!(outcome, Ok(_) | Err(Failure::Plugin(_))) {
             self.say_failure_again(
                 move || {
                     tr!(
@@ -2642,9 +2922,13 @@ impl App {
         // again (which failed the same way) and "It is not working".
         if !current {
             // An answer of the copy replaced says nothing of the new one.
-        } else if matches!(ran.outcome, Ok(_) | Err(Failure::Plugin(_))) {
-            self.forget_run_failure_of(&id);
-            self.plugins.failed.remove(&id);
+        } else if matches!(outcome, Ok(_) | Err(Failure::Plugin(_))) {
+            // One that it waited for failed a moment ago: that is not what
+            // this says anything of, and was not read yet.
+            if !after_failure {
+                self.forget_run_failure_of(&id);
+                self.plugins.failed.remove(&id);
+            }
             // Its copy was read and ran: not damaged (a read that failed
             // once, or a copy installed again meanwhile).
             self.plugins.damaged.remove(&id);
@@ -2661,26 +2945,54 @@ impl App {
             .plugin_page
             .as_ref()
             .is_some_and(|page| page.again.as_ref() == Some(&again));
-        match ran.outcome {
+        match outcome {
             Ok(Outcome::Show(view)) => {
                 // The same page again (its ↻, or a row that changed what
                 // it lists) stays where it was read to; another page — a
-                // row's next one — begins at its top.
-                let same = self
-                    .proj
-                    .plugin_page
-                    .as_ref()
-                    .is_some_and(|page| page.id == id && page.view.title == view.title);
+                // row's next one — begins at its top, and so does another
+                // part of one: picked at its head while its tenth row was
+                // read, it was opened in its middle.
                 let mut page = PluginPage::new(id, name, view);
                 page.again = Some(again);
+                if let Goes::Kept(on) = goes {
+                    self.renew_page(on, page);
+                    return Task::none();
+                }
+                let before = match self.proj.plugin_page.take() {
+                    Some(before) if page.is_titled_as(&before) => Some(before),
+                    // Come to from another page: Back is to that one.
+                    Some(before) => {
+                        self.proj.page_trail.left(before);
+                        None
+                    }
+                    None => {
+                        self.proj.page_trail = PageTrail::default();
+                        None
+                    }
+                };
+                let stays = before
+                    .as_ref()
+                    .is_some_and(|before| !page.is_another_part(before));
+                if let Some(before) = before {
+                    page.keep_choices(&before, its_page);
+                    if stays {
+                        page.serial = before.serial;
+                    }
+                }
                 self.show_plugin_page(page);
-                match same {
+                match stays {
                     true => Task::none(),
                     false => iced::widget::operation::snap_to(
                         crate::ui::page_scroll_id(),
                         iced::widget::scrollable::RelativeOffset::START,
                     ),
                 }
+            }
+            // The page it was pressed on was left, or another is on its way:
+            // no file takes the place of that.
+            Ok(Outcome::Open(_)) if goes != Goes::Shown => {
+                self.status = tr!("{command} is done", command = title);
+                Task::none()
             }
             Ok(Outcome::Open(at)) => {
                 let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
@@ -2792,7 +3104,9 @@ impl App {
             {
                 self.proj.last_plugin_page = None;
             }
-            if self.plugins.prompt.as_ref().is_some_and(|p| p.id == id) {
+            self.proj.page_trail.forget(id);
+            let prompt = self.plugins.prompt.as_ref();
+            if prompt.is_some_and(|prompt| prompt.press.run.id == id) {
                 self.plugins.prompt = None;
             }
         }
@@ -2811,9 +3125,11 @@ impl App {
                 level: Level::Info,
                 text: words,
             })],
+            ..View::default()
         };
         let mut said = PluginPage::new(page.id.clone(), page.plugin.clone(), view);
         said.again = page.again.take();
+        said.serial = page.serial;
         *page = said;
     }
 
@@ -3354,9 +3670,7 @@ impl App {
     /// Handle a [`PluginMsg`].
     pub(crate) fn update_plugins(&mut self, message: PluginMsg) -> Task<Message> {
         match message {
-            PluginMsg::Run { id, command } => {
-                self.run_plugin(&id, &command, None, None, None, false)
-            }
+            PluginMsg::Run { id, command } => self.run_command(id, command, None),
             PluginMsg::RunFromMenu { id, command } => {
                 let Some(menu) = self.proj.context_menu.take() else {
                     return Task::none();
@@ -3365,7 +3679,7 @@ impl App {
                     pane: menu.pane,
                     line: menu.line,
                 };
-                self.run_plugin(&id, &command, None, Some(at), None, false)
+                self.run_command(id, command, Some(at))
             }
             // Its chip reads how far it has come as it is drawn.
             PluginMsg::ProgressTick => Task::none(),
@@ -3376,9 +3690,9 @@ impl App {
                 )))
             }
             PluginMsg::StopRun => {
-                if let Some(stop) = &self.plugins.stop {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
+                // And what waits for it: stopped, nothing more is to come.
+                self.plugins.stop_run();
+                self.plugins.presses.waiting.clear();
                 Task::none()
             }
             PluginMsg::PromptEdit(text) => {
@@ -3390,25 +3704,26 @@ impl App {
             PluginMsg::PromptRun => {
                 // Nothing typed is nothing to run on: the question stays,
                 // its field still focused (Run said by voice, or Enter).
-                if self
-                    .plugins
-                    .prompt
-                    .as_ref()
-                    .is_some_and(|p| p.text.trim().is_empty())
-                {
-                    return iced::widget::operation::focus(crate::ui::plugin_prompt_id());
-                }
-                let Some(prompt) = self.plugins.prompt.take() else {
+                let Some(prompt) = &self.plugins.prompt else {
                     return Task::none();
                 };
-                self.run_plugin(
-                    &prompt.id,
-                    &prompt.command,
-                    Some(prompt.text),
-                    prompt.at,
-                    None,
-                    false,
-                )
+                let typed = prompt.text.trim();
+                let mut press = prompt.press.clone();
+                let before = press.run.input.take().filter(|given| !given.is_empty());
+                press.run.input = Some(match before {
+                    _ if !press.run.row => prompt.text.clone(),
+                    None => typed.to_string(),
+                    Some(before) => format!("{before} {typed}"),
+                });
+                // Pressed now, on what is on screen now.
+                press.on = press.on.and(self.page_shown());
+                // Nor does it go where what is in the way is over soon (another
+                // command is still running): what was typed was lost.
+                if typed.is_empty() || self.able_to_run(&press.run).is_none() {
+                    return iced::widget::operation::focus(crate::ui::plugin_prompt_id());
+                }
+                self.plugins.prompt = None;
+                self.run_plugin(press)
             }
             PluginMsg::PromptCancel => {
                 self.plugins.prompt = None;
@@ -3432,7 +3747,13 @@ impl App {
                     false => shown,
                 }
             }
-            PluginMsg::RunAgain(again) => self.run_again(again),
+            PluginMsg::RunAgain(again) => {
+                // The ↻ of the page shown, or a failed run's Try Again.
+                let page = self.proj.plugin_page.as_ref();
+                let its = page.filter(|page| page.again.as_ref() == Some(&again));
+                let on = its.map(|page| page.serial);
+                self.run_plugin(Press { run: again, on })
+            }
             PluginMsg::ShowSide(side) => self.show_side_view(side),
             PluginMsg::SideSearch(text) => {
                 self.side_search = text;
@@ -3449,7 +3770,8 @@ impl App {
                     .and_then(|v| v.page.as_ref())
                     .and_then(|page| App::row_press(&page.view, block, row));
                 match press {
-                    Some(RowPress::Run(action)) => self.run_row_action(&side.plugin, action),
+                    Some(RowPress::Run(action)) => self.run_row_action(&side.plugin, action, None),
+                    Some(RowPress::Link(url)) => self.update(Message::Plugin(PluginMsg::Link(url))),
                     Some(RowPress::Open(at)) => {
                         let Some(root) = self.proj.project.as_ref().map(|p| p.root.clone()) else {
                             return Task::none();
@@ -3531,10 +3853,13 @@ impl App {
                     let Some(id) = self.proj.plugin_page.as_ref().map(|p| p.id.clone()) else {
                         return Task::none();
                     };
-                    return self.run_row_action(&id, action);
+                    return self.run_row_action(&id, action, self.page_shown());
                 }
                 let at = match press {
                     Some(RowPress::Open(at)) => Some(at),
+                    Some(RowPress::Link(url)) => {
+                        return self.update(Message::Plugin(PluginMsg::Link(url)));
+                    }
                     _ => None,
                 };
                 let (Some(at), Some(root)) =
@@ -3552,15 +3877,83 @@ impl App {
                 self.proj.last_plugin_page = page;
                 opened
             }
+            PluginMsg::Press(pressed) => self.press_on_page(pressed),
+            PluginMsg::Sort { block, column } => {
+                if let Some(page) = self.proj.plugin_page.as_mut() {
+                    page.sort(block, column);
+                }
+                Task::none()
+            }
+            PluginMsg::SideSort { block, column } => {
+                let side = self.side_plugin.clone();
+                let view = side.and_then(|side| self.proj.side_views.get_mut(&side));
+                if let Some(page) = view.and_then(|view| view.page.as_mut()) {
+                    page.sort(block, column);
+                }
+                Task::none()
+            }
+            PluginMsg::Span { block, span } => {
+                if let Some(page) = self.proj.plugin_page.as_mut() {
+                    page.spans.insert(block, span);
+                }
+                Task::none()
+            }
+            PluginMsg::PageSearch(typed) => {
+                if let Some(page) = self.proj.plugin_page.as_mut() {
+                    page.search(typed);
+                }
+                Task::none()
+            }
+            PluginMsg::PageSearchStep(down) => {
+                let Some(page) = self.proj.plugin_page.as_mut() else {
+                    return Task::none();
+                };
+                let search = &mut page.search;
+                let last = search.found.len().saturating_sub(1);
+                search.at = match down {
+                    true => (search.at + 1).min(last),
+                    false => search.at.saturating_sub(1),
+                };
+                crate::ui::pagesearch::reveal_found(search.at)
+            }
+            PluginMsg::PageSearchGo(which) => {
+                let Some(page) = self.proj.plugin_page.as_mut() else {
+                    return Task::none();
+                };
+                let at = which.unwrap_or(page.search.at);
+                let index = crate::ui::pagesearch::index_of(page).map(|(block, _)| block);
+                let (Some(block), Some(&row)) = (index, page.search.found.get(at)) else {
+                    return Task::none();
+                };
+                // Found: its list goes, and the keys are the page's again.
+                page.search(String::new());
+                let left = iced::widget::operation::focus(iced::widget::Id::unique());
+                let open = self.update(Message::Plugin(PluginMsg::Open { block, row }));
+                Task::batch([left, open])
+            }
+            PluginMsg::PanelSearch(panel, typed) => {
+                if let Some(page) = self.proj.plugin_page.as_mut() {
+                    page.narrowed.insert(panel, typed);
+                }
+                Task::none()
+            }
             PluginMsg::BackToPage => {
                 if let Some(page) = self.proj.last_plugin_page.take() {
                     self.show_plugin_page(page);
                 }
                 Task::none()
             }
+            PluginMsg::PageDown(down) => {
+                if let Some(page) = self.proj.plugin_page.as_mut() {
+                    page.down = down;
+                }
+                Task::none()
+            }
+            PluginMsg::StepPages(forward) => self.step_pages(forward),
             PluginMsg::ClosePage => {
                 self.proj.plugin_page = None;
                 self.proj.last_plugin_page = None;
+                self.proj.page_trail = PageTrail::default();
                 Task::none()
             }
             PluginMsg::InstallFromFile => {

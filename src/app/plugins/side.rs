@@ -403,7 +403,12 @@ impl App {
         let entry = self.proj.side_views.get_mut(&side).expect("kept above");
         match ran.outcome {
             Ok(view) => {
-                entry.page = Some(PluginPage::new(side.plugin.clone(), name, view));
+                let mut page = PluginPage::new(side.plugin.clone(), name, view);
+                // Built again, its tables are in the order they were put in.
+                if let Some(before) = entry.page.take() {
+                    page.keep_choices(&before, true);
+                }
+                entry.page = Some(page);
                 entry.failed = None;
                 entry.said = None;
                 self.plugins.damaged.remove(&side.plugin);
@@ -436,9 +441,12 @@ impl App {
     /// command it runs, else the place it opens.
     pub(crate) fn row_press(view: &View, block: usize, row: usize) -> Option<RowPress> {
         use clew_plugin::runtime::Block;
-        let (action, at) = match view.blocks.get(block)? {
-            Block::Items(items) => {
+        let mut link = None;
+        let block = clew_plugin::runtime::all_blocks(view).nth(block)?;
+        let (action, at) = match block {
+            Block::Items(items) | Block::Index(clew_plugin::runtime::Index { items, .. }) => {
                 let item = items.get(row)?;
+                link = item.link.clone();
                 (item.action.clone(), item.at.clone())
             }
             Block::Tree(rows) => {
@@ -447,8 +455,10 @@ impl App {
             }
             Block::Table(table) => {
                 let r = table.rows.get(row)?;
+                link = r.link.clone();
                 (r.action.clone(), r.at.clone())
             }
+            Block::Tiles(tiles) => (tiles.tiles.get(row)?.action.clone(), None),
             Block::Stats(stats) => (stats.get(row)?.action.clone(), None),
             Block::Diagram(diagram) => {
                 let card = diagram.cards.get(row)?;
@@ -460,20 +470,83 @@ impl App {
         match (action, at) {
             (Some(action), _) => Some(RowPress::Run(action)),
             (None, Some(at)) => Some(RowPress::Open(at)),
-            (None, None) => None,
+            (None, None) => link.map(RowPress::Link),
         }
     }
 
     /// Run what a row's action names: a command of plugin `id`, given what
-    /// the row gives it — never asked for, whatever the command asks of the
-    /// user in the palette.
+    /// the row gives it — and what the user types, where the action asks for
+    /// it; never asked for what the command asks of the user in the palette.
+    /// `on`: the page it is on ([`PluginPage::serial`]), where it is on one.
     pub(super) fn run_row_action(
         &mut self,
         id: &str,
         action: clew_plugin::runtime::Action,
+        on: Option<u64>,
     ) -> Task<Message> {
-        let input = action.input.unwrap_or_default();
-        self.run_plugin(id, &action.command, Some(input), None, None, true)
+        let run = Again {
+            id: id.to_string(),
+            command: action.command,
+            input: Some(action.input.unwrap_or_default()),
+            at: None,
+            context: None,
+            row: true,
+            shows: action.only_shows,
+        };
+        let press = Press { run, on };
+        let Some(asks) = action.ask else {
+            return self.run_plugin(press);
+        };
+        let Some((plugin, _)) = self.able_to_run(&press.run) else {
+            return Task::none();
+        };
+        self.plugins.prompt = Some(Prompt {
+            press,
+            title: plugin.name(),
+            asks,
+            text: String::new(),
+        });
+        iced::widget::operation::focus(crate::ui::plugin_prompt_id())
+    }
+
+    /// Whether what is on screen is a plugin's page with a search at its
+    /// head: what Find finds in.
+    pub(crate) fn page_search_on_screen(&self) -> bool {
+        let page = self.proj.plugin_page.as_ref();
+        page.is_some_and(|page| crate::ui::pagesearch::index_of(page).is_some())
+            && self.proj.overlay.is_none()
+            && !self.settings.open
+    }
+
+    /// A choice, a tool or a panel of the page shown was pressed.
+    pub(super) fn press_on_page(&mut self, pressed: Pressed) -> Task<Message> {
+        let Some((id, action)) = self.proj.plugin_page.as_ref().and_then(|page| {
+            let action = page_action(&page.view, pressed)?;
+            Some((page.id.clone(), action.clone()))
+        }) else {
+            return Task::none();
+        };
+        self.run_row_action(&id, action, self.page_shown())
+    }
+}
+
+/// The panels of a page showing `view`, as their places are counted.
+pub(super) fn panels(view: &View) -> impl Iterator<Item = &clew_plugin::runtime::Panel> {
+    let rows = view.board.iter().flat_map(|board| &board.rows);
+    let columns = rows.flat_map(|row| &row.columns);
+    columns.flat_map(|column| &column.panels)
+}
+
+/// What pressing `pressed` on a page showing `view` runs.
+fn page_action(view: &View, pressed: Pressed) -> Option<&clew_plugin::runtime::Action> {
+    let board = view.board.as_ref()?;
+    let panel = |n: usize| panels(view).nth(n);
+    match pressed {
+        Pressed::Choice(None, n) => Some(&board.choices.get(n)?.action),
+        Pressed::Choice(Some(at), n) => Some(&panel(at)?.choices.get(n)?.action),
+        Pressed::Tool(None, n) => Some(&board.tools.get(n)?.action),
+        Pressed::Tool(Some(at), n) => Some(&panel(at)?.tools.get(n)?.action),
+        Pressed::Panel(at) => panel(at)?.action.as_ref(),
     }
 }
 
@@ -484,4 +557,6 @@ pub(crate) enum RowPress {
     Run(clew_plugin::runtime::Action),
     /// Open a place in the project.
     Open(clew_plugin::runtime::Location),
+    /// Open a page of the web, once the user has seen its address.
+    Link(String),
 }

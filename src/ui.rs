@@ -100,6 +100,7 @@ pub(crate) use glossary::glossary_home;
 pub(crate) use glossary::time_to_set as glossary_time_to_set;
 mod file_icon;
 pub(crate) use docs_stats::*;
+pub(crate) mod pagesearch;
 mod panels;
 pub(crate) use panels::*;
 mod sidebar;
@@ -112,11 +113,23 @@ pub(crate) use sheet::*;
 mod explain_view;
 pub(crate) use explain_view::*;
 mod connect;
+mod crumbless;
 pub(crate) use connect::*;
 mod graph;
 pub(crate) use graph::*;
 mod archview;
 mod bars;
+// What a plugin's page is made of beside rows: charts, dense tables, and
+// panels side by side.
+mod board;
+mod figure;
+mod grid;
+mod headline;
+pub(crate) use grid::{Sort as TableSort, begins_down, given as given_order, order as table_order};
+mod plot;
+mod pluginboard;
+mod profile;
+mod tiles;
 // The architecture page: a level of the project at a time.
 mod archpage;
 pub(crate) use archpage::{arch_home, arch_shown_zoom, road_home, road_shown_zoom};

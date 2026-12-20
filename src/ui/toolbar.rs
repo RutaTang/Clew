@@ -617,7 +617,7 @@ pub(crate) fn toolbar(app: &App) -> Element<'_, Message> {
             chrome_tip(
                 nav(
                     Glyph::ChevronLeft,
-                    app.proj.history.can_back(),
+                    app.can_step_pages(false) || app.proj.history.can_back(),
                     tr!("Back"),
                     Message::Reading(ReadingMsg::GoBack)
                 ),
@@ -627,7 +627,7 @@ pub(crate) fn toolbar(app: &App) -> Element<'_, Message> {
             chrome_tip(
                 nav(
                     Glyph::ChevronRight,
-                    app.proj.history.can_forward(),
+                    app.can_step_pages(true) || app.proj.history.can_forward(),
                     tr!("Forward"),
                     Message::Reading(ReadingMsg::GoForward)
                 ),
@@ -2696,8 +2696,8 @@ pub(crate) fn menu_action_able(app: &App, action: Action) -> bool {
     match action {
         Action::FakeRun | Action::FakeDebug => app.has_fake_target(),
         Action::SelectAll => super::code_on_screen(app) || super::table_on_screen(app),
-        Action::FindInFile
-        | Action::CopySelection
+        Action::FindInFile => file || app.page_search_on_screen(),
+        Action::CopySelection
         | Action::AddNote
         | Action::GotoLine
         | Action::TraceValue

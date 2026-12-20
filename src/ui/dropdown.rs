@@ -20,6 +20,7 @@ pub(crate) fn dropdown<'a, Message: 'a>(
         anchor: anchor.into(),
         menu,
         offset,
+        least: None,
         dismiss: None,
     }
 }
@@ -28,12 +29,22 @@ pub(crate) struct Dropdown<'a, Message> {
     anchor: Element<'a, Message>,
     menu: Option<Element<'a, Message>>,
     offset: Vector,
+    /// The menu is as wide as what opened it, and this at the least, ending
+    /// where that does ([`Self::under_all`]).
+    least: Option<f32>,
     /// Sent by a press of the pointer away from the menu and what opened
     /// it, while it is open.
     dismiss: Option<Message>,
 }
 
 impl<Message> Dropdown<'_, Message> {
+    /// Its menu as wide as what opens it, and `least` at the least: their
+    /// right edges one line.
+    pub(crate) fn under_all(mut self, least: f32) -> Self {
+        self.least = Some(least);
+        self
+    }
+
     /// Send `message` when the pointer presses away from the open menu
     /// and what opened it.
     pub(crate) fn dismiss(mut self, message: Message) -> Self {
@@ -170,11 +181,13 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Dropdown<'_, Message> 
         );
         let anchor = layout.bounds() + translation;
         let offset = self.offset;
+        let least = self.least;
         let dismiss = self.dismiss.clone();
         let menu = match (self.menu.as_mut(), menu_tree) {
             (Some(menu), Some(tree)) => Some(overlay::Element::new(Box::new(Dropped {
                 anchor,
                 offset,
+                least,
                 menu,
                 tree,
                 dismiss,
@@ -199,6 +212,7 @@ struct Dropped<'a, 'b, Message> {
     /// What opened it, in the window.
     anchor: Rectangle,
     offset: Vector,
+    least: Option<f32>,
     menu: &'b mut Element<'a, Message>,
     tree: &'b mut Tree,
     dismiss: Option<Message>,
@@ -241,12 +255,18 @@ impl<Message: Clone> overlay::Overlay<Message, Theme, Renderer> for Dropped<'_, 
         // side was clamped over what opened it. Its list scrolls.
         let (below, above) = rooms(self.anchor, self.offset, bounds);
         let tall = below.max(above);
+        let least = self.least.map(|least| least.max(self.anchor.width));
+        let wide = least.unwrap_or(bounds.width).min(bounds.width);
         let laid = self.menu.as_widget_mut().layout(
             self.tree,
             renderer,
-            &layout::Limits::new(Size::ZERO, Size::new(bounds.width, tall)),
+            &layout::Limits::new(Size::ZERO, Size::new(wide, tall)),
         );
-        let at = dropped_at(self.anchor, self.offset, laid.size(), bounds);
+        let offset = match least {
+            Some(_) => Vector::new(self.anchor.width - laid.size().width, self.offset.y),
+            None => self.offset,
+        };
+        let at = dropped_at(self.anchor, offset, laid.size(), bounds);
         laid.move_to(at)
     }
 

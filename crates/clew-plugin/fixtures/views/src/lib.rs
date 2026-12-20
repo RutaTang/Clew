@@ -2,8 +2,10 @@
 //! answer a command can give, and every way a call can fail.
 
 use clew_plugin_sdk::{
-    host, project, settings, Action, Cell, Chart, Diagram, DiagramCard, Graph, Invocation, Item,
-    Level, Location, Outcome, Plugin, Row, Stat, Table, TreeRow, View,
+    host, project, settings, Action, Board, Cell, Chart, Choice, Diagram, DiagramCard, Empty, Fact,
+    Figure, Graph, Ink, Invocation, Item, Level, Location, Outcome, Pane, Panel, PanelColumn,
+    PanelRow, Plot, Plugin, Profile, Range, Row, Series, Shape, Stat, Table, Tile, Tiles, Tool,
+    TreeRow, View,
 };
 
 struct Views;
@@ -37,9 +39,113 @@ fn diagram() -> Diagram {
     diagram
 }
 
+/// A page of panels: each of the blocks for numbers, and every way to build
+/// one.
+fn board() -> View {
+    let day = |title: &str, chosen| {
+        Choice::new(title, Action::new("board").input(title)).chosen(chosen)
+    };
+    let nan = f64::NAN;
+    let price = Plot::new(["2026-12-16", "2026-12-17", "2026-12-18"])
+        .pane(
+            Pane::new()
+                .share(3)
+                .series(Series::candles(
+                    vec![10.0, 11.0, 12.5],
+                    vec![11.5, 12.6, 13.0],
+                    vec![9.5, 10.9, 11.8],
+                    vec![11.0, 12.5, 12.0],
+                    Ink::Red,
+                    Ink::Green,
+                ))
+                .series(
+                    Series::new("MA2", Shape::Line, Ink::Blue, vec![nan, 11.75, 12.25]).joined(),
+                )
+                .rule(13.2, "Limit Up", Ink::Quiet),
+        )
+        .pane(
+            Pane::new().decimals(0).unit("m").series(
+                Series::new("Volume", Shape::Columns, Ink::Red, vec![3.0, 4.0, 2.0])
+                    .inks(vec![Ink::Red, Ink::Red, Ink::Green]),
+            ),
+        )
+        .mark(1, "D", "Dividend of 0.50 per share", Ink::Amber)
+        .spans([("2D", 2), ("All", 0)], 1);
+    let held = Profile::new(12.0, Ink::Green, Ink::Red)
+        .step(11.0, 0.6)
+        .step(12.5, 0.4)
+        .facts([("In Profit", "60%")]);
+    let mut map = Tiles::new(3.0, Ink::Red, Ink::Green).unit("%").tall(200);
+    let finance = map.group("Finance");
+    let map = map
+        .tile(Tile::new("Banks", 8.0, 1.2).text("+1.20%").group(finance))
+        .tile(Tile::new("Insurers", 2.0, -0.4).action(Action::new("say")));
+    let movers = Table::new(["Name", "Price", "Change"])
+        .row(
+            Row::new([
+                Cell::new("Moutai").strong(),
+                Cell::new("12.00").number(12.0).trend(vec![11.0, 12.5, 12.0]),
+                Cell::new("−4.00%").number(-4.0).bar(-0.4).ink(Ink::Green),
+            ])
+            .action(Action::new("say")),
+        )
+        .row(Row::new(["Its site", "", ""]).link("https://example.com/moutai"))
+        .sorted(2);
+    let tabs = Board::new()
+        .choice(day("Day", true))
+        .choice(day("Week", false))
+        .tool(Tool::new("Watch", "star", Action::new("say")).on(true))
+        .tool(Tool::new("Next", "next", Action::new("say")).ready(false));
+    let all = ["Moutai", "Wuliangye"]
+        .map(|name| Item::new(name).tag("Stock").action(Action::new("say").input(name)));
+    View::new("Moutai").note("600519.SH, Liquor").index("Search Stocks", all.into()).board(
+        tabs.row(Panel::new("").block(
+            Figure::new("12.00")
+                .change("−0.50  −4.00%", Ink::Green)
+                .note("At Close, Dec 18")
+                .facts([Fact::new("Open", "12.50"), Fact::new("High", "13.00").ink(Ink::Red)]),
+        ))
+        .row(
+            PanelRow::new()
+                .tall(420)
+                .column(
+                    PanelColumn::new().share(3).panel(
+                        Panel::new("Price").note("yuan").choice(day("Day", true)).block(price),
+                    ),
+                )
+                .column(
+                    PanelColumn::new()
+                        .least(200)
+                        .panel(Panel::new("Holding Cost").share(2).block(held))
+                        .panel(Panel::new("Valuation").share(1).block(vec![Range::new(
+                            "P/E",
+                            20.0,
+                            (10.0, 50.0),
+                            |v| format!("{v:.1}"),
+                        )])),
+                ),
+        )
+        .row(Panel::new("Heat Map").block(map))
+        .row(Panel::new("Movers").search("Search Movers").block(movers))
+        .row(
+            Panel::new("Announcements")
+                .tool(Tool::new("All", "list", Action::new("say")))
+                .block(Empty::new("No Announcements").icon("news")),
+        ),
+    )
+}
+
 impl Plugin for Views {
     fn run(command: &str, context: Invocation) -> Result<Outcome, String> {
         match command {
+            "board" => Ok(Outcome::Show(board())),
+            "language" => Ok(Outcome::Say(host::language())),
+            // The time of day, which any plugin may ask.
+            "clock" => {
+                let now = std::time::SystemTime::now();
+                let since = now.duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?;
+                Ok(Outcome::Say(since.as_secs().to_string()))
+            }
             "all-blocks" => Ok(Outcome::Show(
                 View::new("Every block")
                     .heading("A heading")
@@ -152,7 +258,8 @@ impl Plugin for Views {
                 let name = context.input.ok_or("no table was named")?;
                 host::save("opened", (opened() + 1).to_string().as_bytes())?;
                 let row = |id: &str, who: &str| {
-                    Row::new([id, who]).action(Action::new("row").input(format!("{name}/{id}")))
+                    let row = Action::new("row").input(format!("{name}/{id}"));
+                    Row::new([id, who]).action(row.only_shows())
                 };
                 Ok(Outcome::Show(
                     View::new(format!("Table {name}"))
@@ -206,7 +313,17 @@ impl Plugin for Views {
                 .items(vec![Item::new(match &context.file {
                     Some(file) => format!("Reading {file}"),
                     None => "Reading nothing".into(),
-                })])),
+                })])
+                // Found only by a search, by its name or by another.
+                .index("Search Tables", vec![
+                    Item::new("invoices")
+                        .words("bills")
+                        .tag("+2")
+                        .ink(Ink::Red)
+                        .action(Action::new("table").input("invoices")),
+                    Item::new("Its docs").link("https://example.com/invoices"),
+                    Item::new("Find").action(Action::new("table").ask("Table")),
+                ])),
             "nothing" => Err("No Tables".into()),
             "broken" => {
                 let words: Vec<&str> = Vec::new();

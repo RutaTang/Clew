@@ -653,7 +653,7 @@ mod tests {
             exports: Vec::new(),
             needs,
             sha256: Sha256::digest(bytes).into(),
-            api: crate::inspect::Api::V0_4,
+            api: crate::inspect::Api::V0_5,
         }
     }
 
@@ -882,6 +882,9 @@ mod tests {
                 post: Vec::new(),
                 token: "https://example.com".into(),
                 header: String::new(),
+                field: String::new(),
+                probe: String::new(),
+                refused: Vec::new(),
                 description: String::new(),
                 translations: BTreeMap::new(),
             }];

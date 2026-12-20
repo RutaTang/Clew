@@ -63,7 +63,7 @@ regex = "1"
 In the palette a command is listed as "plugin name: command title" ("TODOs by author" alone when both are the same). A command with `where = "code"` is also in the code's right-click menu, and is told the file, the line clicked and the selection.
 
 - `key`: modifiers and one key joined by `+`, in lowercase: `cmd`, `ctrl`, `alt`, `shift`, then a letter, a digit, a punctuation mark, or `left`, `right`, `up`, `down` (`"cmd+shift+t"`, `"alt+up"`). `cmd` is ⌘ on a Mac and Ctrl elsewhere. It needs `cmd`, `ctrl` or `alt`. It is the command's while nothing of Clew's and no plugin installed earlier has those keys, and the user can change it in Settings → Keyboard Shortcuts; give one only to a command the user will run often. `ctrl` is the Mac's Control key, and a key with it runs nothing on Windows or Linux, so prefer `cmd`. `+` and `=` are one key: `"cmd++"` is `"cmd+="`.
-- `icon`: one of `plug`, `database`, `cloud`, `server`, `bolt`, `key`, `shield`, `bell`, `chart`, `users`, `user`, `globe`, `lock`, `filter`, `eye`, `pencil`, `check`, `minus`, `question`, `code`, `table`, `bucket`, `function`, `warning`, `cross`. A view with no icon wears `plug`. A command with an icon is a tool on the tool strip, at the window's right edge, among the plugins' tools: at most two commands of a plugin, for what the user opens as often as Clew's own pages.
+- `icon`: one of `plug`, `database`, `cloud`, `server`, `bolt`, `key`, `shield`, `bell`, `chart`, `users`, `user`, `globe`, `lock`, `filter`, `eye`, `pencil`, `check`, `minus`, `question`, `code`, `table`, `bucket`, `function`, `warning`, `cross`, `star`, `candles`, `calendar`, `news`, `coins`, `certificate`, `hourglass`, `bank`, `previous`, `next`. A view with no icon wears `plug`. A command with an icon is a tool on the tool strip, at the window's right edge, among the plugins' tools: at most two commands of a plugin, for what the user opens as often as Clew's own pages.
 - `permissions`: `"read"` if the code calls anything in `project`, `"git"` if it calls anything in `git`, `"network"` if it calls anything in `net`. The build checks the code against this list. A permission the code uses but the list leaves out fails the build. One the list has but the code never uses is a warning: take it out, or the user is asked for it for nothing.
 - `translations`: the plugin's name and description, a command's, a view's, a graph's or a choice's title, and a setting's or a connection's title and description, in other languages. Write them in the language the user writes to you in, and add English if that is not English:
   ```toml
@@ -197,7 +197,86 @@ Item::new("Refresh").action(Action::new("list"))
 
 Pressed, the row runs `run("table", context)` with `context.input` as the action gave it (the user is not asked for it) and the file, line and selection of the code as it is then, and what the command gives back is shown as from any command: a page takes the place of the page the row was on, so rows that run commands make pages the user moves through. The command need not be in `plugin.toml`: list there only the ones the user starts from the palette. Its id is written as one there is (a-z, 0-9 and `-`, starting with a letter, 40 at most), and its input is 4096 bytes at most: an id or a path that says which row, not the row's data. A row whose action is neither is shown without it, and the log says so (`plugin_try` shows the log). A row with both an action and a place runs the action.
 
+Where a command only shows something and changes nothing, say so: `Action::new("table").input("users").only_shows()`. Such pages are gone through without waiting: pressed before its page has come, the next press that shows something takes its place and stops it. A command that changes something (saves, sends, deletes) does not say so: it is run to its end, and what is pressed meanwhile waits for it. A `Choice` always only shows something.
+
+An action may ask for a line of text first: `Action::new("find").ask("Stock, fund or index")` gives the command what the user typed, after its `input` and a space where it has one. An `Item` or a `Row` with neither a place nor an action may open a page of the web: `.link("https://…")`. Clew shows the address and asks before it opens it.
+
 A `line` of 0 opens a file at its top. Paths are from the project root, with `/`, as `project::files()` gives them. A row that points at the code shows its place itself (`src/a.rs:12`, at its right), so its title and detail need not repeat it: say what is there. Clew shows 10 000 rows at most across a page, so for big results show the top ones and say how many there are.
+
+### Panels: numbers side by side
+
+A page that is several kinds of one thing's numbers is a `Board`: cards in rows and columns, each with a head over what it shows. Give it to the view with `.board(…)`, and say under the title what the page is of with `.note(…)`.
+
+```rust
+let day = |title: &str, on| Choice::new(title, Action::new("stock").input(title)).chosen(on);
+View::new("Kweichow Moutai").note("600519.SH, Liquor").board(
+    Board::new()
+        .choice(day("Overview", true))              // the parts of the page, at its head
+        .choice(day("Financials", false))
+        .tool(Tool::new("Watch", "star", Action::new("watch")).on(true))
+        .row(
+            PanelRow::new()
+                .tall(420)                          // in points; left out, as tall as it needs
+                .column(PanelColumn::new().share(3).panel(
+                    Panel::new("Price").note("yuan").block(plot),
+                ))
+                .column(Panel::new("Movers").block(table)),   // a panel is a column of its own
+        )
+        .row(Panel::new("Announcements").block(Empty::new("No Announcements").icon("news"))),
+)
+```
+
+- Columns share a row's width by `share`, the panels of a column its height. A panel with no `share` is as tall as what is in it; where none of a column has one, its last takes what is left. A row too low for its panels to be read is drawn taller.
+- With less than `PanelColumn::least` points for each (240 unless it says another), a row's columns go on under one another, so a board is read in a narrow window too. There a panel with nothing drawn in it (no plot, tiles, profile or figure with a trend) is no taller than what is in it, a panel's choices and search stand on a line of their own under its title, and so do the page's. Give a column the `least` its widest table needs.
+- A panel's `note` says what its numbers are in, or of when. Its `choice`s are the few it is chosen from (Day, Week, Month) and its `tool`s buttons of an icon alone: both run a command of the plugin, as a row does, and what it shows takes the place of the page. A page pressed this way stays where it was scrolled to when its title is the same; another of the choices at its head, with other panels under it, begins at its top.
+- In a row with a height, the last plot, tiles, profile or figure of a panel takes the height that is left, and a table or a list is scrolled in its panel. In a window taller than the page those rows are drawn taller, a table no further than its last row: say the height a row reads well at, not the window's.
+- A part of the page that has nothing to show keeps its head: give the board its choices and tools and no rows, and the view one `Empty` block. A single panel with nothing in it is better left out.
+- A press on a heading of a panel's table puts its rows in that column's order. Give a cell that says a number the number itself (`Cell::number`), or it is put in order by its words.
+- Where a panel's rows are more than are read down, give it a search with `.search("Search Boards")`: it leaves the rows that have what is typed.
+- A board has 24 rows at most, 8 columns in a row and 8 panels in a column.
+
+A page that shows one of many things (a stock, a table of a database) has a search at its head, so the next one is a few letters away. Give the view what may be gone to:
+
+```rust
+View::new("Kweichow Moutai").index("Search Stocks", stocks.iter().map(|s| {
+    Item::new(&s.name).detail(&s.code).tag("Stock").icon("candles").words(&s.pinyin)
+        .action(Action::new("stock").input(&s.code))
+}).collect())
+```
+
+The rows are nowhere on the page. As the user types, those that match are listed under the field, the ones that begin with it first, and picking one does what the row does. `words` are others a row is found by, which it does not show. An index may hold 20 000 rows, searched without running the plugin. Pages that follow one another need no row to go back by: Back and Forward, at the top of the window, go along them.
+
+What a panel shows is a block as on any page (`Panel::block` takes a `Table`, `Vec<Item>`, `Vec<Fact>`, …), and these, made for numbers. They may stand on a page without a board as well:
+
+```rust
+// One number that moves, with its line; or with facts, the number that leads a page.
+Figure::new("3,241.88").change("+14.52  +0.45%", Ink::Red).note("At Close").trend(line).base(3227.4, Ink::Red, Ink::Green)
+Figure::new("1,412.30").change("−0.52%", Ink::Green).facts([("Open", "1,420.00"), ("High", "1,425.50")])
+Figure::new("").facts([("Listed", "2001-08-27"), ("Employees", "34,750")])   // the facts alone, each name over its value
+
+// Numbers along one line of time or terms, in panes one under another, each with a scale of its own.
+Plot::new(days)                                     // "2026-12-18", "2026Q3", "10Y"
+    .pane(Pane::new().share(3)
+        .series(Series::candles(opens, highs, lows, closes, Ink::Red, Ink::Green)
+            .bases(settled_before))                 // what a change is from; left out, the close before
+        .series(Series::new("MA20", Shape::Line, Ink::Blue, averages))   // NaN where there is none, which breaks the line; .joined() goes on over it
+        .rule(1553.5, "Limit Up", Ink::Quiet))
+    .pane(Pane::new().decimals(1).unit("m").series(
+        Series::new("Volume", Shape::Columns, Ink::Red, volumes).inks(by_day)))
+    .mark(12, "D", "Dividend of 27.67 per share", Ink::Amber)
+    .spans([("3M", 60), ("1Y", 244), ("All", 0)], 0)
+
+// How much stands at each level; things by size, coloured by a number of each; where a number stands between two.
+Profile::new(now, Ink::Red, Ink::Green).step(1400.0, 2.1).step(1410.0, 3.4).facts([("In Profit", "61%")])
+Tiles::new(3.0, Ink::Red, Ink::Green).unit("%").tile(Tile::new("Banks", 14.2, 1.2).text("+1.20%"))
+vec![Range::new("P/E", 20.1, (12.0, 48.5), |v| format!("{v:.1}"))]
+```
+
+- A `Shape` is `Candles`, `Line`, `Area`, `Columns` (from 0; those of two series stand side by side), `Stacked`, `Dots` or `Dashed` (what is expected). Two things of different units are two panes, never two scales in one. Under the pointer a plot says what each was there, and a drag or a pinch shows less of it or more.
+- A table's cell may carry how it compares and how it went: `Cell::new("+2.1%").number(2.1).bar(0.7).ink(Ink::Red)` draws a bar beside its words, `.trend(values)` a small line after them, `.strong()` the name the row goes by. Put that name in the first column: where there is little room it is cut last. A table whose headings are all empty has no line of headings.
+- An `Ink` is a colour by its name (`Plain`, `Quiet`, `Accent`, `Red`, `Green`, `Amber`, `Blue`, `Indigo`, `Teal`, `Pink`), in the shade that reads in the user's theme. Keep one meaning for each across the plugin's pages, give the same series the same ink everywhere, and leave what needs none plain.
+- Say one thing once: a number in a figure is not repeated in a table under it, and a unit stands in a panel's `note`, not after each number.
+- A plot has 10 000 points at most, 6 panes and 12 series in each, and all the plots of a page 500 000 numbers between them; tiles are 600, a line in a cell or a figure 400 points. Past that the oldest points, or the rest, are left out. A number past 1e30 either way is none.
 
 ### What a plugin may ask of Clew
 
@@ -205,8 +284,9 @@ A `line` of 0 opens a file at its top. Paths are from the project root, with `/`
 
 - `host::info(msg)`, `host::warn(msg)`, `host::error(msg)`: the plugin's log, which the user can read in Settings → Plugins. `println!` and `eprintln!` go there too.
 - `host::progress(done, total)`: how far a command has come, shown as a percentage in the status bar while it runs.
+- `host::language() -> String`: the language Clew speaks to the user in (`en`, `zh`, `fr`, `ja`, `ko`). A page is drawn as the plugin writes it, so write it in this one where you can, else in English.
 - `settings::on(id) -> bool`, `settings::number(id) -> i64`, `settings::text(id) -> String`: what the user set the plugin's settings to (see Settings below).
-- `host::load(key) -> Option<Vec<u8>>`, `host::save(key, &bytes) -> Result<(), String>`: a store of the plugin's own, 1 MB in all, kept between runs.
+- `host::load(key) -> Option<Vec<u8>>`, `host::save(key, &bytes) -> Result<(), String>`: a store of the plugin's own, 8 MB in all, kept between runs.
 
 `project` needs `"read"`:
 
@@ -243,9 +323,10 @@ fn view(id: &str, _context: Invocation) -> Result<View, String> {
 ```
 
 - Clew builds the view when the user opens it, again once the project's files have changed or another file is shown, and again after a command of the plugin ran. It has the limits of a command. `context.file` is the file being read; its `line`, `selection` and `input` are empty, as the view is not built again when the caret moves.
-- The sidebar is narrow: use `items` and `tree`, short titles, and a `tag` for a count. A table of more than two columns belongs on a page; open one from a row with an `Action`.
+- The sidebar is narrow: use `items` and `tree`, short titles, and a `tag` for a count. A table of more than a few short columns belongs on a page; open one from a row with an `Action`. The row of the page that is open is lit.
 - `Err("No TODOs")` is how a view says it has nothing to show: Clew shows those words in the middle of the view, so keep them to a few, with no full stop.
-- The view's title is not shown; its name is the `title` in `plugin.toml`.
+- The view's title is not shown; its name is the `title` in `plugin.toml`. Nor is a board: a sidebar has no room for one.
+- `View::index("Search Stocks", items)` adds rows that are shown only as the search finds them, as at a page's head: more than would be read down, as every stock of a market. Its first words are what the search says while nothing is typed.
 
 ### Graphs
 
@@ -297,6 +378,7 @@ match &answers[0] {
 - `address` is `https://` and a host, with nothing after it. `get` and `post` list the paths that may be asked, 32 of each at most; `*` stands for one part of a path. Anything else is refused before it is sent. List only what you use: the install card says which hosts the plugin connects to.
 - Clew tries a new token on the first path in `get` that has no `*`, so put one there that any token that will do is let read.
 - A service that each user runs their own of has no `address`: leave it out, and `token` with it, and Clew asks for the address too. `net::address("tracker")` says where it is. On the user's own network it may be plain `http://`. A key that the first path answers with 403 is refused, so list first one that only the right key is let read.
+- A service that looks for its token in the JSON it is sent has `field = "token"`, the name of the field: Clew puts the token there, and in no header. It needs `probe`, the JSON a new token is tried with, sent to the first path in `post`; so does one with nothing a GET may ask for. `post = ["/"]` is for one that takes every question at its bare address. One that refuses a token with status 200 has `refused`, what it then says: `refused = ["invalid token"]`.
 - `net::connect` shows Settings once the command is done. When the user connects any of the plugin's services, the command runs again: return `Outcome::Nothing` after it and show the page from that run.
 - `Request::post(connection, path, json)` sends JSON to a path in `post`. Prefer services' read-only requests, and never change anything on a service unless the user pressed something that says so.
 - Send what does not wait for another answer together with `net::send_all`: six go at a time. A run may send 100 requests of 30 seconds each, within its own time, and an answer may be 4 MB. A redirect is an answer, not followed.

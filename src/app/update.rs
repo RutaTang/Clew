@@ -168,6 +168,8 @@ impl App {
             Some(read) => Task::batch([task, read]),
             None => task,
         };
+        // What was pressed on a plugin's page is wanted while it is there.
+        self.sync_presses();
         // A plugin's view in the sidebar is of the project's files and
         // its plugin's copy as they are.
         let task = match self.sync_side_view() {

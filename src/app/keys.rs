@@ -1001,6 +1001,11 @@ impl App {
             {
                 operation::focus(ui::graph_search_id())
             }
+            // On a plugin's page that has a search, that is what finds.
+            FindInFile if self.page_search_on_screen() => Task::batch([
+                operation::focus(ui::pagesearch::page_search_id()),
+                operation::select_all(ui::pagesearch::page_search_id()),
+            ]),
             FindInFile => self.update(Message::Editor(EditorMsg::FindOpened)),
             // Nothing behind a search, or in place of a page that is no code.
             SelectAll

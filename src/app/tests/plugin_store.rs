@@ -765,6 +765,7 @@ fn a_plugins_settings_are_set_on_its_own_page() {
             at: None,
             context: Some(app.invocation(None, None)),
             row: true,
+            shows: false,
         };
         send(app, PluginMsg::RunAgain(again));
         app.status.clone()

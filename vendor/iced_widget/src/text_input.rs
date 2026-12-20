@@ -352,6 +352,12 @@ where
 
             let icon_width = state.icon.min_width();
 
+            fit_placeholder(
+                &mut state.placeholder,
+                placeholder_text,
+                text_bounds.width - icon_width - icon.spacing,
+            );
+
             let (text_position, icon_position) = match icon.side {
                 Side::Left => (
                     Point::new(
@@ -383,6 +389,12 @@ where
                 vec![text_node, icon_node],
             )
         } else {
+            fit_placeholder(
+                &mut state.placeholder,
+                placeholder_text,
+                text_bounds.width,
+            );
+
             let text = layout::Node::new(text_bounds)
                 .move_to(Point::new(padding.left, padding.top));
 
@@ -636,6 +648,48 @@ where
             draw(renderer, text_bounds);
         }
     }
+}
+
+/// clew patch: `placeholder`, set as `text` says, ends in an ellipsis where
+/// it is wider than `room`: it ended at the field's edge, in the middle of a
+/// letter.
+fn fit_placeholder<P: text::Paragraph>(
+    placeholder: &mut paragraph::Plain<P>,
+    text: Text<&str, P::Font>,
+    room: f32,
+) {
+    if text.content.is_empty() || placeholder.min_width() <= room {
+        return;
+    }
+
+    let starts: Vec<usize> =
+        text.content.char_indices().map(|(at, _)| at).collect();
+    let mut cut_at = |n: usize| {
+        let kept = &text.content[..starts[n]];
+        let kept = kept.trim_end_matches([' ', ',', '，', '、']);
+
+        let _ = placeholder.update(Text {
+            content: &format!("{kept}…"),
+            ..text
+        });
+
+        placeholder.min_width()
+    };
+
+    // The most characters that fit with the ellipsis, found by halving.
+    let (mut least, mut most) = (0, starts.len().saturating_sub(1));
+
+    while least < most {
+        let n = (least + most).div_ceil(2);
+
+        if cut_at(n) <= room {
+            least = n;
+        } else {
+            most = n - 1;
+        }
+    }
+
+    let _ = cut_at(least);
 }
 
 impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer>

@@ -639,8 +639,10 @@ impl App {
         // one of its lines, perhaps): the run's end is dropped by its
         // stamp, and left set, "still running" refused every command after.
         self.plugins.running = None;
+        self.plugins.running_again = None;
         self.plugins.progress = None;
         self.plugins.prompt = None;
+        self.plugins.presses = Default::default();
         // The run itself stops: it read the project left.
         if let Some(stop) = self.plugins.stop.take() {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);

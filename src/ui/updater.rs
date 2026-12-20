@@ -154,7 +154,7 @@ pub(crate) fn update_notes_modal(app: &App) -> Element<'_, Message> {
             .color(theme::fg_muted())
             .into()
     } else {
-        iced::widget::markdown::view(&update.notes, theme::markdown_settings())
+        super::explain_view::words(&update.notes)
             .map(|url| Message::Content(ContentMsg::OpenLink(url.to_string())))
     };
     // The app's own bar, its room kept clear of the notes.
