@@ -489,7 +489,7 @@ pub(crate) fn fake_panel(app: &App) -> Element<'_, Message> {
         let status = if sim.ended {
             tr!("finished").to_string()
         } else {
-            tr!("step {n} of {total}", n = sim.at + 1, total = total).to_string()
+            tr!("step {n}/{total}", n = sim.at + 1, total = total).to_string()
         };
         let live = !sim.ended;
         // The real debugger's controls, drawn as it draws them and in

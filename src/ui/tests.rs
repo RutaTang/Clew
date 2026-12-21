@@ -2043,7 +2043,7 @@ fn the_tree_walks_by_the_reading_keys_and_types_as_typed() {
 }
 
 /// ↓ in a filter that lists nothing has no tree to go down to: the filter
-/// keeps the keys, and F6 passes the tree by.
+/// keeps the keys, and jump mode has no code for the tree.
 #[test]
 fn an_empty_tree_is_not_gone_down_to() {
     use keyboard::Key;
@@ -2069,14 +2069,17 @@ fn an_empty_tree_is_not_gone_down_to() {
         "{sent:?}"
     );
     assert_eq!(statuses, [iced::event::Status::Ignored]);
-    // F6 from the filter goes on to the chat.
-    app.region = crate::app::keys::Region::Sidebar;
-    type_key(
-        &mut app,
-        Key::Named(Named::F6),
-        keyboard::Modifiers::empty(),
-    );
-    assert_eq!(app.region, crate::app::keys::Region::Chat);
+    // Nor has jump mode a code for a tree that is not there.
+    let tree = |app: &App| {
+        draw_window(app);
+        crate::ui::jump::dealt(app.main_window)
+            .iter()
+            .any(|(_, m)| matches!(m, Message::Window(WindowMsg::JumpTree)))
+    };
+    app.jump = Some(String::new());
+    assert!(!tree(&app));
+    app.file_filter.clear();
+    assert!(tree(&app));
 }
 
 /// A window run as the runtime runs it: events through its widgets, what
@@ -2663,38 +2666,6 @@ fn a_fold_key_that_folds_nothing_leaves_the_view() {
         )));
     }
     assert_eq!(app.active_viewer().unwrap().scroll_y, 333.0);
-}
-
-/// F6 opened the chat, then its × put it away: opened again by hand, F6
-/// going on from it leaves it open — it put away the Ask the reader had
-/// opened.
-#[test]
-fn f6_leaves_an_ask_opened_by_hand() {
-    use keyboard::Key;
-    use keyboard::key::Named;
-    let mut app = reader_app();
-    app.code_focused = true;
-    let f6 = |app: &mut App| {
-        let _ = app.update(Message::Editor(EditorMsg::KeyPressed(
-            Key::Named(Named::F6),
-            keyboard::Modifiers::empty(),
-        )));
-    };
-    for _ in 0..6 {
-        if app.ask_view.is_open() {
-            break;
-        }
-        f6(&mut app);
-    }
-    assert!(app.ask_view.is_open(), "F6 came to the chat");
-    let _ = app.update(Message::Ask(AskMsg::Hide));
-    assert!(!app.ask_view.is_open());
-    // Opened by hand, its field clicked into.
-    let _ = app.update(Message::Ask(AskMsg::Toggle));
-    app.code_focused = false;
-    assert!(app.ask_view.is_open());
-    f6(&mut app);
-    assert!(app.ask_view.is_open(), "the reader's Ask stays");
 }
 
 /// A control made an element after another was named keeps its own name:
@@ -4847,7 +4818,7 @@ fn the_tutorial_walks_every_step_end_to_end() {
         assert_eq!(app.tutorial, Some(i));
         let title = crate::app::tutorial::steps(&app)[i].title.clone();
         let mut sim = sim_of(&app);
-        let counter = format!("{} of {total}", i + 1);
+        let counter = super::chrome::nth_of(i + 1, total);
         assert!(sim.find(counter.as_str()).is_ok(), "no {counter:?}");
         assert!(
             sim.find(title.as_str()).is_ok(),
@@ -5113,7 +5084,7 @@ fn the_proof_panel_marks_what_each_tactic_did() {
     for words in [
         "Proof",
         "and_swap",
-        "step 2 of 3",
+        "step 2/3",
         "intro h",
         "GOALS BEFORE",
         "GOALS AFTER",
@@ -9318,7 +9289,7 @@ fn many_answers_or_a_low_panel_leave_the_card_answerable() {
     assert!(text_at(&mut sim, |t| t == "Deny 2", 0).is_some());
     let sim = sim_elem(super::panels::approval_card(9, &approval, true, 200.0, 0));
     assert!(matches!(
-        click(sim, "More Answers (1 of 3)").as_slice(),
+        click(sim, "More Answers (1/3)").as_slice(),
         [Message::Ask(AskMsg::AnswersPage {
             stream: 9,
             page: 1,
@@ -9327,7 +9298,7 @@ fn many_answers_or_a_low_panel_leave_the_card_answerable() {
     ));
     let sim = sim_elem(super::panels::approval_card(9, &approval, true, 200.0, 2));
     assert!(matches!(
-        click(sim, "More Answers (3 of 3)").as_slice(),
+        click(sim, "More Answers (3/3)").as_slice(),
         [Message::Ask(AskMsg::AnswersPage {
             stream: 9,
             page: 0,
@@ -12180,6 +12151,7 @@ fn the_maps_header_says_its_views_in_words() {
             false,
             None,
             None,
+            None,
             super::PickShown::Row(None),
             WINDOW,
             iced::widget::space().into(),
@@ -12953,7 +12925,7 @@ fn the_overlays_list_the_most_changed_files_and_the_entry_points() {
             symbol("test_it", 1, None, true),
         ]),
     );
-    let summary = super::calls_summary(&app, &g);
+    let summary = super::calls_summary(&app, &g, &Default::default());
     let named = |ids: &[usize]| {
         ids.iter()
             .map(|&i| g.node(i).name.as_str())
@@ -13041,7 +13013,7 @@ def main(rule):
         |rel| root.join(rel),
     )
     .expect("a call graph");
-    let summary = super::calls_summary(&app, &g);
+    let summary = super::calls_summary(&app, &g, &Default::default());
     let uncalled: Vec<String> = summary
         .uncalled
         .iter()
@@ -14492,10 +14464,7 @@ fn value_flow_is_headed_by_a_search_as_the_reading_trail_is() {
     );
     assert!(shows(&mut sim_elem(super::flow_tab(&app)), "No Value Flow"));
     assert!(clear(&app).is_empty(), "nothing to clear");
-    // F6 reaches it, as it reaches the trail's.
-    app.code_focused = true;
-    let _ = app.cycle_region(true);
-    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
+    app.code_focused = false;
 
     let lib = root.join("src/lib.rs");
     let tests = root.join("tests/common/mod.rs");
@@ -17507,7 +17476,8 @@ fn escape_in_the_file_filter_clears_it() {
 }
 
 /// The Files filter's well lights its edge while the filter has the
-/// keyboard, as every field's does: reached by F6, it showed only a caret.
+/// keyboard, as every field's does: reached by a key, it showed only a
+/// caret.
 #[test]
 fn the_files_filter_lights_its_edge_while_it_has_the_keyboard() {
     use iced::advanced::renderer::Headless as _;
@@ -21215,6 +21185,7 @@ fn the_heat_toggle_keeps_its_width() {
             on,
             None,
             None,
+            None,
             super::PickShown::Row(None),
             WINDOW,
             space().into(),
@@ -21276,6 +21247,7 @@ fn a_lists_counts_go_under_its_title_where_they_do_not_fit() {
             false,
             false,
             false,
+            None,
             None,
             None,
             super::PickShown::Row(None),
@@ -21748,12 +21720,6 @@ fn the_notes_view_lists_notes_on_symbols_and_on_lines() {
         crate::ReadLevel::Project,
     )));
     assert!(shown(&app, "The rate") && !shown(&app, "No Notes"));
-    // F6 reaches it, as it reaches the Files view's search.
-    app.show_left_sidebar = true;
-    app.sidebar = crate::SidebarTab::Notes;
-    app.code_focused = true;
-    let _ = app.cycle_region(true);
-    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
 }
 
 /// The Progress view says how far the reader is: through the open file, by
@@ -21990,12 +21956,9 @@ fn the_progress_view_counts_the_file_and_the_project() {
     let _ = app.update(clear.message);
     assert!(app.proj.progress_query.is_empty() && shown(&app, "add"));
 
-    // F6 reaches its search.
     app.show_left_sidebar = true;
     app.sidebar = crate::SidebarTab::Progress;
-    app.code_focused = true;
-    let _ = app.cycle_region(true);
-    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
+    app.code_focused = false;
 
     // No file open: said in the outline's place; the project's list is
     // what it was, ticked or not.
@@ -23118,7 +23081,7 @@ fn time_travel_says_each_thing_once_and_counts_as_its_slider_runs() {
     {
         let mut sim = sim_of(&app);
         // The newest, at the slider's right end: the last of three.
-        assert!(shows(&mut sim, "3 / 3"));
+        assert!(shows(&mut sim, "3/3"));
         let hashes = {
             let mut n = 0;
             while text_at(&mut sim, |t| t.contains("ccccccc"), n).is_some() {
@@ -23132,7 +23095,7 @@ fn time_travel_says_each_thing_once_and_counts_as_its_slider_runs() {
     app.proj.time_travel.as_mut().unwrap().idx = 2;
     let mut sim = sim_of(&app);
     assert!(
-        shows(&mut sim, "1 / 3"),
+        shows(&mut sim, "1/3"),
         "the oldest, at the slider's left end"
     );
 }
@@ -24470,8 +24433,7 @@ fn a_file_cards_actions_stay_put_when_its_date_comes() {
 }
 
 /// The find bar's ‹ and › go to the matches while there are some, and do
-/// nothing while there are none — in grey then, as they were always drawn,
-/// so that with 16 matches they looked switched off.
+/// nothing while there are none — dimmed then.
 #[test]
 fn the_find_bars_arrows_step_only_through_matches() {
     let mut app = reader_app();
@@ -24480,8 +24442,12 @@ fn the_find_bars_arrows_step_only_through_matches() {
     let click_prev = |app: &App| {
         let mut sim = sim_elem(super::panes::find_bar(app));
         let count = text_at(&mut sim, |t| t.contains('/'), 0).expect("the count");
-        // Past the count's 46 and the row's 6: the first arrow.
-        let at = Point::new(count.x + 46.0 + 6.0 + 13.0, count.center_y());
+        // Past the count's 46 and the row's 6: the middle of the first
+        // arrow.
+        let at = Point::new(
+            count.x + 46.0 + 6.0 + super::chrome::STEP_W / 2.0,
+            count.center_y(),
+        );
         sim.point_at(at);
         let _ = sim.simulate(iced_test::simulator::click());
         sent_by(sim)
@@ -25143,7 +25109,7 @@ fn the_fake_debug_panel_shows_the_trace_and_steps_it() {
         !shows(&mut sim, "simulated"),
         "no caption saying what Fake debug is"
     );
-    assert!(shows(&mut sim, "step 2 of 2"));
+    assert!(shows(&mut sim, "step 2/2"));
     assert!(shows(&mut sim, "value is set"));
     assert!(shows(&mut sim, "7"));
     assert!(shows(&mut sim, "nothing is called"));
@@ -26528,79 +26494,164 @@ fn probe_the_jump_codes() {
         app.jump = Some(String::new());
         shoot(&app, "j05-a-drop-down-open");
     }
-}
-
-/// The chat F6 opened on its way round is put away again as F6 goes on,
-/// nothing typed in it — not left over the code — and kept, a question
-/// begun in it. One open before F6 came is left open.
-#[test]
-fn f6_puts_away_the_chat_it_opened() {
-    let mut app = reader_app();
-    app.code_focused = true;
-    let f6 = || keyboard::Key::Named(keyboard::key::Named::F6);
-    let to_chat = |app: &mut App| {
-        for _ in 0..6 {
-            if app.region == crate::app::keys::Region::Chat {
-                return;
-            }
-            type_key(app, f6(), keyboard::Modifiers::empty());
-        }
-        panic!("F6 never reached the chat");
-    };
-    to_chat(&mut app);
-    assert!(app.ask_view.is_open(), "shown to type in");
-    type_key(&mut app, f6(), keyboard::Modifiers::empty());
-    assert!(!app.ask_view.is_open(), "put away, nothing typed");
-    // A question begun: kept.
-    to_chat(&mut app);
-    app.proj.ask_input = "why".into();
-    type_key(&mut app, f6(), keyboard::Modifiers::empty());
-    assert!(app.ask_view.is_open(), "kept, a question begun in it");
-    // Open before F6 came: left open.
-    app.proj.ask_input.clear();
-    to_chat(&mut app);
-    type_key(&mut app, f6(), keyboard::Modifiers::empty());
-    assert!(app.ask_view.is_open(), "it was open before");
-}
-
-/// F6 moves the keys from the code to the sidebar's field, to the chat
-/// and back to the code; Shift-F6 the other way.
-#[test]
-fn f6_moves_the_keys_between_the_regions() {
-    let mut app = reader_app();
-    // A tree with a row to rest on: an empty one is passed over.
+    // Two panes, the terminal under them and a tree longer than its room.
+    let mut app = tree_app();
     app.proj.project.as_mut().unwrap().tree = crate::fs_scan::DirNode {
+        files: (0..60).map(|i| format!("module_{i:02}.rs")).collect(),
         dirs: vec![],
-        files: vec!["main.py".into()],
     };
-    app.show_left_sidebar = true;
-    app.sidebar = crate::SidebarTab::Files;
-    app.code_focused = true;
-    let f6 = || keyboard::Key::Named(keyboard::key::Named::F6);
-    type_key(&mut app, f6(), keyboard::Modifiers::empty());
-    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
-    assert!(!app.code_focused);
-    // The Files view's tree, under its filter.
-    type_key(&mut app, f6(), keyboard::Modifiers::empty());
-    assert_eq!(app.region, crate::app::keys::Region::Tree);
-    assert!(!app.code_focused);
-    type_key(&mut app, f6(), keyboard::Modifiers::empty());
-    assert_eq!(app.region, crate::app::keys::Region::Chat);
-    assert!(app.ask_view.is_open(), "the chat shown to type in");
-    type_key(&mut app, f6(), keyboard::Modifiers::empty());
-    assert_eq!(app.region, crate::app::keys::Region::Code);
+    let _ = app.update(Message::Editor(crate::EditorMsg::ToggleSplit));
+    let _ = app.update(Message::Terminal(crate::TerminalMsg::New));
+    app.jump = Some(String::new());
+    shoot(&app, "j06-two-panes-and-the-terminal");
+    // The sidebar at its narrowest.
+    app.sidebar_width = 180.0;
+    shoot(&app, "j07-a-narrow-sidebar");
+}
+
+/// Jump mode's codes brought up in `window`, and the one typed whose press
+/// `is` the one looked for.
+fn jump_to(window: &mut Driven, app: &mut App, mut is: impl FnMut(&Message) -> bool) {
+    window.deliver(
+        app,
+        Message::Editor(EditorMsg::RunAction(crate::keymap::Action::Jump)),
+    );
+    draw_window(app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    let Some((code, _)) = dealt.iter().find(|(_, m)| is(m)) else {
+        panic!("no code for it: {dealt:?}");
+    };
+    for c in code.chars() {
+        let letter = keyboard::Key::Character(c.to_string().into());
+        let _ = window.key(app, letter, keyboard::Modifiers::empty());
+    }
+    assert!(app.jump.is_none(), "the codes are put away");
+}
+
+/// The fields jump mode has a code for, each given the keys in turn until
+/// `field` has them.
+fn jump_to_field(window: &mut Driven, app: &mut App, field: Id) {
+    for nth in 0..12 {
+        let mut seen = 0;
+        jump_to(window, app, |m| {
+            let found = matches!(m, Message::Window(WindowMsg::JumpField(_)));
+            seen += usize::from(found);
+            found && seen == nth + 1
+        });
+        if window.focused(app) == Some(field.clone()) {
+            return;
+        }
+    }
+    panic!("no code gave that field the keys");
+}
+
+/// What is read has a code as a whole, which gives it the keys, as a click
+/// in it does: from a field, the code was a place the codes could not go
+/// back to — F6 went there, and nothing else did.
+#[test]
+fn a_panes_code_gives_what_is_read_the_keys() {
+    let mut app = reader_app();
+    app.ask_view = crate::AskView::Compact;
+    let mut window = Driven::new(&app);
+    window.focus(&app, super::ask_input_id());
+    app.code_focused = false;
+    let pane = |m: &Message| matches!(m, Message::Editor(EditorMsg::PaneKeys(0)));
+    jump_to(&mut window, &mut app, pane);
+    assert!(app.code_focused, "the keys are the code's");
+    assert_eq!(window.focused(&app), None, "and no field's");
+
+    // Of two panes, each has one: the other is the one read in then.
+    let _ = app.update(Message::Editor(crate::EditorMsg::ToggleSplit));
+    let mut window = Driven::new(&app);
+    app.proj.active = 0;
+    app.code_focused = false;
+    jump_to(&mut window, &mut app, |m| {
+        matches!(m, Message::Editor(EditorMsg::PaneKeys(1)))
+    });
+    assert_eq!(app.proj.active, 1);
     assert!(app.code_focused);
-    type_key(&mut app, f6(), keyboard::Modifiers::SHIFT);
-    assert_eq!(app.region, crate::app::keys::Region::Chat);
-    // A sidebar view with no field is passed over.
-    app.sidebar = crate::SidebarTab::Calls;
+
+    // With nothing to read, and no other pane, there is nowhere to go.
+    let mut app = reader_app();
+    app.proj.panes[0] = None;
+    app.jump = Some(String::new());
+    draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    assert!(
+        !dealt
+            .iter()
+            .any(|(_, m)| matches!(m, Message::Editor(EditorMsg::PaneKeys(_)))),
+        "{dealt:?}"
+    );
+}
+
+/// The Files view's tree has a code as a whole, which gives it the keys,
+/// on the row they rest on; each row's own opens that row.
+#[test]
+fn the_trees_code_gives_it_the_keys() {
+    let mut app = tree_app();
     app.code_focused = true;
-    type_key(&mut app, f6(), keyboard::Modifiers::empty());
-    assert_eq!(app.region, crate::app::keys::Region::Chat);
-    // The Reading trail's search is a field as the Files view's is.
-    app.sidebar = crate::SidebarTab::Trail;
-    type_key(&mut app, f6(), keyboard::Modifiers::SHIFT);
-    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
+    let mut window = Driven::new(&app);
+    jump_to(&mut window, &mut app, |m| {
+        matches!(m, Message::Window(WindowMsg::JumpTree))
+    });
+    assert_eq!(window.focused(&app), Some(super::files_tree_keys_id()));
+    assert!(!app.code_focused, "the keys are the tree's");
+    // One code for all of it, not a field's as well.
+    app.jump = Some(String::new());
+    draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    let trees = dealt
+        .iter()
+        .filter(|(_, m)| matches!(m, Message::Window(WindowMsg::JumpTree)))
+        .count();
+    assert_eq!(trees, 1, "{dealt:?}");
+}
+
+/// The terminal has a code as a whole, which gives it the keys.
+#[test]
+fn the_terminals_code_gives_it_the_keys() {
+    let mut app = reader_app();
+    let mut window = Driven::new(&app);
+    window.deliver(&mut app, Message::Terminal(crate::TerminalMsg::New));
+    let terminal = super::terminal::view_id();
+    assert_eq!(window.focused(&app), Some(terminal.clone()));
+    // Read on: the keys are the code's.
+    window.deliver(&mut app, Message::Editor(EditorMsg::PaneKeys(0)));
+    assert_eq!(window.focused(&app), None);
+    assert!(app.code_focused);
+    // The last dealt of those that show it: its own, after its tab's.
+    window.deliver(
+        &mut app,
+        Message::Editor(EditorMsg::RunAction(crate::keymap::Action::Jump)),
+    );
+    draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    let shows = |m: &Message| matches!(m, Message::Terminal(crate::TerminalMsg::Show(_)));
+    let (code, _) = dealt
+        .iter()
+        .rev()
+        .find(|(_, m)| shows(m))
+        .unwrap_or_else(|| panic!("{dealt:?}"));
+    // No field's code is its: it is a part of the window.
+    let fields = dealt
+        .iter()
+        .filter(|(_, m)| matches!(m, Message::Window(WindowMsg::JumpField(_))))
+        .count();
+    for c in code.chars() {
+        let letter = keyboard::Key::Character(c.to_string().into());
+        let _ = window.key(&mut app, letter, keyboard::Modifiers::empty());
+    }
+    assert_eq!(window.focused(&app), Some(terminal));
+    assert!(!app.code_focused);
+    app.show_bottom = false;
+    app.jump = Some(String::new());
+    draw_window(&app);
+    let without = crate::ui::jump::dealt(app.main_window)
+        .iter()
+        .filter(|(_, m)| matches!(m, Message::Window(WindowMsg::JumpField(_))))
+        .count();
+    assert_eq!(fields, without, "the terminal was no field of the codes'");
 }
 
 /// The command bar lists what is on screen under it by name — a control
@@ -38716,11 +38767,11 @@ fn a_file_that_is_no_text_is_shown_with_its_facts() {
             crate::editor::pdf::sample(&[(612, 792), (612, 792), (612, 792)]),
         );
         settle_media(&mut app, WINDOW);
-        assert!(seen(&app, "Page 1 of 3"));
+        assert!(seen(&app, "Page 1/3"));
         // Scrolled well into the second.
         let pane = app.proj.active;
         app.proj.panes[pane].as_mut().unwrap().scroll_y = 1200.0;
-        assert!(seen(&app, "Page 2 of 3"));
+        assert!(seen(&app, "Page 2/3"));
     }
 }
 

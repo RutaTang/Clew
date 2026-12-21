@@ -326,7 +326,7 @@ pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
             .into(),
         None => slot(),
     };
-    let count = text(tr!("{step} of {total}", step = step_i + 1, total = total))
+    let count = text(super::chrome::nth_of(step_i + 1, total))
         .size(ts::SMALL)
         .color(theme::dim());
     let progress = column![

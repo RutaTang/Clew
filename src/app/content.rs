@@ -380,7 +380,19 @@ impl App {
         // linked directory on the way out of it, as the `clew:` branch of
         // `on_open_link` knows.
         let on_disk = || clew_core::fs_scan::is_inside(&project.root, &candidate);
-        let abs = if listed || (self.local_project_state() && on_disk()) {
+        // A page named without its extension, or a folder by its README:
+        // as the Import Graph reads the link (`Resolver::resolve_markdown`).
+        let named = || {
+            clew_core::markdown::files_named(&candidate)
+                .into_iter()
+                .skip(1)
+                .find(|named| project.files.iter().any(|f| &f.abs == named))
+        };
+        let abs = if listed {
+            candidate
+        } else if let Some(named) = named() {
+            named
+        } else if self.local_project_state() && on_disk() {
             candidate
         } else {
             let base = std::path::Path::new(path_part).file_name()?;

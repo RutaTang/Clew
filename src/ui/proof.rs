@@ -134,7 +134,7 @@ pub(crate) fn proof_panel(app: &App) -> Element<'_, Message> {
     } else if !ready {
         None
     } else {
-        Some(tr!("step {n} of {total}", n = walk.at + 1, total = total).to_string())
+        Some(tr!("step {n}/{total}", n = walk.at + 1, total = total).to_string())
     };
     let status: Element<'_, Message> = match status {
         Some(status) => text(status)

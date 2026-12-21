@@ -14,7 +14,7 @@ const HEADER_GAP: f32 = 4.0;
 
 /// How wide the map's search is with room: its field with, inside it, the
 /// room of its two steps (`graph_search_field`).
-const GRAPH_SEARCH_W: f32 = GRAPH_FIELD_W + 2.0 * (SEARCH_STEP_W + SEARCH_GAP);
+const GRAPH_SEARCH_W: f32 = GRAPH_FIELD_W + 2.0 * SEARCH_STEP_W + SEARCH_COUNT_GAP;
 /// A graph's find field: its width with room, the least it is squeezed to
 /// before the header takes a second line, and its height — the sidebar's
 /// fields' (`sidebar::search_box`), as every field atop a view or in a
@@ -22,12 +22,15 @@ const GRAPH_SEARCH_W: f32 = GRAPH_FIELD_W + 2.0 * (SEARCH_STEP_W + SEARCH_GAP);
 const GRAPH_FIELD_W: f32 = 240.0;
 const GRAPH_FIELD_MIN_W: f32 = 150.0;
 const GRAPH_FIELD_H: f32 = 30.0;
-/// One of the search's two steps — its 14 px mark in its padding — the
-/// room before each, and the room round them inside the field: as much to
-/// its edge beside them as over and under them.
-const SEARCH_STEP_W: f32 = 14.0 + 2.0 * 6.0;
-const SEARCH_GAP: f32 = 2.0;
+/// One of the search's two steps (`chrome::STEP_W`: the two stand as one
+/// pair), the room between their count and the pair (the Find bar's, over
+/// the code: the same three, the same way apart), and the room round them
+/// inside the field: as much to its edge beside them as over and under
+/// them.
+const SEARCH_STEP_W: f32 = super::chrome::STEP_W;
+const SEARCH_COUNT_GAP: f32 = 6.0;
 const SEARCH_STEP_INSET: f32 = 3.0;
+const SEARCH_STEP_H: f32 = GRAPH_FIELD_H - 2.0 - 2.0 * SEARCH_STEP_INSET;
 
 /// How a graph dialog shows the node picked on its map.
 pub(crate) enum PickShown<'a> {
@@ -53,6 +56,7 @@ pub(crate) fn graph_modal_frame<'a>(
     graph_heat: bool,
     extra: Option<(Element<'a, Message>, f32)>,
     search: Option<(Element<'a, Message>, f32)>,
+    languages: Option<Element<'a, Message>>,
     picked: PickShown<'a>,
     window: iced::Size,
     body: Element<'a, Message>,
@@ -97,7 +101,12 @@ pub(crate) fn graph_modal_frame<'a>(
     let flat = !graph_3d || tables;
     // In 2D its place is kept, empty: gone, the controls after it moved
     // 36 px — "Find in the Graph" jumped under the pointer at each switch.
-    if graph_mode && flat {
+    // Over a list too, where it is the room between the search and the
+    // one icon after it: without it that icon stood against the field,
+    // which has 32 px after it over the map. (Kept after the icons
+    // instead, beside the switch to 3D, it was a hole between them and
+    // the switches.)
+    if flat || !graph_mode {
         map_controls.push(space().width(Length::Fixed(ICON_W)).into());
     }
     if graph_mode && !flat {
@@ -122,6 +131,17 @@ pub(crate) fn graph_modal_frame<'a>(
             Message::Graph(GraphMsg::FitView),
         ));
     }
+    // Which languages are shown ([`languages_filter`]): an icon beside
+    // Fit to View's, the two the header's icons, against the switches as
+    // it is. Over a list, which it narrows as it does the map, the one
+    // control before the switch.
+    let languages_w = match languages {
+        Some(languages) => {
+            map_controls.push(languages);
+            ICON_W + HEADER_GAP
+        }
+        None => 0.0,
+    };
     if graph_mode {
         map_controls.push(if tables {
             container(super::form::segmented_across_off([
@@ -232,12 +252,14 @@ pub(crate) fn graph_modal_frame<'a>(
         _ => (None, None),
     };
     let lead_w = title_w + which_w + beside.as_ref().map_or(0.0, |(_, w)| w + HEADER_GAP) + extra_w;
-    let controls_w = if graph_mode {
-        // Spin (or its room), Fit to view, 2D/3D and Heat.
-        2.0 * (ICON_W + HEADER_GAP) + switch_w("2D", "3D") + heat_w() + 2.0 * HEADER_GAP
-    } else {
-        0.0
-    };
+    let controls_w = languages_w
+        + if graph_mode {
+            // Spin (or its room), Fit to view, 2D/3D and Heat.
+            2.0 * (ICON_W + HEADER_GAP) + switch_w("2D", "3D") + heat_w() + 2.0 * HEADER_GAP
+        } else {
+            // The room kept after the search.
+            ICON_W + HEADER_GAP
+        };
     // The room left for the search on the title's line.
     let search_room = inner - (lead_w + controls_w + fixed_w + 3.0 * HEADER_GAP);
     let squeeze = GRAPH_FIELD_W - GRAPH_FIELD_MIN_W;
@@ -510,6 +532,7 @@ pub(crate) fn project_graph_modal(app: &App, overlay: crate::Overlay) -> Element
         app.graph_heat,
         extra,
         search,
+        Some(languages_filter(app)),
         picked,
         iced::Size::new(app.window_width, app.window_height),
         body,
@@ -1163,9 +1186,10 @@ fn import_links(app: &App, layout: &crate::graphlayout::Layout, i: usize) -> Opt
         why: None,
     };
     let links = NodeLinks {
-        // An importer off the map opens at its import of this file.
+        // An importer off the map opens at its import of this file; a
+        // page that links to it, at its link.
         from: g
-            .importers(file)
+            .reached_from(file)
             .iter()
             .filter(|other| other.as_path() != file)
             .map(|other| linked(other, import_written(g, other, file)))
@@ -1605,7 +1629,7 @@ pub(crate) fn node_panel<'a>(
     // Its dot the node's own on the map; its language, and where it is —
     // a path cut at its start: its file and line are what tell it apart.
     let defined = !pick.file.as_os_str().is_empty();
-    let language = crate::highlight::detect(&pick.file).filter(|_| defined);
+    let language = clew_core::imports::language_of(&pick.file).filter(|_| defined);
     let is_text = clew_core::highlight::is_document(&pick.file);
     let mut facts: Vec<panel::Fact> = Vec::new();
     // What kind of type it is first, in its code's own word: a struct and
@@ -1832,7 +1856,7 @@ fn linked_row<'a>(
         }),
     };
     let drawn = linked.node.is_some();
-    let dot = lang_dot_color(crate::highlight::detect(&linked.file));
+    let dot = lang_dot_color(clew_core::imports::language_of(&linked.file));
     // The name whole while it can be: the place has what it leaves.
     let room = NODE_PANEL_TEXT_W - LINKED_DOT - LINKED_GAP;
     let name = super::steady::elide_end(&linked.name, ts::BASE, crate::fonts::UI, room);
@@ -2302,7 +2326,7 @@ pub(crate) fn imports_drawn(app: &App) -> Option<Vec<Count>> {
     }
     // Of every file the list counts: a file of a language the map does not
     // draw is one it leaves out too.
-    let total = app.proj.import_ranks.files.max(layout.total);
+    let total = app.import_ranks_shown().files.max(layout.total);
     let partial = total > layout.nodes.len();
     Some(vec![
         Count {
@@ -2319,7 +2343,11 @@ pub(crate) fn imports_drawn(app: &App) -> Option<Vec<Count>> {
             tip: partial.then(|| tr!("The files with the most imports to and from them")),
         },
         Count::of(imports_said(layout.edges.len())),
-        Count::of(trn!("1 cycle", "{n} cycles", app.proj.import_cycles.len())),
+        Count::of(trn!(
+            "1 cycle",
+            "{n} cycles",
+            app.import_cycles_shown().len()
+        )),
     ])
 }
 
@@ -2366,15 +2394,21 @@ pub(crate) fn listed(app: &App, overlay: crate::Overlay) -> Option<Vec<String>> 
         crate::Overlay::ProjectCalls => {
             let g = &app.proj.project_calls.graph;
             (!g.is_empty()).then(|| {
-                let (functions, passages) = (g.function_count(), g.passage_count());
+                // Of the languages it is narrowed to, as its rankings are.
+                let (functions, passages, edges) = if app.graph_only(overlay).is_all() {
+                    (g.function_count(), g.passage_count(), g.edge_count())
+                } else {
+                    let summary = calls_summarized(app);
+                    (summary.functions, summary.passages, summary.edges)
+                };
                 vec![
                     callables_said(functions, passages),
-                    call_edges_said(g.edge_count(), is_of_text(functions, passages)),
+                    call_edges_said(edges, is_of_text(functions, passages)),
                 ]
             })
         }
         crate::Overlay::ProjectImports => {
-            let ranks = &app.proj.import_ranks;
+            let ranks = app.import_ranks_shown();
             (!app.proj.import_graph.is_empty()).then(|| {
                 vec![
                     files_said(ranks.files),
@@ -2384,17 +2418,37 @@ pub(crate) fn listed(app: &App, overlay: crate::Overlay) -> Option<Vec<String>> 
                         "{n} external packages",
                         ranks.externals.len()
                     ),
-                    trn!("1 cycle", "{n} cycles", app.proj.import_cycles.len()),
+                    trn!("1 cycle", "{n} cycles", app.import_cycles_shown().len()),
                 ]
             })
         }
         crate::Overlay::ProjectTypes => {
             let g = &app.proj.type_graph;
             (!g.is_empty()).then(|| {
+                let only = app.graph_only(overlay);
+                let (types, relations, inherited) = if only.is_all() {
+                    (g.node_count(), g.edge_count(), g.inherits_count())
+                } else {
+                    // The languages' types, and what relates two of them.
+                    *app.proj.view_memo.types_counted.get_or(
+                        (app.proj.type_graph_key, only.clone()),
+                        || {
+                            let of = |id: usize| only.takes(&g.nodes[id].file);
+                            let among = || g.edges.iter().filter(|e| of(e.0) && of(e.1));
+                            (
+                                (0..g.nodes.len()).filter(|&id| of(id)).count(),
+                                among().count(),
+                                among()
+                                    .filter(|e| e.2 == crate::typegraph::Relation::Inherits)
+                                    .count(),
+                            )
+                        },
+                    )
+                };
                 vec![
-                    types_said(g.node_count()),
-                    relations_said(g.edge_count()),
-                    inherited_said(g.inherits_count()),
+                    types_said(types),
+                    relations_said(relations),
+                    inherited_said(inherited),
                 ]
             })
         }
@@ -2599,20 +2653,22 @@ pub(crate) fn graph_search_field(app: &App) -> (Element<'_, Message>, f32) {
     let on_map = app.graph_mode;
     let found = app.graph_matches().len();
     let stepping = on_map && !app.graph_search.trim().is_empty();
+    // As the Find bar's over the code (`chrome::step`): the grey of the
+    // header's icons with another match to go to, dimmed with none. They
+    // were that one grey with three matches and with one.
     let step = |g: Glyph, tip: &'static str, forward: bool| -> Element<'_, Message> {
-        chrome_tip(
-            button(glyph::icon(g, theme::fg_muted(), 14.0))
-                .style(theme::toolbar_button)
-                .padding([4, 6])
-                .on_press_maybe((found > 1).then(|| {
-                    super::heard::said(tip, Message::Graph(GraphMsg::SearchStep(forward)))
-                })),
+        super::chrome::step(
+            g,
             tip,
             None,
+            SEARCH_STEP_H,
+            (found > 1).then(|| Message::Graph(GraphMsg::SearchStep(forward))),
         )
     };
-    // "0 of 0" where nothing is found: as short in every language, in a
-    // field "No Matches" left a few letters of.
+    // "0/0" where nothing is found: as short in every language, in a
+    // field "No Matches" left a few letters of. Said as every place says
+    // which of how many (`chrome::nth_of`), the Find bar's count among
+    // them: it was "1 of 3" here.
     let steps = stepping.then(|| {
         let at = if found == 0 {
             0
@@ -2620,18 +2676,19 @@ pub(crate) fn graph_search_field(app: &App) -> (Element<'_, Message>, f32) {
             app.graph_found % found + 1
         };
         row![
-            text(tr!("{step} of {total}", step = at, total = found))
+            text(super::chrome::nth_of(at, found))
                 .size(ts::SMALL)
-                .color(if found == 0 {
-                    theme::dim()
-                } else {
-                    theme::fg_muted()
-                })
+                .color(theme::dim())
                 .wrapping(Wrapping::None),
-            step(Glyph::ChevronLeft, tr!("Previous Match"), false),
-            step(Glyph::ChevronRight, tr!("Next Match"), true),
+            // The two against each other, one pair: each in a wide square
+            // of its own, they stood further apart than from their count.
+            row![
+                step(Glyph::ChevronLeft, tr!("Previous Match"), false),
+                step(Glyph::ChevronRight, tr!("Next Match"), true),
+            ]
+            .align_y(iced::Center),
         ]
-        .spacing(SEARCH_GAP)
+        .spacing(SEARCH_COUNT_GAP)
         .align_y(iced::Center)
     });
     // A find field as every one is (the sidebar's, `sidebar::search_box`):
@@ -4924,7 +4981,10 @@ impl GraphCanvas<'_> {
         } else if let Some(churn) = self.heat {
             heat_color(churn.heat_of(&nd.file))
         } else {
-            hier_shade(lang_dot_color(crate::highlight::detect(&nd.file)), nd.depth)
+            hier_shade(
+                lang_dot_color(clew_core::imports::language_of(&nd.file)),
+                nd.depth,
+            )
         };
         // A search on: what it did not find steps back.
         let lit = self.lit.as_ref();
@@ -5695,8 +5755,10 @@ pub(crate) fn project_imports_body(app: &App) -> Element<'_, Message> {
     }
 
     // Counting, collecting and ranking walk the whole graph: done by the
-    // import job, off this thread, when the graph's structure changed.
-    let ranks = &app.proj.import_ranks;
+    // import job, off this thread, when the graph's structure changed —
+    // of the project, and of each language's part of it.
+    let ranks = app.import_ranks_shown();
+    let cycles = app.import_cycles_shown();
 
     // How many of each, the chips beside the title say (`listed`).
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
@@ -5709,12 +5771,12 @@ pub(crate) fn project_imports_body(app: &App) -> Element<'_, Message> {
     // one another are in no order a line of arrows can honestly draw
     // (a cycle is a strongly connected part of the graph). Their mark
     // the map's ring, once, by the heading.
-    if !app.proj.import_cycles.is_empty() {
+    if !cycles.is_empty() {
         rows.push(super::explain_view::section_header_marked(
             tr!("Import Cycles"),
             Some(cycle_mark()),
         ));
-        for (k, cycle) in app.proj.import_cycles.iter().enumerate() {
+        for (k, cycle) in cycles.iter().enumerate() {
             if k > 0 {
                 rows.push(space().height(CYCLE_GAP).into());
             }
@@ -5785,7 +5847,7 @@ const IMPORTS_FOUND_MOST: usize = 200;
 /// and opened as any row of the list is; then the external packages it
 /// finds.
 fn imports_found_body(app: &App) -> Element<'_, Message> {
-    let ranks = &app.proj.import_ranks;
+    let ranks = app.import_ranks_shown();
     let found = imports_found(app);
     if found.files.is_empty() && found.packages.is_empty() {
         return Nothing::found().view();
@@ -5833,14 +5895,19 @@ fn imports_found_body(app: &App) -> Element<'_, Message> {
 /// first.
 pub(crate) fn imports_found(app: &App) -> std::sync::Arc<ImportsFound> {
     let query = app.graph_search.trim().to_lowercase();
-    app.proj
-        .view_memo
-        .imports_found
-        .get_or((app.proj.import_graph_rev, query.clone()), || {
+    // Among the files of the languages the graph is narrowed to: places
+    // in the rankings shown.
+    app.proj.view_memo.imports_found.get_or(
+        (
+            app.proj.import_graph_rev,
+            app.import_ranks_id(),
+            query.clone(),
+        ),
+        || {
             if query.is_empty() {
                 return ImportsFound::default();
             }
-            let ranks = &app.proj.import_ranks;
+            let ranks = app.import_ranks_shown();
             let rank = |name: &str| {
                 if name == query {
                     Some(0)
@@ -5892,7 +5959,24 @@ pub(crate) fn imports_found(app: &App) -> std::sync::Arc<ImportsFound> {
                 files: files.into_iter().map(|(_, at)| at).collect(),
                 packages: packages.into_iter().map(|(_, at)| at).collect(),
             }
-        })
+        },
+    )
+}
+
+/// The languages the map of `g` draws files of, the one with the most
+/// first: what the Import Graph's filter lists. Found by the import job,
+/// with the rankings, off the window's thread.
+pub(crate) fn import_languages(g: &crate::imports::ImportGraph) -> Vec<&'static str> {
+    use crate::app::{import_graph_language, language_shown, languages_by_count};
+    let mut count = std::collections::HashMap::new();
+    for file in g.files() {
+        if import_graph_language(&file)
+            && let Some(lang) = language_shown(&file)
+        {
+            *count.entry(lang).or_default() += 1;
+        }
+    }
+    languages_by_count(count)
 }
 
 /// The import overlay's numbers for graph `g`: its file and edge counts,
@@ -6019,15 +6103,13 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
     // Ranking walks the whole graph (and, for the test filter, the symbol
     // index): memoized per graph and index generation instead of redone per
     // repaint.
-    let summary = app.proj.view_memo.calls_summary.get_or(
-        (app.proj.project_calls.graph_rev, app.proj.symbol_index_rev),
-        || calls_summary(app, g),
-    );
+    let summary = calls_summarized(app);
+    let only = app.graph_only(crate::Overlay::ProjectCalls);
 
     // Most-called functions (hubs), unique names only so the counts mean something.
     if !summary.hubs.is_empty() {
         rows.push(section_header(
-            if is_of_text(g.function_count(), g.passage_count()) {
+            if is_of_text(summary.functions, summary.passages) {
                 tr!("Most Used")
             } else {
                 tr!("Most Called (Unique Names)")
@@ -6039,9 +6121,14 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
     }
 
     let visits = trace_visits(app, g);
-    if !visits.is_empty() {
+    let stopped = || {
+        visits
+            .iter()
+            .filter(|visit| only.takes(&g.node(visit.0).file))
+    };
+    if stopped().next().is_some() {
         rows.push(section_header(tr!("Where the Last Debug Run Stopped")));
-        for &(id, stops, line) in visits.iter().take(40) {
+        for &(id, stops, line) in stopped().take(40) {
             rows.push(call_symbol_row_at(
                 app,
                 id,
@@ -6101,7 +6188,7 @@ pub(crate) fn project_calls_body(app: &App) -> Element<'_, Message> {
 
     let uncalled = &summary.uncalled;
     // (A project of documents has no code to be dead.)
-    if g.passage_count() < g.node_count() {
+    if summary.passages < summary.nodes {
         rows.push(section_header(tr!("Uncalled (Possibly Dead)")));
     }
     for &(id, out) in uncalled.iter().take(60) {
@@ -6198,9 +6285,11 @@ pub(crate) fn calls_found(
 ) -> std::sync::Arc<Vec<usize>> {
     let revs = (app.proj.project_calls.graph_rev, app.proj.symbol_index_rev);
     let query = app.graph_search.trim().to_lowercase();
+    // Among the functions of the language the graph is narrowed to.
+    let only = app.graph_only(crate::Overlay::ProjectCalls);
     let memo = &app.proj.view_memo;
     memo.calls_found
-        .get_or((revs.0, revs.1, query.clone()), || {
+        .get_or((revs.0, revs.1, only.clone(), query.clone()), || {
             if query.is_empty() {
                 return Vec::new();
             }
@@ -6208,6 +6297,7 @@ pub(crate) fn calls_found(
             let mut found: Vec<(u8, usize)> = names
                 .iter()
                 .enumerate()
+                .filter(|&(id, _)| only.takes(&g.node(id).file))
                 .filter_map(|(id, name)| {
                     let parts = || name.split([':', '.']);
                     let rank = if *name == query || parts().any(|p| p == query) {
@@ -6425,7 +6515,10 @@ pub(crate) fn project_types_body(app: &App) -> Element<'_, Message> {
     // with: a heading said its ranking twice, once in brackets.
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     const TOP: usize = 12;
-    let referenced = g.most_referenced(TOP);
+    // Of the language the graph is narrowed to.
+    let only = app.graph_only(crate::Overlay::ProjectTypes);
+    let among = |t: &crate::typegraph::TypeNode| only.takes(&t.file);
+    let referenced = g.most_referenced_among(TOP, among);
     if !referenced.is_empty() {
         rows.push(section_header(tr!("Most Used")));
         for id in referenced {
@@ -6436,7 +6529,7 @@ pub(crate) fn project_types_body(app: &App) -> Element<'_, Message> {
             ));
         }
     }
-    let derived = g.most_derived(TOP);
+    let derived = g.most_derived_among(TOP, among);
     if !derived.is_empty() {
         rows.push(section_header(tr!("Base Types")));
         for id in derived {
@@ -6447,7 +6540,7 @@ pub(crate) fn project_types_body(app: &App) -> Element<'_, Message> {
             ));
         }
     }
-    let dependent = g.most_dependent(TOP);
+    let dependent = g.most_dependent_among(TOP, among);
     if !dependent.is_empty() {
         rows.push(section_header(tr!("Uses the Most")));
         for id in dependent {
@@ -6542,6 +6635,59 @@ pub(crate) fn map_picker(app: &App) -> Option<Element<'_, Message>> {
             .into(),
         ),
     }
+}
+
+/// What the filter of the graph `overlay` lists: all of its languages,
+/// ticked while none is; then each language it holds, the one with the
+/// most first, ticked while the graph is narrowed to it — each with what
+/// a press of it sends. Empty for a graph of one language, and for
+/// Project Graphs: there is nothing to narrow.
+pub(crate) fn language_rows(app: &App, overlay: crate::Overlay) -> Vec<(String, bool, Message)> {
+    let languages = app.graph_languages(overlay);
+    if languages.len() < 2 {
+        return Vec::new();
+    }
+    let only = app.graph_only(overlay);
+    let tick = |lang| Message::Graph(GraphMsg::ToggleLanguage(lang));
+    std::iter::once((tr!("All Languages").to_string(), only.is_all(), tick(None)))
+        .chain(languages.into_iter().map(|lang| {
+            (
+                crate::app::languages::language_name(lang).to_string(),
+                only.0.contains(&lang),
+                tick(Some(lang)),
+            )
+        }))
+        .collect()
+}
+
+/// Which languages the graph open shows: an icon of its header, after
+/// Fit to View's over the map and alone over a list (`graph_modal_frame`);
+/// it narrows the map and the list alike. Its list ticks several: a proof
+/// and the program it is of, read together, a paper left out. Lit while
+/// it narrows; faded where the graph holds one language, with nothing to
+/// leave out.
+///
+/// A project of several languages — a proof beside its paper, a server
+/// beside its pages — drew them all as one map, the most linked 160 files
+/// of the lot. Narrowed, the map, what is counted beside the title, the
+/// list and its search are of the languages ticked.
+///
+/// It stood in the header between Heat and the switch from the map to
+/// the list: a bare mark among switches, most often a faded one, that
+/// belonged to neither. Then inside the search field, at its end. Beside
+/// the header's other icon it is one of two.
+///
+/// Its mark says code: it was a funnel, which said that something is
+/// narrowed and not by what, and then braces.
+pub(crate) fn languages_filter(app: &App) -> Element<'_, Message> {
+    let (rows, narrowed) = match app.proj.overlay {
+        Some(overlay) => (
+            language_rows(app, overlay),
+            !app.graph_only(overlay).is_all(),
+        ),
+        None => (Vec::new(), false),
+    };
+    super::picker::ticks(Glyph::Code, tr!("Languages"), narrowed, rows).into()
 }
 
 /// The most nodes a section of a large project graph's list names, the
@@ -6978,10 +7124,11 @@ fn types_found_body(app: &App) -> Element<'_, Message> {
 /// with the most relations first.
 pub(crate) fn types_found(app: &App) -> std::sync::Arc<Vec<usize>> {
     let query = app.graph_search.trim().to_lowercase();
-    app.proj
-        .view_memo
-        .types_found
-        .get_or((app.proj.type_graph_key, query.clone()), || {
+    // Among the types of the language the graph is narrowed to.
+    let only = app.graph_only(crate::Overlay::ProjectTypes);
+    app.proj.view_memo.types_found.get_or(
+        (app.proj.type_graph_key, only.clone(), query.clone()),
+        || {
             if query.is_empty() {
                 return Vec::new();
             }
@@ -6990,6 +7137,7 @@ pub(crate) fn types_found(app: &App) -> std::sync::Arc<Vec<usize>> {
                 .nodes
                 .iter()
                 .enumerate()
+                .filter(|(_, t)| only.takes(&t.file))
                 .filter_map(|(id, t)| {
                     let name = t.name.to_lowercase();
                     let rank = if name == query {
@@ -7016,7 +7164,8 @@ pub(crate) fn types_found(app: &App) -> std::sync::Arc<Vec<usize>> {
                     .then(ta.line.cmp(&tb.line))
             });
             found.into_iter().map(|(_, id)| id).collect()
-        })
+        },
+    )
 }
 
 /// One type in the Type Graph's list, a row as a file is one of the
@@ -7069,7 +7218,33 @@ pub(crate) fn type_row(app: &App, id: usize, trailing: String) -> Element<'_, Me
 /// sections, which are read and not called: of a document, what is there
 /// to be referred to and never is — a figure, a formula with a label, a
 /// work of its bibliography — is a list of its own.
-pub(crate) fn calls_summary(app: &App, g: &crate::projectcalls::ProjectCallGraph) -> CallsSummary {
+pub(crate) fn calls_summary(
+    app: &App,
+    g: &crate::projectcalls::ProjectCallGraph,
+    only: &crate::app::Only,
+) -> CallsSummary {
+    // Of the languages the graph is narrowed to, where it is to some.
+    let of = |id: usize| only.takes(&g.node(id).file);
+    let ranked: Vec<usize> = (0..g.node_count()).filter(|&id| of(id)).collect();
+    let passages = ranked
+        .iter()
+        .filter(|&&id| crate::highlight::is_document(&g.node(id).file))
+        .count();
+    let (functions, edges) = if only.is_all() {
+        (g.function_count(), g.edge_count())
+    } else {
+        (
+            ranked
+                .iter()
+                .filter(|&&id| !crate::projectcalls::calls_only(&g.node(id).kind))
+                .count()
+                .saturating_sub(passages),
+            ranked
+                .iter()
+                .map(|&id| g.callees_of(id).iter().filter(|&&to| of(to)).count())
+                .sum(),
+        )
+    };
     let is_test_node = |id: usize| {
         let n = g.node(id);
         app.proj
@@ -7083,8 +7258,9 @@ pub(crate) fn calls_summary(app: &App, g: &crate::projectcalls::ProjectCallGraph
         let n = g.node(id);
         app.entry_kind_of(&n.file, &n.name)
     };
-    let mut entries: Vec<(usize, crate::index::EntryKind)> = (0..g.node_count())
-        .filter_map(|id| entry_of(id).map(|kind| (id, kind)))
+    let mut entries: Vec<(usize, crate::index::EntryKind)> = ranked
+        .iter()
+        .filter_map(|&id| entry_of(id).map(|kind| (id, kind)))
         .collect();
     entries.sort_by(|a, b| {
         a.1.cmp(&b.1)
@@ -7094,24 +7270,48 @@ pub(crate) fn calls_summary(app: &App, g: &crate::projectcalls::ProjectCallGraph
     let unnamed = Unnamed::of(app, g);
     CallsSummary {
         hubs: g
-            .most_called(15)
+            .most_called(if only.is_all() { 15 } else { usize::MAX })
             .into_iter()
+            .filter(|&id| of(id))
+            .take(15)
             .map(|id| (id, g.node(id).caller_count()))
             .collect(),
         uncalled: g
             .uncalled()
             .into_iter()
+            .filter(|&id| of(id))
             .filter(|&id| !crate::highlight::is_document(&g.node(id).file))
             .filter(|&id| !is_test_node(id) && entry_of(id).is_none())
             .filter(|&id| !unnamed.reaches(app, g, id))
             .map(|id| (id, g.node(id).callee_count()))
             .collect(),
-        unused: unused_items(g),
+        unused: unused_items(g).into_iter().filter(|&id| of(id)).collect(),
         entries: entries
             .into_iter()
             .map(|(id, kind)| (id, kind.label()))
             .collect(),
+        nodes: ranked.len(),
+        functions,
+        passages,
+        edges,
     }
+}
+
+/// The Call Graph's rankings and counts ([`calls_summary`]) of what it is
+/// narrowed to. Ranking walks the whole graph (and, for the test filter,
+/// the symbol index): memoized per graph and index generation and per
+/// language, not redone per repaint.
+pub(crate) fn calls_summarized(app: &App) -> std::sync::Arc<CallsSummary> {
+    let g = &app.proj.project_calls.graph;
+    let only = app.graph_only(crate::Overlay::ProjectCalls);
+    app.proj.view_memo.calls_summary.get_or(
+        (
+            app.proj.project_calls.graph_rev,
+            app.proj.symbol_index_rev,
+            only.clone(),
+        ),
+        || calls_summary(app, g, &only),
+    )
 }
 
 /// The figures, tables, formulas and cited works of the project's documents
@@ -7292,7 +7492,19 @@ pub(crate) fn churn_rows(app: &App) -> Vec<Element<'_, Message>> {
         }
         return rows;
     };
-    if churn.top.is_empty() {
+    // Of the language the graph over them is narrowed to.
+    let only = app
+        .proj
+        .overlay
+        .map(|overlay| app.graph_only(overlay))
+        .unwrap_or_default();
+    let changed = || {
+        churn
+            .top
+            .iter()
+            .filter(|f| only.takes(std::path::Path::new(&f.rel)))
+    };
+    if changed().next().is_none() {
         return rows;
     }
     rows.push(section_header(&trn!(
@@ -7305,7 +7517,7 @@ pub(crate) fn churn_rows(app: &App) -> Vec<Element<'_, Message>> {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let root = app.proj.project.as_ref().map(|p| p.root.clone());
-    for f in churn.top.iter().take(CHURN_ROWS) {
+    for f in changed().take(CHURN_ROWS) {
         let path = std::path::Path::new(&f.rel);
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or(&f.rel);
         let dir = path

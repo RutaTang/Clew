@@ -1968,10 +1968,6 @@ pub struct App {
     pub show_bottom: bool,
     /// Where the floating Ask window is.
     pub ask_view: AskView,
-    /// Ask opened by F6 on its way round the regions, with this many turns:
-    /// F6 going on puts it away again, nothing typed or asked in it since —
-    /// it was left open over the code.
-    pub(crate) ask_by_f6: Option<usize>,
     /// The menu of Ask's sessions, open under the card's title.
     pub ask_sessions_menu: bool,
     /// What the menu's search looks for; cleared as the menu closes.
@@ -2050,8 +2046,8 @@ pub struct App {
     /// Whether the Files view's tree has the keyboard (`ui::tree_keys`).
     pub tree_focused: bool,
     /// Whether the row the tree's keys rest on is ringed: once keys moved
-    /// there or brought the keyboard in (an arrow, Tab, F6, ↓ from the
-    /// filter), not after a click — a ring round the folder just clicked,
+    /// there or brought the keyboard in (an arrow, its code in jump mode,
+    /// ↓ from the filter), not after a click — a ring round the folder just clicked,
     /// beside the open file's own mark, was a second "here" for nothing.
     pub tree_ring: bool,
     /// The customizable command keymap (loaded from the global config).
@@ -2219,8 +2215,6 @@ pub struct App {
     /// it goes (`App::sync_menu_keys`).
     pub(crate) menu_up: bool,
     pub(crate) menu_tree_keys: bool,
-    /// The region F6 last put the keys in (`App::cycle_region`).
-    pub(crate) region: crate::app::keys::Region,
     /// Pending `g` prefix for two-key motions (gg / gd / gr / gi / gy).
     pub pending_g: bool,
     /// Pending `z` prefix for fold commands (za / zR / zM) and for placing
@@ -2751,6 +2745,17 @@ pub struct ProjectSession {
     /// The Imports overlay's counts and rankings, computed by the import job
     /// (off the UI thread) whenever the graph's structure changed.
     pub(crate) import_ranks: crate::ui::ImportRanks,
+    /// The languages the import graph's map draws files of, the one with
+    /// the most first — found by the import job with the rankings
+    /// (`ui::import_languages`): what the Import Graph's filter lists.
+    pub(crate) import_languages: Vec<&'static str>,
+    /// The same counts and rankings of the part of the import graph the
+    /// languages ticked make, worked out with that part's layout
+    /// (`App::import_ranks_shown`); `None` with none ticked.
+    pub(crate) imports_narrowed: Option<crate::ui::ImportsOf>,
+    /// The languages ticked in the project's graphs' filter, sorted: what
+    /// they are narrowed to (`App::graph_only`). Empty for all of them.
+    pub(crate) graph_languages: Vec<&'static str>,
     /// Import-resolution metadata (go.mod module, pubspec package name) from
     /// the server's project snapshot — a remote project's resolver must not
     /// read those files off the local disk. `None` until a full snapshot
@@ -3507,6 +3512,9 @@ impl Default for ProjectSession {
             plugin_maps: HashMap::new(),
             side_views: HashMap::new(),
             import_ranks: Default::default(),
+            import_languages: Vec::new(),
+            imports_narrowed: None,
+            graph_languages: Vec::new(),
             remote_import_meta: Default::default(),
             remote_manifests: Default::default(),
             remote_ts_configs: Default::default(),

@@ -4,20 +4,6 @@
 use crate::app::prelude::*;
 use crate::*;
 
-/// The parts of the window F6 moves the keys between, in the order it
-/// moves through them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Region {
-    /// The code: its motions and keys.
-    Code,
-    /// The sidebar's field: the file filter, or the text search.
-    Sidebar,
-    /// The Files view's tree, under its filter (`ui::tree_keys`).
-    Tree,
-    /// The chat with Clew.
-    Chat,
-}
-
 /// An id no field has: focusing it takes the keys from every field.
 pub(crate) fn nowhere() -> iced::widget::Id {
     iced::widget::Id::new("clew-keys-nowhere")
@@ -317,111 +303,6 @@ impl App {
         })
     }
 
-    /// The regions F6 moves through now: the code while a file is open,
-    /// the sidebar while it shows a field, and the chat.
-    fn regions(&self) -> Vec<Region> {
-        let mut regions = Vec::new();
-        if self.active_viewer().is_some() {
-            regions.push(Region::Code);
-        }
-        if self.sidebar_field().is_some() {
-            regions.push(Region::Sidebar);
-        }
-        if self.sidebar_field().is_some()
-            && self.sidebar == SidebarTab::Files
-            && ui::tree_has_rows(self)
-        {
-            regions.push(Region::Tree);
-        }
-        regions.push(Region::Chat);
-        regions
-    }
-
-    /// The sidebar's field, while it is on screen.
-    pub(crate) fn sidebar_field(&self) -> Option<iced::widget::Id> {
-        if !self.show_left_sidebar || self.proj.project.is_none() {
-            return None;
-        }
-        match self.sidebar {
-            SidebarTab::Files => Some(ui::file_filter_id()),
-            SidebarTab::Outline => Some(ui::outline_search_id()),
-            SidebarTab::Search => Some(ui::search_input_id()),
-            SidebarTab::Trail => Some(ui::trail_search_id()),
-            SidebarTab::Flow => Some(ui::flow_search_id()),
-            SidebarTab::History => Some(ui::history_search_id()),
-            SidebarTab::Notes => Some(ui::notes_search_id()),
-            SidebarTab::Progress => Some(ui::progress_search_id()),
-            // A plugin's view has its search once it built something to
-            // search: being built, failed or with nothing in it, it has
-            // no field, and F6 left the keys on one that was not there.
-            SidebarTab::Plugin => matches!(
-                self.side_status(),
-                Some(crate::app::plugins::SideStatus::Built(page)) if !page.view.blocks.is_empty()
-            )
-            .then(ui::side_search_id),
-            _ => None,
-        }
-    }
-
-    /// F6 (`forward`) or Shift-F6: the keys to the next region of the
-    /// window, or the one before — from the code, wherever they are.
-    pub(crate) fn cycle_region(&mut self, forward: bool) -> Task<Message> {
-        let regions = self.regions();
-        let now = if self.code_focused {
-            Region::Code
-        } else if self.tree_focused {
-            Region::Tree
-        } else {
-            self.region
-        };
-        let n = regions.len();
-        let next = match regions.iter().position(|&r| r == now) {
-            Some(i) if forward => (i + 1) % n,
-            Some(i) => (i + n - 1) % n,
-            None => 0,
-        };
-        let region = regions[next];
-        self.region = region;
-        // Going on from the chat F6 opened, nothing typed or asked there:
-        // put away again, not left over the code.
-        if now == Region::Chat
-            && region != Region::Chat
-            && let Some(turns) = self.ask_by_f6.take()
-            && self.proj.ask_input.trim().is_empty()
-            && self.proj.ask_turns.len() == turns
-        {
-            // As its × puts it away: its menu of sessions with it.
-            self.put_ask_away();
-        }
-        match region {
-            Region::Code => {
-                self.code_focused = true;
-                operation::focus(nowhere())
-            }
-            Region::Sidebar => {
-                self.code_focused = false;
-                self.sidebar_field()
-                    .map_or_else(Task::none, operation::focus)
-            }
-            Region::Tree => {
-                self.code_focused = false;
-                Task::batch([
-                    operation::focus(ui::files_tree_keys_id()),
-                    self.reveal_tree_cursor(),
-                ])
-            }
-            Region::Chat => {
-                self.ask_by_f6 = (!self.ask_view.is_open()).then_some(self.proj.ask_turns.len());
-                self.reveal_ask();
-                self.code_focused = false;
-                Task::batch([
-                    operation::focus(ui::ask_input_id()),
-                    operation::move_cursor_to_end(ui::ask_input_id()),
-                ])
-            }
-        }
-    }
-
     pub(crate) fn handle_key(
         &mut self,
         key: keyboard::Key,
@@ -591,14 +472,6 @@ impl App {
         }
         // Tab is the window's: it goes between its input boxes
         // (`ui::jump`) before a key reaches here.
-        // F6 / Shift-F6 move the keys between the window's regions — the
-        // code, the sidebar's field, the chat — but not out of a dialog
-        // holding them.
-        if matches!(key.as_ref(), Key::Named(Named::F6))
-            && !ui::active_overlay(self).is_some_and(|o| o.holds_keys())
-        {
-            return self.cycle_region(!modifiers.shift());
-        }
         // Keys go to whatever is on top first: the overlay drawn over the app
         // takes its own before anything under it — a time-travel session
         // included, whose swallow below used to drop the finder's ↑/↓. (Esc,

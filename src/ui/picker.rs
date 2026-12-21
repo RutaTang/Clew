@@ -93,9 +93,47 @@ where
         width: Length::Shrink,
         height: None,
         bare: false,
+        ticked: None,
+        icon: None,
         _life: std::marker::PhantomData,
     }
 }
+
+/// A list to tick several rows of, opened from an icon: each of `rows` its
+/// words, whether it is ticked, and what a press of it sends — which ticks
+/// or unticks it, the list staying open for the next. Its well is `glyph`
+/// alone, in the accent while `lit`, named `name` where the pointer rests
+/// and to voice; with no rows it is there, faded, and opens nothing.
+pub(crate) fn ticks<'a>(
+    glyph: Glyph,
+    name: impl Into<String>,
+    lit: bool,
+    rows: Vec<(String, bool, Message)>,
+) -> Pick<'a> {
+    let ticked = rows.iter().map(|(_, on, _)| *on).collect();
+    let picks = rows
+        .into_iter()
+        .map(|(said, _, send)| (said, send))
+        .collect();
+    Pick {
+        picks,
+        at: None,
+        placeholder: None,
+        label: Some(name.into()),
+        size: ts::BASE,
+        padding: Padding::ZERO,
+        width: Length::Fixed(ICON_WELL),
+        height: Some(ICON_WELL),
+        bare: true,
+        ticked: Some(ticked),
+        icon: Some((glyph, lit)),
+        _life: std::marker::PhantomData,
+    }
+}
+
+/// The side of a well that is an icon ([`ticks`]): an icon action's
+/// (`toolbar::icon_action`), which it stands in a row with.
+pub(crate) const ICON_WELL: f32 = 24.0;
 
 /// A language Clew's AI can write in, as its drop-down lists it: by its
 /// own name.
@@ -161,6 +199,7 @@ where
         picks,
         at: at.unwrap_or(0),
         chosen: at,
+        stays: false,
         owner: None,
         built: 0,
     }
@@ -168,6 +207,25 @@ where
 
 /// The room a well has between its words and its mark.
 const WELL_GAP: f32 = 8.0;
+/// How large the icon of a well that is one is drawn: an icon action's
+/// (`toolbar::icon_action`), which it stands beside.
+const ICON_GLYPH: f32 = 15.0;
+
+/// The frame a well's icon is drawn in (`glyph::icon_framed`), for it to
+/// look the size of the icon actions beside it with lines as thick as
+/// theirs. Most glyphs fill their grid as those do. The code mark's lines
+/// reach 17.5 of the grid's 24 across and 13.5 down, where Fit to View's
+/// reach 20 both ways: in the whole grid it was 12 by 9.5 px beside that
+/// one's 14 by 14, and read a size under it. In a frame of 20 it is 14.5
+/// by 11.5 on the same middle line (measured in the header as drawn, and
+/// looked at beside it enlarged, with frames of 19 and 21). Drawn larger
+/// instead, at 17 or 18 px, its lines grew thicker with it.
+fn icon_frame(glyph: Glyph) -> [f32; 3] {
+    match glyph {
+        Glyph::Code => [2.0, 2.0, 20.0],
+        _ => [0.0, 0.0, 24.0],
+    }
+}
 
 /// How wide a drop-down sized to itself stands ([`Pick::width`] left as it
 /// is): its widest choice, its mark, the room between them and its
@@ -202,6 +260,11 @@ pub(crate) struct Pick<'a> {
     /// Its well the mark alone, beside a field its picks fill
     /// ([`Pick::bare`]).
     bare: bool,
+    /// Each row ticked or not, by itself, of a list to tick several of
+    /// ([`ticks`]): it stays open as they are.
+    ticked: Option<Vec<bool>>,
+    /// Its well an icon, and whether that is lit ([`ticks`]).
+    icon: Option<(Glyph, bool)>,
     _life: std::marker::PhantomData<&'a ()>,
 }
 
@@ -274,6 +337,8 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
             width,
             height,
             bare,
+            ticked,
+            icon,
             ..
         } = pick;
         // A well of a set height has its words in the middle of it.
@@ -285,6 +350,22 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
             Some(height) => Length::Fixed(height),
             None => Length::Shrink,
         };
+        // An icon with nothing to tick: there, faded, named as it ever is.
+        if let Some((glyph, _)) = icon.filter(|_| picks.is_empty()) {
+            let faded = glyph::icon_framed_faded(
+                glyph,
+                theme::fg_muted(),
+                ICON_GLYPH,
+                icon_frame(glyph),
+                super::toolbar::DISABLED_OPACITY,
+            );
+            let well = iced::widget::button(container(faded).center(Fill))
+                .padding(0)
+                .width(width)
+                .height(stands)
+                .style(theme::icon_button(false));
+            return super::toolbar::chrome_tip_owned(well, label.unwrap_or_default());
+        }
         // Nothing to choose from: shown, dimmed, and not pressed — it had
         // a code and a word that opened nothing and said nothing.
         if picks.is_empty() {
@@ -339,7 +420,22 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
         } else {
             Length::Fill
         };
-        let well = if bare {
+        let well = if let Some((glyph, lit)) = icon {
+            let color = if lit {
+                theme::accent()
+            } else {
+                theme::fg_muted()
+            };
+            row![
+                container(glyph::icon_framed(
+                    glyph,
+                    color,
+                    ICON_GLYPH,
+                    icon_frame(glyph)
+                ))
+                .center(Fill)
+            ]
+        } else if bare {
             row![container(glyph::icon(Glyph::ChevronDown, theme::fg_muted(), size)).center(Fill)]
         } else {
             row![
@@ -368,6 +464,7 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
                 picks: picks.clone(),
                 at: at.unwrap_or(0),
                 chosen: at,
+                stays: ticked.is_some(),
                 owner: None,
                 built: 0,
             }))
@@ -381,10 +478,26 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
             .padding(padding)
             .width(width)
             .height(stands)
-            .style(theme::pick_well(open.is_some()))
             .on_press(super::heard::said(&spoken, press.clone()));
+        // An icon is a button as the icons beside it are, held down while
+        // its list is open; anything else a well.
+        let well = match icon {
+            Some(_) => well.style(theme::icon_button(open.is_some())),
+            None => well.style(theme::pick_well(open.is_some())),
+        };
         let well = super::jump::mark(well, press);
-        let list = open.map(|(_, row_at)| list(&picks, row_at, at, size, width));
+        // Named where the pointer rests, as an icon is.
+        let well = match (icon, label) {
+            (Some(_), Some(name)) => super::toolbar::chrome_tip_owned(well, name),
+            _ => well,
+        };
+        // The rows ticked: those of a list to tick several of, or the one
+        // chosen.
+        let ticked: Vec<bool> = match ticked {
+            Some(ticked) => ticked,
+            None => (0..picks.len()).map(|i| at == Some(i)).collect(),
+        };
+        let list = open.map(|(_, row_at)| list(&picks, row_at, &ticked, size, width));
         // A bare well's list ends at the well's right edge.
         let across = match (bare, width) {
             (true, Length::Fixed(side)) => side - list_width(&picks, size, width),
@@ -401,13 +514,13 @@ impl<'a> From<Pick<'a>> for Element<'a, Message> {
 fn list<'a>(
     picks: &[(String, Message)],
     row_at: usize,
-    chosen: Option<usize>,
+    ticked: &[bool],
     size: f32,
     width: Length,
 ) -> Element<'a, Message> {
     let mut rows = Column::new().padding(LIST_PAD);
     for (i, (said, _)) in picks.iter().enumerate() {
-        let tick: Element<'a, Message> = if chosen == Some(i) {
+        let tick: Element<'a, Message> = if ticked.get(i).copied().unwrap_or(false) {
             glyph::icon(Glyph::Check, theme::accent(), size)
         } else {
             space().width(Length::Fixed(size)).into()

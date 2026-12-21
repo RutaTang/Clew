@@ -197,7 +197,13 @@ pub(crate) fn file_symbols_for(
     } = analyze_indexable(root, abs, rel)?;
     let lines: Vec<&str> = content.lines().collect();
     let entries = outline::EntryPoints::new(&lines, lang, rel);
-    let (located, raw_imports) = analysis.map(|a| (a.symbols, a.imports)).unwrap_or_default();
+    let (located, raw_imports) = if lang == clew_core::markdown::MARKDOWN {
+        // No symbols: the files it links to, as the client's own index
+        // has them (`index::analyze_file`).
+        (Vec::new(), clew_core::markdown::links(&content))
+    } else {
+        analysis.map(|a| (a.symbols, a.imports)).unwrap_or_default()
+    };
     let symbols = located
         .into_iter()
         .map(|l| l.symbol)
@@ -481,6 +487,43 @@ mod tests {
         assert_eq!(said, ["One -> Two", "Two -> knuth"]);
     }
 
+    /// A Markdown file is in the snapshot for the files it links to, with
+    /// no symbols — as the client's own index has it — and the call graph
+    /// has nothing of it.
+    #[test]
+    fn a_markdown_file_is_indexed_for_its_links() {
+        let dir = clew_core::testutil::TempDir::new("server-index-markdown");
+        let root = dir.canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(
+            root.join("README.md"),
+            "# Shop\n\nThe [guide](docs/guide.md#start), the [site](https://example.com)\nand [main](src/main.rs).\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("docs/guide.md"), "# Guide\n\nNo links.\n").unwrap();
+        let files: Vec<FileEntry> = ["README.md", "docs/guide.md"]
+            .into_iter()
+            .map(|rel| FileEntry {
+                abs: root.join(rel),
+                rel: rel.into(),
+            })
+            .collect();
+        let snapshot = super::build_project_symbols(&root, &files);
+        // The guide links to nothing: no entry of its own.
+        assert_eq!(snapshot.len(), 1);
+        let readme = &snapshot[0];
+        assert_eq!(readme.rel, "README.md");
+        assert!(readme.symbols.is_empty());
+        let links: Vec<(&str, usize)> = readme
+            .imports
+            .iter()
+            .map(|link| (link.module.as_str(), link.line))
+            .collect();
+        assert_eq!(links, [("docs/guide.md", 3), ("src/main.rs", 4)]);
+        let graph = super::build_project_calls_graph(&root, &files, &[]);
+        assert!(graph.nodes.is_empty());
+    }
+
     /// The docs are read as crates: the root lists what it re-exports from
     /// a private module, with its doc; the private module's own listing is
     /// no API; an implementation's method takes its trait's doc.
@@ -625,7 +668,9 @@ mod tests {
                 "int proto(int x);\nint use_it(void) { return proto(1); }\n",
             ),
             ("web/d.py", "def a():\n    b()\n\ndef b():\n    a()\n"),
-            ("notes.md", "# not indexed\n"),
+            // Indexed for its links, which it has none of: read without
+            // a grammar, no parse is counted for it.
+            ("notes.md", "# Notes\n"),
         ];
         let mut files = Vec::new();
         for (rel, text) in sources {
@@ -638,6 +683,11 @@ mod tests {
             });
         }
         let indexable: Vec<&FileEntry> = files.iter().filter(|f| super::indexable(f)).collect();
+        assert_eq!(indexable.len(), 5);
+        let indexable: Vec<&FileEntry> = indexable
+            .into_iter()
+            .filter(|f| clew_core::highlight::detect(&f.abs).is_some())
+            .collect();
         let per_file = indexable.len() as u64;
         assert_eq!(per_file, 4);
 

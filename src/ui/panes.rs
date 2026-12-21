@@ -114,6 +114,14 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
     } else {
         slot()
     };
+    // What is read here takes the keys as a whole, by a code of jump
+    // mode's: a file's code or page, and, of two panes, an empty one too —
+    // it is the one read in then.
+    let content = if app.proj.panes[pane].is_some() || app.proj.split {
+        super::jump::panel(content, Message::Editor(EditorMsg::PaneKeys(pane)))
+    } else {
+        content
+    };
     column![header, find, editor_shell(content)]
         .width(Fill)
         .height(Fill)
@@ -563,11 +571,11 @@ pub(crate) fn time_travel_bar(tt: &TimeTravel, clear: f32, room: f32) -> Element
             // as the slider runs, from the oldest: it counted from the
             // newest, down as the slider went up.
             {
-                let said = format!("{} / {}", n - tt.idx, n);
+                let said = super::chrome::nth_of(n - tt.idx, n);
                 super::steady::slot(
                     text(said.clone()).size(ts::SMALL).color(theme::dim()),
                     &said,
-                    &[&format!("{n} / {n}")],
+                    &[&super::chrome::nth_of(n, n)],
                     ts::SMALL,
                 )
             },
@@ -961,13 +969,9 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
     let count = if app.proj.find.query.is_empty() {
         String::new()
     } else if app.proj.find.matches.is_empty() {
-        "0/0".to_string()
+        super::chrome::nth_of(0, 0)
     } else {
-        format!(
-            "{}/{}",
-            app.proj.find.current + 1,
-            app.proj.find.matches.len()
-        )
+        super::chrome::nth_of(app.proj.find.current + 1, app.proj.find.matches.len())
     };
 
     let find = &app.proj.find;
@@ -1010,27 +1014,25 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
     .ringed(9.0);
 
     // Previous and next read as live while there is a match to go to — in
-    // the text's own colour, a size up — and as off, and are, while there
-    // is none: in the muted grey of the ×, they looked off with 16 matches.
-    // Each in the square of the × beside them (the panel's Close), named
-    // with its key where the pointer rests, as a bare icon is.
+    // the grey of the × beside them — and as off, and are, while there is
+    // none: dimmed. One grey for both, they looked off with 16 matches.
+    // Each as tall as the × beside them (the panel's Close) and as wide as
+    // a step is (`chrome::STEP_W`), the two against each other: one pair.
+    // Each in the ×'s square, they stood 29 px apart, far further from each
+    // other than from their count. Named with its key where the pointer
+    // rests, as a bare icon is.
     let enter = if crate::keymap::MAC_KEYS {
         "↩"
     } else {
         "Enter"
     };
     let step = |g: Glyph, name: &'static str, keys: String, msg: Message| {
-        let live = !find.matches.is_empty();
-        let tint = if live { theme::fg() } else { theme::dim() };
-        chrome_tip(
-            button(container(glyph::icon(g, tint, 14.0)).center(Fill))
-                .style(theme::icon_button(false))
-                .width(super::chrome::CLOSE_SIDE)
-                .height(super::chrome::CLOSE_SIDE)
-                .padding(0)
-                .on_press_maybe(live.then(|| super::heard::said(name, msg))),
+        super::chrome::step(
+            g,
             name,
             Some(keys),
+            super::chrome::CLOSE_SIDE,
+            (!find.matches.is_empty()).then_some(msg),
         )
     };
 
@@ -1081,18 +1083,21 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
                 .color(theme::dim())
                 .width(FIND_COUNT_W)
                 .align_x(iced::alignment::Horizontal::Right),
-            step(
-                Glyph::ChevronLeft,
-                tr!("Previous Match"),
-                crate::keymap::local_keys(&format!("⇧{enter}")),
-                Message::Editor(EditorMsg::FindStep(-1))
-            ),
-            step(
-                Glyph::ChevronRight,
-                tr!("Next Match"),
-                enter.to_string(),
-                Message::Editor(EditorMsg::FindStep(1))
-            ),
+            row![
+                step(
+                    Glyph::ChevronLeft,
+                    tr!("Previous Match"),
+                    crate::keymap::local_keys(&format!("⇧{enter}")),
+                    Message::Editor(EditorMsg::FindStep(-1))
+                ),
+                step(
+                    Glyph::ChevronRight,
+                    tr!("Next Match"),
+                    enter.to_string(),
+                    Message::Editor(EditorMsg::FindStep(1))
+                ),
+            ]
+            .align_y(iced::Center),
             super::chrome::close_button(Message::Editor(EditorMsg::FindClosed)),
         ]
         .spacing(6)

@@ -63,13 +63,16 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     // does the code once it is read again.
     let held_above =
         super::active_overlay(app).is_some_and(|o| o.holds_keys()) || app.tutorial.is_some();
-    Element::new(TerminalView {
+    let view = Element::new(TerminalView {
         session: &terminal.session,
         tab: terminal.tab,
         font_size: app.font_size,
         release: app.code_focused || held_above,
         ended: terminal.lost,
-    })
+    });
+    // It has a code of jump mode's, which gives it the keys as its tab
+    // does.
+    super::jump::panel(view, Message::Terminal(TerminalMsg::Show(terminal.tab)))
 }
 
 // ---------------------------------------------------------------- colours

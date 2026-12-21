@@ -196,6 +196,14 @@ pub(crate) fn chrome_tip<'a>(
     tip_at(control, name, shortcut, tooltip::Position::Bottom)
 }
 
+/// [`chrome_tip`], for a name made as the control is.
+pub(crate) fn chrome_tip_owned<'a>(
+    control: impl Into<Element<'a, Message>>,
+    name: String,
+) -> Element<'a, Message> {
+    tip_at(control, name, None, tooltip::Position::Bottom)
+}
+
 /// An action done again and again — refresh, rebuild, expand every branch,
 /// close — drawn as its icon and named by its tooltip, where a word would
 /// crowd the row. With no message it is drawn, and does nothing.

@@ -992,6 +992,7 @@ dependencies = [
  "ignore",
  "libc",
  "lzma-rs",
+ "pulldown-cmark",
  "quick-xml",
  "ring",
  "rustls",

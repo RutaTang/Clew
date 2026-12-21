@@ -438,7 +438,7 @@ fn answers_read_as_the_popup_shows_them() {
     );
     assert_eq!(
         lean_answer(LeanGoal::Tactic(vec!["⊢ p".into(), "⊢ q".into()], None)).markdown,
-        "**Goal 1 of 2**\n\n```lean\n⊢ p\n```\n\n**Goal 2 of 2**\n\n```lean\n⊢ q\n```"
+        "**Goal 1/2**\n\n```lean\n⊢ p\n```\n\n**Goal 2/2**\n\n```lean\n⊢ q\n```"
     );
     // In a tactic proof, the term at the cursor's type too — unless it is
     // the goal said already.

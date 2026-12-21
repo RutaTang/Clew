@@ -3156,7 +3156,6 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         (tr!("Close All Folds"), "zM"),
         (tr!("Older / Newer Commit in Time Travel"), "⌘←   ⌘→"),
         (tr!("Next / Previous Field"), "Tab   ⇧Tab"),
-        (tr!("Code / Sidebar / File Tree / Ask"), "F6   ⇧F6"),
         (
             tr!("Move Up / Down in the File Tree, Open / Close a Folder"),
             "↑ ↓ → ←   j k l h",

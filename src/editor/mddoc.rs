@@ -29,7 +29,7 @@ use std::time::SystemTime;
 
 use iced::widget::markdown::{self, Bullet, Item};
 use iced::widget::{image, svg};
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
 use clew_core::passages::page::Place;
 
@@ -556,13 +556,8 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
     let (read, moved) = richmd::brackets_read(source, &mut in_brackets);
     let source = &*read;
     runs.note(in_brackets);
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_MATH
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
-    let parser = Parser::new_ext(source, options);
+    // As the Import Graph reads the file for its links.
+    let parser = Parser::new_ext(source, clew_core::markdown::options());
     let definitions = Definitions(
         parser
             .reference_definitions()
@@ -1290,6 +1285,13 @@ pub fn resolve_link(dir: &str, url: &str) -> String {
         // Out of the project: as written, for the opener to refuse.
         (None, _) => url.to_string(),
     }
+}
+
+/// Whether a link to `url` leaves Clew when pressed: an address of the
+/// web or of another program (`https:`, `mailto:`), not a file of the
+/// project, a place in the page, or a line Clew itself cites (`clew:`).
+pub fn leaves_clew(url: &str) -> bool {
+    clew_core::markdown::is_outside(url) && !url.trim_start().starts_with("clew:")
 }
 
 /// The project file a picture at `url` in the file at `dir` is: `None`

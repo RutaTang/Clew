@@ -38,6 +38,13 @@ pub(super) fn says(app: &App, words: &str) -> bool {
         .is_ok()
 }
 
+/// Whether the plugin's view in the sidebar has its search drawn.
+fn has_search(app: &App) -> bool {
+    iced_test::simulator(crate::ui::view(app))
+        .find(crate::ui::side_search_id())
+        .is_ok()
+}
+
 /// What the view shown says "Opened" is: how many times a table was.
 fn opened(app: &App) -> String {
     let Some(SideStatus::Built(page)) = app.side_status() else {
@@ -109,8 +116,8 @@ fn a_plugins_view_is_a_view_of_the_sidebar() {
         crate::ui::plugin_face(&app),
         Some((crate::glyph::Glyph::Database, "Tables".to_string()))
     );
-    // Its search is the sidebar's field, as every view's is.
-    assert_eq!(app.sidebar_field(), Some(crate::ui::side_search_id()));
+    // Its search is drawn, as every view's is.
+    assert!(has_search(&app));
 
     // Searched: the rows that have the word, and what they stand under.
     send(&mut app, PluginMsg::SideSearch("ORD".into()));
@@ -138,14 +145,14 @@ fn a_plugins_view_is_a_view_of_the_sidebar() {
     ));
     assert!(says(&app, "No Tables"));
     assert!(!app.plugins.damaged.contains("views"));
-    // No search is drawn over nothing: F6 has no field to go to.
-    assert_eq!(app.sidebar_field(), None);
+    // No search is drawn over nothing.
+    assert!(!has_search(&app));
 
     // One that crashes: said, with a way to try again.
     send(&mut app, PluginMsg::ShowSide(side("broken")));
     assert!(matches!(app.side_status(), Some(SideStatus::Failed(_))));
     assert!(says(&app, "Broken Could Not Be Built") && says(&app, "Try Again"));
-    assert_eq!(app.sidebar_field(), None);
+    assert!(!has_search(&app));
 
     // Try Again while it is being built already (the files changed under
     // the failure): the failure goes and the build is waited for — the
@@ -1321,6 +1328,91 @@ fn a_chart_is_drawn_and_its_bars_answer_the_pointer() {
     if let Some(shots) = std::env::var_os("PROBE_SHOTS").map(PathBuf::from) {
         crate::ui::tests::shoot_window(&app, &shots, "chart");
     }
+}
+
+/// Jump mode reaches what a plugin's page offers with nothing asked of the
+/// plugin: Clew draws the page, so what is pressed on it is the app's own.
+/// Its numbers are buttons; the cards of its diagram, drawn on a canvas,
+/// have a code each where they go somewhere — they had none.
+#[test]
+fn a_plugins_page_has_jump_modes_codes_on_its_diagram_too() {
+    use clew_plugin::runtime::{
+        Diagram, DiagramCard, DiagramGroup, DiagramLine, Location, Stat, View,
+    };
+    let card = |title: &str, group, opens: bool| DiagramCard {
+        title: title.into(),
+        group,
+        at: opens.then(|| Location {
+            path: "src/lib.rs".into(),
+            line: 1,
+        }),
+        tag: None,
+        tag_icon: None,
+        level: None,
+        action: None,
+    };
+    let group = |title: &str, column| DiagramGroup {
+        title: title.into(),
+        icon: None,
+        column,
+    };
+    let diagram = Diagram {
+        groups: vec![group("Code", 0), group("Tables", 1)],
+        cards: vec![
+            card("home", 0, true),
+            card("invoices", 1, true),
+            card("teams", 1, false),
+        ],
+        lines: vec![DiagramLine {
+            from: 0,
+            to: 1,
+            label: "Read".into(),
+        }],
+        about: None,
+    };
+    let stat = Stat {
+        value: "12".into(),
+        label: "Tables".into(),
+        icon: None,
+        level: None,
+        action: Some(clew_plugin::runtime::Action {
+            command: "say".into(),
+            input: None,
+            ..clew_plugin::runtime::Action::default()
+        }),
+    };
+    let mut app = scanned_app("plugin-jump");
+    app.show_plugin_page(crate::app::plugins::PluginPage::new(
+        "views".into(),
+        "Views".into(),
+        View {
+            title: "Page".into(),
+            blocks: vec![Block::Stats(vec![stat]), Block::Diagram(diagram)],
+            ..View::default()
+        },
+    ));
+    app.jump = Some(String::new());
+    crate::ui::tests::draw_window(&app);
+    let mut pressed: Vec<(usize, usize)> = crate::ui::jump::dealt(app.main_window)
+        .iter()
+        .filter_map(|(_, m)| match m {
+            Message::Plugin(PluginMsg::Open { block, row }) => Some((*block, *row)),
+            _ => None,
+        })
+        .collect();
+    pressed.sort_unstable();
+    assert_eq!(
+        pressed,
+        [(0, 0), (1, 0), (1, 1)],
+        "the number, and each card that goes somewhere"
+    );
+    // The page's search has one too, as every field has.
+    assert!(
+        crate::ui::jump::dealt(app.main_window)
+            .iter()
+            .any(|(_, m)| matches!(m, Message::Window(WindowMsg::JumpField(_)))),
+        "a field"
+    );
 }
 
 /// A page's numbers stand side by side, each with its icon; the one that

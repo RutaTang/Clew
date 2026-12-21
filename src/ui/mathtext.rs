@@ -195,6 +195,7 @@ pub(crate) fn paragraph<'a, Message: 'a>(
     setting: Setting,
     on_link: impl Fn(String) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
+    let spans = outside_marked(spans);
     if !has_formulas(&spans) {
         return set(spans, Vec::new(), setting, on_link);
     }
@@ -222,6 +223,39 @@ pub(crate) fn paragraph<'a, Message: 'a>(
         .spacing(setting.size * ROUND_FORMULA)
         .width(Fill)
         .into()
+}
+
+/// What stands after a link that leaves Clew: an arrow out, with the room
+/// before it one no line is broken at.
+const OUT_MARK: &str = "\u{a0}\u{2197}";
+
+/// `spans`, with an arrow after each link that leaves Clew
+/// ([`crate::editor::mddoc::leaves_clew`]): a link to a file of the project opens
+/// it here, one to the web opens a browser, and till pressed the two read
+/// alike. The arrow is the link's own — in its colour, and pressed with
+/// it — after the last of its words.
+pub(crate) fn outside_marked(spans: Vec<Span<'static, String>>) -> Vec<Span<'static, String>> {
+    let leaves = |span: &Span<'static, String>| {
+        span.link
+            .as_deref()
+            .is_some_and(crate::editor::mddoc::leaves_clew)
+    };
+    if !spans.iter().any(leaves) {
+        return spans;
+    }
+    let mut marked = Vec::with_capacity(spans.len() + 2);
+    let mut spans = spans.into_iter().peekable();
+    while let Some(span) = spans.next() {
+        let ends = leaves(&span) && spans.peek().is_none_or(|next| next.link != span.link);
+        let mark = ends.then(|| {
+            Span::new(OUT_MARK)
+                .color_maybe(span.color)
+                .link(span.link.clone().unwrap_or_default())
+        });
+        marked.push(span);
+        marked.extend(mark);
+    }
+    marked
 }
 
 /// `spans` as a paragraph, `formulas` drawn in the room kept for them.
@@ -912,6 +946,58 @@ impl<'a, Message: 'a> From<MathText<'a, Message>> for Element<'a, Message> {
 mod tests {
     use super::*;
     use crate::render::MathPiece;
+
+    /// A link to the web ends in an arrow out, in the link's colour and
+    /// pressed with it — once, after the last of its words — and a link to
+    /// a file, to a place in the page or to a line Clew cites has none.
+    #[test]
+    fn a_link_that_leaves_clew_is_marked() {
+        let accent = Color::from_rgb(0.2, 0.4, 0.9);
+        let link =
+            |text: &'static str, to: &str| Span::new(text).color(accent).link(to.to_string());
+        let spans: Vec<Span<'static, String>> = vec![
+            Span::new("See the "),
+            link("market rule", "rules/market.md#clearing"),
+            Span::new(", "),
+            link("the ", "https://example.com/spec"),
+            link("spec", "https://example.com/spec"),
+            Span::new(", "),
+            link("here", "#usage"),
+            Span::new(", "),
+            link("src/a.rs:3", "clew:src/a.rs:3"),
+            Span::new(" and "),
+            link("mail", "mailto:a@example.com"),
+        ];
+        let marked = outside_marked(spans.clone());
+        let texts: Vec<&str> = marked.iter().map(|span| &*span.text).collect();
+        assert_eq!(
+            texts,
+            [
+                "See the ",
+                "market rule",
+                ", ",
+                "the ",
+                "spec",
+                OUT_MARK,
+                ", ",
+                "here",
+                ", ",
+                "src/a.rs:3",
+                " and ",
+                "mail",
+                OUT_MARK,
+            ]
+        );
+        let mark = &marked[5];
+        assert_eq!(mark.link.as_deref(), Some("https://example.com/spec"));
+        assert_eq!(mark.color, Some(accent));
+        // A paragraph with no such link is left as it is.
+        let inside: Vec<Span<'static, String>> = spans.into_iter().take(3).collect();
+        assert_eq!(outside_marked(inside.clone()).len(), inside.len());
+        assert!(crate::editor::mddoc::leaves_clew("HTTPS://x.dev"));
+        assert!(!crate::editor::mddoc::leaves_clew("docs/a.md"));
+        assert!(!crate::editor::mddoc::leaves_clew("clew:src/a.rs:3"));
+    }
 
     /// Words of 16 on lines of 24.
     fn setting() -> Setting {

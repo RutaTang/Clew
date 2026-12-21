@@ -55,13 +55,30 @@ pub(super) fn diagram<'a>(
     open: impl Fn(usize) -> Message + 'a,
 ) -> Element<'a, Message> {
     let tall = arranged.height + 2.0 * MARGIN;
-    Layered::new(Cards {
+    // The cards that go somewhere: pressed by name, said aloud, and by a
+    // code of jump mode's, as a page's tiles are. They had neither: drawn
+    // on a canvas, they were no button of the window's.
+    let presses = diagram.cards.iter().filter(|c| goes(c)).count();
+    if super::heard::gathering() {
+        for (n, card) in diagram.cards.iter().enumerate() {
+            if goes(card) {
+                super::heard::row(|| card.title.clone(), open(n));
+            }
+        }
+    }
+    let cards = Layered::new(Cards {
         diagram,
         arranged,
         open: Box::new(open),
     })
-    .height(Length::Fixed(tall))
-    .into()
+    .height(Length::Fixed(tall));
+    super::jump::spots(cards, presses)
+}
+
+/// Whether a press of `card`, once picked, goes anywhere: to a place in the
+/// code, or by a command of its plugin's.
+fn goes(card: &DiagramCard) -> bool {
+    card.action.is_some() || card.at.is_some()
 }
 
 /// The diagram as it is arranged, whatever it is drawn with.
@@ -498,7 +515,7 @@ impl canvas::Program<Message> for Cards<'_> {
         if *event == pressed && cursor.is_over(bounds) {
             let picked = self.picked(state);
             let card = under.and_then(|card| self.diagram.cards.get(card));
-            let goes = card.is_some_and(|c| c.action.is_some() || c.at.is_some());
+            let goes = card.is_some_and(goes);
             if under.is_some() && under == picked && goes {
                 let open = (self.open)(under.unwrap_or_default());
                 return Some(Action::publish(open).and_capture());
@@ -567,6 +584,17 @@ impl canvas::Program<Message> for Cards<'_> {
                 _ => Look::Plain,
             };
             self.draw_card(&mut frame, self.rect(across, n), card, look);
+        }
+        // Jump mode's codes: on each card that goes somewhere, what a
+        // press of it, picked, sends.
+        if super::jump::spotting() {
+            for (n, card) in self.diagram.cards.iter().enumerate() {
+                let r = self.rect(across, n);
+                if goes(card) && r.width >= 8.0 && r.height >= 8.0 {
+                    let place = r + iced::Vector::new(bounds.x, bounds.y);
+                    super::jump::spot(place, bounds, (self.open)(n));
+                }
+            }
         }
         if let Some(card) = picked {
             self.draw_labels(&mut frame, across, card);

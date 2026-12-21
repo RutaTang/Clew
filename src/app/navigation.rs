@@ -1507,10 +1507,7 @@ impl App {
             return;
         }
         self.tree_focused = false;
-        if self.region == keys::Region::Tree {
-            self.region = keys::Region::Code;
-            self.code_focused = true;
-        }
+        self.code_focused = true;
     }
 
     /// [`Self::tree_cursor_rel`]'s place among `rows`.
@@ -1580,12 +1577,10 @@ impl App {
                 // the key handler too: `shell::forward_key`).
                 self.escape_taken = true;
                 self.code_focused = true;
-                self.region = keys::Region::Code;
                 return Task::none();
             }
             TreeKey::Type(c) => {
                 self.file_filter.push(c);
-                self.region = keys::Region::Sidebar;
                 return Task::batch([
                     iced::widget::operation::focus(ui::file_filter_id()),
                     iced::widget::operation::move_cursor_to_end(ui::file_filter_id()),
@@ -1599,7 +1594,6 @@ impl App {
         };
         // ↑ on the first row goes back up to the filter, as ↓ came down.
         if key == TreeKey::Up && at == 0 {
-            self.region = keys::Region::Sidebar;
             return Task::batch([
                 iced::widget::operation::focus(ui::file_filter_id()),
                 iced::widget::operation::move_cursor_to_end(ui::file_filter_id()),
@@ -1662,7 +1656,6 @@ impl App {
                     rel: row.rel.clone(),
                     line: None,
                 }));
-                self.region = keys::Region::Code;
                 return Task::batch([task, iced::widget::operation::focus(keys::nowhere())]);
             }
             TreeKey::Preview => {

@@ -531,6 +531,51 @@ pub(crate) fn slot<'a>() -> Element<'a, Message> {
 /// Side of a panel's close button.
 pub(crate) const CLOSE_SIDE: f32 = 28.0;
 
+/// The size a search's ‹ and › are drawn at, and how wide each one's
+/// button is: the two stand against each other with no room between, one
+/// pair. A chevron's ink is a third of its mark, so each alone in a square
+/// of 26 or 28 left the two 23 to 29 px apart, further from each other
+/// than from the count they step through.
+pub(crate) const STEP_MARK: f32 = 14.0;
+pub(crate) const STEP_W: f32 = STEP_MARK + 2.0 * 2.0;
+
+/// One of a search's two steps, ‹ to the match before and › to the one
+/// after: the same over the code (the Find bar) and in a graph's search.
+/// In the grey of the icons beside them while there is a match to go to;
+/// dimmed, and pressing nothing, while there is none. (In the words' own
+/// black they were the loudest thing in their field.) [`STEP_W`] wide and
+/// `height` tall, named by `name` with its `keys` where the pointer rests.
+pub(crate) fn step<'a>(
+    glyph: Glyph,
+    name: &'a str,
+    keys: Option<String>,
+    height: f32,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    let tint = if msg.is_some() {
+        theme::fg_muted()
+    } else {
+        theme::dim()
+    };
+    let msg = msg.map(|m| super::heard::said(name, m));
+    super::chrome_tip(
+        button(container(glyph::icon(glyph, tint, STEP_MARK)).center(Fill))
+            .style(theme::icon_button(false))
+            .width(STEP_W)
+            .height(height)
+            .padding(0)
+            .on_press_maybe(msg),
+        name,
+        keys,
+    )
+}
+
+/// Which of how many — a match, a step, a commit, a page: "2/5", in every
+/// place and every language. Some places said "2 of 5", one "2 / 5".
+pub(crate) fn nth_of(at: impl std::fmt::Display, total: impl std::fmt::Display) -> String {
+    format!("{at}/{total}")
+}
+
 /// The size a panel's × is drawn at.
 pub(crate) const CLOSE_ICON: f32 = 14.0;
 

@@ -71,17 +71,28 @@ pub struct ViewMemo {
     /// The project-calls overlay's rankings, keyed by
     /// `(ProjectCallsState::graph_rev, ProjectSession::symbol_index_rev)`: the
     /// graph they rank, and the symbol index that says which nodes are tests.
-    pub(crate) calls_summary: Memo<(u64, u64), CallsSummary>,
+    pub(crate) calls_summary: Memo<(u64, u64, crate::app::Only), CallsSummary>,
     /// Each of the call graph's nodes as its list's search reads it — its
     /// name as it is called from outside its owner (`SymbolEntry::shown_name`),
     /// in lower case — by node id. Keyed as `calls_summary` is.
     pub(crate) calls_names: Memo<(u64, u64), Vec<String>>,
     /// What the Call Graph's list finds for a query, best first: node ids.
     /// Keyed by the graph's and the index's generation and the query.
-    pub(crate) calls_found: Memo<(u64, u64, String), Vec<usize>>,
+    pub(crate) calls_found: Memo<(u64, u64, crate::app::Only, String), Vec<usize>>,
     /// What the Import Graph's list finds for a query (`ui::imports_found`).
-    /// Keyed by the import graph's generation and the query.
-    pub(crate) imports_found: Memo<(u64, String), ImportsFound>,
+    /// Keyed by the import graph's generation, which rankings its places
+    /// are in (`App::import_ranks_id`) and the query.
+    pub(crate) imports_found: Memo<(u64, u64, String), ImportsFound>,
+    /// The languages of the call graph's functions and passages, the one
+    /// with the most first (`App::graph_languages`). Keyed by the graph's
+    /// generation.
+    pub(crate) calls_languages: Memo<u64, Vec<&'static str>>,
+    /// The languages of the type graph's types, likewise. Keyed by what
+    /// the graph was built from.
+    pub(crate) types_languages: Memo<Option<(u64, u64)>, Vec<&'static str>>,
+    /// How many types, relations and inheritance links the Type Graph's
+    /// list holds of the languages it is narrowed to (`ui::listed`).
+    pub(crate) types_counted: Memo<TypesCountedKey, (usize, usize, usize)>,
     /// What the Type Graph's list finds for a query, best first: type ids
     /// (`ui::types_found`).
     pub(crate) types_found: Memo<TypesFoundKey, Vec<usize>>,
@@ -180,9 +191,14 @@ pub(crate) struct MapListed {
 /// One "CONTAINS" row: what it shows, and the node it opens.
 pub(crate) type ChildRow = (String, crate::explain::Node);
 
+/// What the Type Graph's counts of some languages are kept by: what the
+/// type graph was built from, and the languages.
+pub(crate) type TypesCountedKey = (Option<(u64, u64)>, crate::app::Only);
+
 /// What a search of the Type Graph's list is of: what the type graph was
-/// built from (`ProjectSession::type_graph_key`), and the query.
-pub(crate) type TypesFoundKey = (Option<(u64, u64)>, String);
+/// built from (`ProjectSession::type_graph_key`), the languages it is
+/// narrowed to, and the query.
+pub(crate) type TypesFoundKey = (Option<(u64, u64)>, crate::app::Only, String);
 
 /// What the DOCS grouping depends on: the index generation
 /// (`DocsState::generation`) and the three view options that shape it.
@@ -220,6 +236,18 @@ pub(crate) struct ImportRanks {
     pub(crate) all: Vec<RankedFile>,
 }
 
+/// The part of the import graph some languages' files make
+/// (`ImportGraph::only`): which languages, its counts and rankings, and
+/// the cycles among its files — with the number of the layout it came
+/// with, which tells it from the part before it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportsOf {
+    pub(crate) only: crate::app::Only,
+    pub(crate) ranks: ImportRanks,
+    pub(crate) cycles: Vec<Vec<PathBuf>>,
+    pub(crate) seq: u64,
+}
+
 /// What the Import Graph's list finds for a query, best first: files, as
 /// places in [`ImportRanks::all`], and external packages, as places in
 /// [`ImportRanks::externals`].
@@ -252,6 +280,13 @@ pub(crate) struct CallsSummary {
     /// label, by kind then name. Not "uncalled": execution enters through
     /// them.
     pub(crate) entries: Vec<(usize, &'static str)>,
+    /// How many nodes are ranked — the graph's, or those of the language
+    /// it is narrowed to — and of them how many are functions and how
+    /// many a document's passages; and the calls between them.
+    pub(crate) nodes: usize,
+    pub(crate) functions: usize,
+    pub(crate) passages: usize,
+    pub(crate) edges: usize,
 }
 
 #[cfg(test)]

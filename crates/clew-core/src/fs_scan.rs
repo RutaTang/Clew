@@ -171,6 +171,11 @@ pub fn index_language(rel: &str, abs: &Path) -> Option<&'static str> {
     if in_top_noise_dir {
         return None;
     }
+    // A Markdown file is indexed for the files it links to, as a page is
+    // for what it loads ([`crate::markdown`]).
+    if crate::markdown::is_markdown(abs) {
+        return Some(crate::markdown::MARKDOWN);
+    }
     let lang = crate::highlight::detect(abs)?;
     // A JSON file's keys are its outline, not symbols to look for: such
     // files would spend the index's cap. A page and a stylesheet are
@@ -182,8 +187,8 @@ pub fn index_language(rel: &str, abs: &Path) -> Option<&'static str> {
 
 /// The files the indexers take ([`index_language`]), each with its
 /// language, in the order the file cap ([`MAX_INDEX_FILES`]) takes them:
-/// code first, then pages and stylesheets — indexed for what they load,
-/// they get what room the code leaves.
+/// code first, then pages, stylesheets and Markdown — indexed for what
+/// they load or link to, they get what room the code leaves.
 pub fn index_order<'a>(
     files: impl IntoIterator<Item = &'a FileEntry>,
 ) -> Vec<(&'a FileEntry, &'static str)> {

@@ -266,7 +266,7 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
     // between them as wide at every stop.
     if let Some((wt, at, _)) = walk {
         let n = wt.steps.len();
-        let said = format!("{}/{}", at + 1, n);
+        let said = super::chrome::nth_of(at + 1, n);
         controls = controls
             .push(super::chrome::panel_action(
                 Glyph::Restart,
@@ -282,7 +282,7 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
             .push(super::steady::slot(
                 text(said.clone()).size(ts::SMALL).color(theme::dim()),
                 &said,
-                &[&format!("{n}/{n}")],
+                &[&super::chrome::nth_of(n, n)],
                 ts::SMALL,
             ))
             .push(super::chrome::panel_action(
@@ -2542,7 +2542,7 @@ pub(crate) fn approval_card<'a>(
         buttons.push(
             button(
                 text(tr!(
-                    "More Answers ({page} of {pages})",
+                    "More Answers ({page}/{pages})",
                     page = page + 1,
                     pages = pages
                 ))

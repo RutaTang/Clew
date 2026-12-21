@@ -694,18 +694,48 @@ impl TypeGraph {
     /// [`most_derived`](TypeGraph::most_derived) ranks: counted here too,
     /// a row said "used by 3" of a trait its panel listed two users of.
     pub fn most_referenced(&self, limit: usize) -> Vec<usize> {
-        self.ranked(limit, |id| self.used_by(id))
+        self.most_referenced_among(limit, |_| true)
     }
 
     /// The types most others inherit from.
     pub fn most_derived(&self, limit: usize) -> Vec<usize> {
-        self.ranked(limit, |id| self.subtypes(id))
+        self.most_derived_among(limit, |_| true)
     }
 
     /// The types using the most others.
     pub fn most_dependent(&self, limit: usize) -> Vec<usize> {
+        self.most_dependent_among(limit, |_| true)
+    }
+
+    /// [`most_referenced`](TypeGraph::most_referenced) among the types
+    /// `among` takes: one language's, where the graph is narrowed to one.
+    pub fn most_referenced_among(
+        &self,
+        limit: usize,
+        among: impl Fn(&TypeNode) -> bool,
+    ) -> Vec<usize> {
+        self.ranked(limit, |id| self.used_by(id), among)
+    }
+
+    /// [`most_derived`](TypeGraph::most_derived) among the types `among`
+    /// takes.
+    pub fn most_derived_among(
+        &self,
+        limit: usize,
+        among: impl Fn(&TypeNode) -> bool,
+    ) -> Vec<usize> {
+        self.ranked(limit, |id| self.subtypes(id), among)
+    }
+
+    /// [`most_dependent`](TypeGraph::most_dependent) among the types
+    /// `among` takes.
+    pub fn most_dependent_among(
+        &self,
+        limit: usize,
+        among: impl Fn(&TypeNode) -> bool,
+    ) -> Vec<usize> {
         let uses: Vec<usize> = (0..self.nodes.len()).map(|id| self.uses(id)).collect();
-        self.ranked(limit, |id| uses[id])
+        self.ranked(limit, |id| uses[id], among)
     }
 
     /// The `limit` types `count` counts the most of, most first, then by
@@ -713,11 +743,18 @@ impl TypeGraph {
     /// it has any ([`is_own`]): a library kept in its tree and its tests'
     /// fixtures are no types of its design, and led its rankings — a
     /// vendored `Id` the third most used, every base type a fixture's.
-    /// They stay on the map and in what the search finds.
-    fn ranked(&self, limit: usize, count: impl Fn(usize) -> usize) -> Vec<usize> {
+    /// They stay on the map and in what the search finds. Of the types
+    /// `among` takes.
+    fn ranked(
+        &self,
+        limit: usize,
+        count: impl Fn(usize) -> usize,
+        among: impl Fn(&TypeNode) -> bool,
+    ) -> Vec<usize> {
         let any_own = self.own.iter().any(|&own| own);
         let mut ids: Vec<usize> = (0..self.nodes.len())
             .filter(|&id| count(id) > 0 && (!any_own || self.own[id]))
+            .filter(|&id| among(&self.nodes[id]))
             .collect();
         ids.sort_by(|&a, &b| {
             count(b)

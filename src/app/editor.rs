@@ -2709,6 +2709,14 @@ impl App {
                 }
                 Task::none()
             }
+            EditorMsg::PaneKeys(pane) => {
+                if pane == 0 || self.proj.split {
+                    self.proj.active = pane;
+                }
+                // From whichever field, the tree or the terminal had them.
+                self.code_focused = true;
+                operation::focus(crate::app::keys::nowhere())
+            }
             EditorMsg::PictureDecoded { id, picture } => {
                 self.on_picture_decoded(id, picture);
                 Task::none()
