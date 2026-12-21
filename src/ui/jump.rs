@@ -2,8 +2,11 @@
 //! letters on each button, switch and row the window offers — of the layer
 //! on top, as a click reaches — and typing a code presses it, sending the
 //! very message its click sends. Esc, or a letter no code goes on with,
-//! puts the codes away. A field has a code too, which gives it the keys;
-//! a menu dropped from a control has them on its rows, alone, while it is
+//! puts the codes away. A field has a code too, which gives it the keys,
+//! and so has each part of the window that takes them as a whole — a
+//! pane's code, the Files view's tree, the terminal — larger, in its
+//! middle ([`panel`]): every place the keys can be is a code away.
+//! A menu dropped from a control has them on its rows, alone, while it is
 //! down; and what lies under Ask's card has none, as no click reaches it.
 //! The keys the codes take from a field go back to it when the codes are
 //! put away with nothing pressed.
@@ -40,6 +43,10 @@ const LETTERS: &[u8] = b"asdfjklghqwertyuiopzxcvbnm";
 
 /// A badge's text size.
 const BADGE_SIZE: f32 = 10.0;
+
+/// The text size of the badge of a part of the window ([`panel`]):
+/// larger than a control's, which it is told from by that.
+const PANEL_BADGE_SIZE: f32 = 15.0;
 
 /// How far a badge stands out left of its control's left edge.
 const BADGE_OUT: f32 = 4.0;
@@ -334,6 +341,38 @@ pub(crate) fn mark_named<'a>(
     })
 }
 
+/// `content`, a part of the window that takes the keys as a whole — a
+/// pane's code, the Files view's tree, the terminal — and `message`, what
+/// gives them to it, as a click in it does: while the codes are up it has
+/// one of its own, larger than a control's and in its middle
+/// ([`place_panel`]), and typing it sends `message`.
+pub(crate) fn panel<'a>(
+    content: impl Into<Element<'a, Message>>,
+    message: Message,
+) -> Element<'a, Message> {
+    let content = content.into();
+    let built = BUILD.with(|b| {
+        let mut b = b.borrow_mut();
+        if !b.on {
+            return None;
+        }
+        let layer = b.layer.unwrap_or(Layer::Window);
+        b.marks[layer as usize] += 1;
+        let id = b.next;
+        b.next += 1;
+        Some((layer, id))
+    });
+    let Some((layer, id)) = built else {
+        return content;
+    };
+    Element::new(Panel {
+        content,
+        message,
+        layer,
+        id,
+    })
+}
+
 /// `content`, said to be the part `tag` of the window — a layer, the
 /// Files view's tree — for the census of it ([`ring`]).
 pub(crate) fn scope<'a>(
@@ -573,6 +612,15 @@ struct Mark<'a> {
     /// What its control is called, as it said when built (while the ring
     /// or the codes are up).
     name: Option<String>,
+}
+
+/// A part of the window that takes the keys as a whole ([`panel`]).
+struct Panel<'a> {
+    content: Element<'a, Message>,
+    message: Message,
+    layer: Layer,
+    /// The number it was built with.
+    id: usize,
 }
 
 /// A part of the window, said to the census of it ([`scope`]).
@@ -984,7 +1032,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Root<'_> {
                 Vec::new()
             };
             let reach = self.reach;
-            let tree_keys = super::files_tree_keys_id();
+            let parts = [super::files_tree_keys_id(), super::terminal::view_id()];
             self.fields = if self.menu {
                 Vec::new()
             } else {
@@ -992,11 +1040,12 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Root<'_> {
                     .stops
                     .iter()
                     .filter(|s| reach.reaches(s.layer))
-                    // Not the Files view's tree, which takes keys as a
-                    // field does: its rows have the codes, and one for all
-                    // of it stood over the first of them, a badge on
+                    // Not the Files view's tree or the terminal, which
+                    // take keys as a field does: each has the code of a
+                    // part of the window ([`panel`]). A field's, for all
+                    // of the tree, stood over its first row, a badge on
                     // nothing.
-                    .filter(|s| s.id.as_ref() != Some(&tree_keys))
+                    .filter(|s| !s.id.as_ref().is_some_and(|id| parts.contains(id)))
                     .filter_map(|s| match (s.kind, s.seen) {
                         (StopKind::Field { index, .. }, Some(seen))
                             if seen.width >= 1.0
@@ -1511,6 +1560,76 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Mark<'_> {
     }
 }
 
+impl Widget<Message, iced::Theme, iced::Renderer> for Panel<'_> {
+    transparent!();
+    transparent_layout!();
+    transparent_update!();
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.custom(
+            None,
+            layout.bounds(),
+            &mut ring::PanelSeen {
+                id: self.id,
+                layer: self.layer,
+            },
+        );
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        let Some(seen) = layout.bounds().intersection(viewport) else {
+            return;
+        };
+        if seen.width < 1.0 || seen.height < 1.0 {
+            return;
+        }
+        let shown = DEALING.with(|d| {
+            let mut d = d.borrow_mut();
+            let d = d.as_mut()?;
+            // As a mark: none while a menu is down, nor out of a click's
+            // reach.
+            if d.menu || d.over || !d.reach.reaches(self.layer) || d.covered.contains(&self.id) {
+                return None;
+            }
+            if d.dealt.len() >= codes_of(d.len) {
+                return None;
+            }
+            let code = code(d.dealt.len(), d.len);
+            d.dealt.push((code.clone(), self.message.clone()));
+            // Its badge is kept off by those dealt after it; not all of
+            // it, as a control is: what is in it has badges of its own.
+            let at = place_panel(seen, code.len(), &d.badges);
+            d.badges.push(at);
+            let shown = code.starts_with(&d.typed);
+            shown.then_some((at, code, d.typed.len()))
+        });
+        if let Some((at, code, typed)) = shown {
+            badge_of(renderer, at, &code, typed, PANEL_BADGE_SIZE);
+        }
+    }
+}
+
 /// How far the ring stands out round its control.
 const RING_OUT: f32 = 2.0;
 
@@ -1561,7 +1680,7 @@ fn ring_bounds(at: Rectangle, room: Rectangle) -> Rectangle {
 /// on its top-left corner, mostly above it — only [`BADGE_OVER`] of it
 /// down over the control — and inside `room`, what of the window is seen.
 fn badge_bounds(at: Rectangle, room: Rectangle, letters: usize) -> Rectangle {
-    let width = (letters as f32 * BADGE_SIZE * 0.62 + 6.0).round();
+    let width = (letters as f32 * BADGE_SIZE * 0.62 + 2.0 * badge_pad(BADGE_SIZE)).round();
     let height = (BADGE_SIZE + 4.0).round();
     let above = at.y + BADGE_OVER - height;
     let x = (at.x - BADGE_OUT).max(room.x).round();
@@ -1764,9 +1883,46 @@ fn place_field(at: Rectangle, room: Rectangle, letters: usize, badges: &[Rectang
     along
 }
 
+/// How much room a badge's letters have at either side, for letters of
+/// `size`.
+fn badge_pad(size: f32) -> f32 {
+    (size * 0.3).round()
+}
+
+/// Where the badge of a `letters`-long code goes for a part of the window
+/// of which `seen` shows ([`panel`]): in its middle, where no control's
+/// is — on a corner it read as the code of the control nearest to it,
+/// and at the right edge of the Files view's tree, clear of its files'
+/// names, as out of place: every part's is in its middle — and under a
+/// badge that is there already.
+fn place_panel(seen: Rectangle, letters: usize, badges: &[Rectangle]) -> Rectangle {
+    let size = PANEL_BADGE_SIZE;
+    let width = (letters as f32 * size * 0.62 + 2.0 * badge_pad(size)).round();
+    let height = (size + 8.0).round();
+    let middle = Rectangle {
+        x: (seen.center_x() - width / 2.0).round(),
+        y: (seen.center_y() - height / 2.0).round(),
+        width,
+        height,
+    };
+    let mut at = middle;
+    while let Some(o) = badges.iter().find(|o| o.intersects(&at.expand(1.0))) {
+        at.y = (o.y + o.height + 2.0).round();
+        if at.y + at.height > seen.y + seen.height {
+            return middle;
+        }
+    }
+    at
+}
+
 /// A code's badge at `bounds` (see [`place`]), the letters already typed
 /// dimmed.
 fn badge(renderer: &mut iced::Renderer, bounds: Rectangle, code: &str, typed: usize) {
+    badge_of(renderer, bounds, code, typed, BADGE_SIZE);
+}
+
+/// [`badge`], its letters of `size`.
+fn badge_of(renderer: &mut iced::Renderer, bounds: Rectangle, code: &str, typed: usize, size: f32) {
     let palette = crate::theme::active();
     let height = bounds.height;
     let room = Rectangle {
@@ -1782,7 +1938,7 @@ fn badge(renderer: &mut iced::Renderer, bounds: Rectangle, code: &str, typed: us
                 border: Border {
                     color: palette.on_accent,
                     width: 1.0,
-                    radius: 4.0.into(),
+                    radius: (size * 0.4).into(),
                 },
                 ..renderer::Quad::default()
             },
@@ -1790,8 +1946,8 @@ fn badge(renderer: &mut iced::Renderer, bounds: Rectangle, code: &str, typed: us
         );
         let upper = code.to_uppercase();
         let (done, rest) = upper.split_at(typed.min(upper.len()));
-        let advance = BADGE_SIZE * 0.62;
-        let mut x = bounds.x + 3.0;
+        let advance = size * 0.62;
+        let mut x = bounds.x + badge_pad(size);
         for (part, color) in [
             (
                 done,
@@ -1810,7 +1966,7 @@ fn badge(renderer: &mut iced::Renderer, bounds: Rectangle, code: &str, typed: us
                 iced::advanced::Text {
                     content: part.to_string(),
                     bounds: Size::new(w + 2.0, height),
-                    size: Pixels(BADGE_SIZE),
+                    size: Pixels(size),
                     line_height: iced::widget::text::LineHeight::Absolute(Pixels(height)),
                     font: crate::fonts::CODE_BOLD,
                     align_x: iced::advanced::text::Alignment::Left,

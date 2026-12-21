@@ -386,14 +386,11 @@ impl App {
         self.voice.speech.let_go_of_unsaid();
     }
 
-    /// Ask hidden to its pill, its menu of sessions closed and emptied —
-    /// and no longer F6's to put away: opened again by hand after, F6
-    /// going on from it hid the Ask the reader had opened.
+    /// Ask hidden to its pill, its menu of sessions closed and emptied.
     pub(crate) fn put_ask_away(&mut self) {
         self.ask_sessions_menu = false;
         self.ask_sessions_query.clear();
         self.ask_view = AskView::Hidden;
-        self.ask_by_f6 = None;
     }
 
     /// Esc's step down for the Ask window: large to a card, a card hidden to
@@ -780,8 +777,11 @@ impl App {
                 .iter()
                 .take(4)
                 .map(|(n, _)| node_file(n))
+                // By what imports it: a page that links to it is no
+                // neighbour to read beside it.
                 .filter(|f| {
-                    self.proj.import_graph.fan_in(f) + self.proj.import_graph.fan_out(f) <= 20
+                    let graph = &self.proj.import_graph;
+                    graph.importers(f).len() + graph.fan_out(f) <= 20
                 })
                 .collect();
             let mut added = 0usize;

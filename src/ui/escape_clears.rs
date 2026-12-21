@@ -54,7 +54,7 @@ impl<'a, Message> EscapeClears<'a, Message> {
 
     /// Its content is the field's whole well, rounded by `radius`: its edge
     /// lit in the accent while the field has the keyboard, as every other
-    /// field's is — the Files filter, reached by F6, showed only a caret.
+    /// field's is — the Files filter, reached by a key, showed only a caret.
     pub(crate) fn ringed(mut self, radius: f32) -> Self {
         self.ring = Some(radius);
         self
@@ -231,7 +231,7 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for EscapeClea
             viewport,
         );
         // Whether the field has the keyboard now, for the edge drawn: the
-        // keyboard can come to it by a key elsewhere (F6), as well as by a
+        // keyboard can come to it by a key elsewhere (its code in jump mode), as well as by a
         // click on it.
         if self.ring.is_some() {
             let mut focused = AnyFocused(false);

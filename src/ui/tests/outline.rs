@@ -427,7 +427,8 @@ fn a_place_past_the_end_is_in_the_last_part() {
     assert_eq!(lit_name(&window), "Part 99");
 }
 
-/// F6 reaches its search, where Enter goes to the first part found.
+/// Its search's code in jump mode gives it the keys, and Enter there goes
+/// to the first part found.
 #[test]
 fn the_keys_reach_the_outlines_search() {
     let text = hundred_parts();
@@ -441,10 +442,8 @@ fn the_keys_reach_the_outlines_search() {
     )));
     app.code_focused = true;
     let mut driven = Driven::new(&app);
-    let task = app.cycle_region(true);
-    driven.carry_out(&app, task);
-    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
-    assert_eq!(driven.focused(&app), Some(crate::ui::outline_search_id()));
+    super::jump_to_field(&mut driven, &mut app, crate::ui::outline_search_id());
+    assert!(!app.code_focused);
     use keyboard::key::Named;
     for letter in "part 42".chars() {
         let key = keyboard::Key::Character(letter.to_string().into());

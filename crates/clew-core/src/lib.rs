@@ -125,6 +125,7 @@ pub mod logs;
 pub mod lsp;
 pub mod lua;
 pub mod maps;
+pub mod markdown;
 pub mod mcp;
 pub mod net;
 pub mod notebook;

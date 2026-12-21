@@ -3578,6 +3578,7 @@ fn a_word_that_closes_answers_only_the_question_on_top() {
         picks: Vec::new(),
         at: 0,
         chosen: None,
+        stays: false,
         owner: None,
         built: 0,
     };

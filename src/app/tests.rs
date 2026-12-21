@@ -19,9 +19,11 @@ mod everylang;
 mod fakerun;
 mod formats;
 mod graph_search;
+mod graphlang;
 mod importmap;
 mod insight;
 mod integrations;
+mod mdlinks;
 mod navigation_debug;
 mod overview_walks;
 mod palette;
@@ -18260,8 +18262,8 @@ fn the_files_view_learns_what_the_working_tree_changes() {
 /// there, as a focus ring shows only where keys moved it: a click gives
 /// the tree the keys without a ring (it ringed the folder just clicked,
 /// beside the open file's own mark), the first arrow rings its row, and
-/// a click takes the ring away again. Brought in by the keys — F6, Tab,
-/// ↓ from the filter — the ring is there at once.
+/// a click takes the ring away again. Brought in by the keys — its code
+/// in jump mode, ↓ from the filter — the ring is there at once.
 #[test]
 fn the_files_tree_rings_its_row_for_the_keyboard_only() {
     use crate::app::message::TreeKey;
@@ -18398,11 +18400,10 @@ fn the_trees_keys_go_back_when_it_goes() {
     let _ = app.update(Message::Window(WindowMsg::TreeFocused(true)));
     let _ = app.update(Message::Window(WindowMsg::TreeKey(TreeKey::First)));
     let _ = app.update(Message::Window(WindowMsg::TreeKey(TreeKey::Up)));
-    assert_eq!(app.region, crate::app::keys::Region::Sidebar);
+    assert!(!app.code_focused, "the filter's");
     // Esc in the filter: the code's.
     let _ = app.update(Message::Window(WindowMsg::FileFilterEscaped));
     assert!(app.code_focused);
-    assert_eq!(app.region, crate::app::keys::Region::Code);
 }
 
 /// Opening a project in a repository reads its branch by itself: the read
@@ -22520,6 +22521,7 @@ fn a_map_laid_out_across_a_cycle_change_rings_the_cycles_of_now() {
         resolver: Arc::new(app.import_resolver().unwrap()),
         cycles: Some(vec![vec![lib.clone()]]),
         ranks: None,
+        languages: None,
         applied: imports::Applied {
             changed: true,
             structure_changed: true,
@@ -26782,6 +26784,7 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             seq: app.proj.graph_layout_seq,
             overlay: Overlay::ProjectCalls,
             layout: Ok(Default::default()),
+            narrowed: None,
         }),
         Message::Graph(GraphMsg::RefineWaitOver {
             stamp: s(),
@@ -27560,7 +27563,10 @@ fn fill_project_session(app: &mut App) {
     p.remote_lsp_init
         .insert("rust".into(), serde_json::json!({"x": 1}));
     // A memo filled for this project, and the import rankings.
-    let _ = p.view_memo.calls_summary.get_or((16, 1), Default::default);
+    let _ = p
+        .view_memo
+        .calls_summary
+        .get_or((16, 1, Default::default()), Default::default);
     p.import_ranks.files = 3;
     let _ = app.update(Message::Reading(ReadingMsg::HistoryClear));
     let _ = app.apply_docs(vec![clew_protocol::DocFile {
@@ -28027,17 +28033,29 @@ fn the_view_memos_are_keyed_by_real_generations() {
     );
 
     // The memo recomputes for a new key and only then.
-    let key = (app.proj.project_calls.graph_rev, app.proj.symbol_index_rev);
+    let key = (
+        app.proj.project_calls.graph_rev,
+        app.proj.symbol_index_rev,
+        crate::app::Only::default(),
+    );
     let runs = std::cell::Cell::new(0);
     let summary = || {
         runs.set(runs.get() + 1);
         crate::ui::CallsSummary::default()
     };
-    let _ = app.proj.view_memo.calls_summary.get_or(key, summary);
+    let _ = app
+        .proj
+        .view_memo
+        .calls_summary
+        .get_or(key.clone(), summary);
     let _ = app.proj.view_memo.calls_summary.get_or(key, summary);
     assert_eq!(runs.get(), 1);
     let _ = app.set_project_calls_graph(Default::default());
-    let key = (app.proj.project_calls.graph_rev, app.proj.symbol_index_rev);
+    let key = (
+        app.proj.project_calls.graph_rev,
+        app.proj.symbol_index_rev,
+        crate::app::Only::default(),
+    );
     let _ = app.proj.view_memo.calls_summary.get_or(key, summary);
     assert_eq!(runs.get(), 2, "a new graph was served the old rankings");
 }
@@ -38116,6 +38134,7 @@ fn map_layouts_and_the_architecture_are_revised_on_every_change() {
         resolver: Arc::new(app.import_resolver().unwrap()),
         cycles: Some(vec![vec![root.join("src/lib.rs")]]),
         ranks: None,
+        languages: None,
         applied: imports::Applied {
             changed: true,
             structure_changed: true,

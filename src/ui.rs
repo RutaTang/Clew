@@ -144,7 +144,8 @@ mod memo;
 mod schema;
 pub use memo::ViewMemo;
 pub(crate) use memo::{
-    CallsSummary, DocsGroup, DocsKey, ImportRanks, ImportsFound, MapListed, RankedFile, Same,
+    CallsSummary, DocsGroup, DocsKey, ImportRanks, ImportsFound, ImportsOf, MapListed, RankedFile,
+    Same,
 };
 mod media;
 mod notebook;

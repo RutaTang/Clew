@@ -135,7 +135,6 @@ impl App {
             embed_missing: crate::app::embedding::why_no_embeddings(),
             show_bottom: false,
             ask_view: AskView::Hidden,
-            ask_by_f6: None,
             ask_sessions_menu: false,
             ask_menu_covered: false,
             ask_sessions_query: String::new(),
@@ -231,7 +230,6 @@ impl App {
             ring_said: String::new(),
             menu_up: false,
             menu_tree_keys: false,
-            region: crate::app::keys::Region::Code,
             pending_g: false,
             pending_z: false,
             pending_y: false,
@@ -1113,7 +1111,6 @@ impl App {
                 // The field gives up the keys on Esc: they go back to the
                 // code, as Esc in the tree gives them.
                 self.code_focused = true;
-                self.region = crate::app::keys::Region::Code;
                 Task::none()
             }
             // ↓ in the filter: the keyboard goes down to the tree, on its
@@ -1131,14 +1128,13 @@ impl App {
             }
             WindowMsg::TreeFocused(focused) => {
                 self.tree_focused = focused;
-                // Brought in by the keys (F6, ↓ from the filter), the
-                // row they rest on is ringed; a click says so after this
+                // Brought in by the keys (its code in jump mode, ↓ from
+                // the filter), the row they rest on is ringed; a click says so after this
                 // (`TreePointed`) and takes the ring away.
                 self.tree_ring = focused;
                 if focused {
                     // The keys are the tree's now, not the code's.
                     self.code_focused = false;
-                    self.region = crate::app::keys::Region::Tree;
                 }
                 Task::none()
             }
@@ -1182,6 +1178,13 @@ impl App {
             WindowMsg::JumpFocus(id) => {
                 self.code_focused = false;
                 operation::focus(id)
+            }
+            WindowMsg::JumpTree => {
+                self.code_focused = false;
+                Task::batch([
+                    operation::focus(crate::ui::files_tree_keys_id()),
+                    self.reveal_tree_cursor(),
+                ])
             }
             // Enter takes what the search found first, as a click on its
             // row would — a file opened, a folder shown in the tree: typing

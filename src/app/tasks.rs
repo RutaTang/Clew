@@ -69,6 +69,9 @@ pub struct ImportJobDone {
     /// rankings, both found when its edge structure changed.
     pub cycles: Option<Vec<Vec<PathBuf>>>,
     pub(crate) ranks: Option<crate::ui::ImportRanks>,
+    /// The languages its map draws files of, found with them
+    /// (`ui::import_languages`).
+    pub(crate) languages: Option<Vec<&'static str>>,
     pub applied: imports::Applied,
 }
 
@@ -86,18 +89,22 @@ pub(crate) fn run_import_job(
 ) -> ImportJobDone {
     let resolver = resolver.unwrap_or_else(|| Arc::new(inputs.build()));
     let (graph, applied) =
-        imports::ImportGraph::applied_to(base, &batch, &resolver, highlight::detect);
+        imports::ImportGraph::applied_to(base, &batch, &resolver, clew_core::imports::language_of);
     // Whole-graph passes, here rather than on the UI thread — and only when
     // the structure moved: lines alone change neither.
     let cycles = applied.structure_changed.then(|| graph.cycles());
     let ranks = applied
         .structure_changed
         .then(|| crate::ui::import_ranks(&graph));
+    let languages = applied
+        .structure_changed
+        .then(|| crate::ui::import_languages(&graph));
     ImportJobDone {
         graph: Arc::new(graph),
         resolver,
         cycles,
         ranks,
+        languages,
         applied,
     }
 }

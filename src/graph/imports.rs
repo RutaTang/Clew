@@ -94,6 +94,12 @@ pub enum EdgeKind {
     /// dependency: an edge nothing confirms must not close a cycle (it used
     /// to, through the crate root, for every such name).
     Inferred,
+    /// A Markdown file's link to another file: a mention to follow, not
+    /// something the page is built from. Two pages that link to each
+    /// other are no cycle; and the file linked to is not imported by the
+    /// page ([`ImportGraph::importers`]), only reached from it
+    /// ([`ImportGraph::reached_from`]).
+    Link,
 }
 
 impl EdgeKind {
@@ -1407,8 +1413,33 @@ impl Resolver {
             "latex" => self.resolve_latex(raw, from),
             "typst" => self.resolve_typst(raw, from),
             "html" | "css" | "scss" | "less" => self.resolve_web(raw, from, lang),
+            clew_core::markdown::MARKDOWN => self.resolve_markdown(raw, from),
             _ => Target::External(raw.module.clone()),
         }
+    }
+
+    // --- Markdown ---
+
+    /// A Markdown file's link is to the file at that path from the linking
+    /// file's folder, or — with a leading `/` — from the project's top, as
+    /// GitHub reads it; where no file has that name, to the page it names
+    /// without its extension or the README of the folder it names
+    /// ([`clew_core::markdown::files_named`]). A link that names no file
+    /// of the project is one that leads nowhere: kept, unresolved.
+    fn resolve_markdown(&self, raw: &RawImport, from: &Path) -> Target {
+        let path = raw.module.as_str();
+        let joined = match path.strip_prefix('/') {
+            Some(from_top) => self.root.join(from_top),
+            None => from.parent().unwrap_or(&self.root).join(path),
+        };
+        let named = normalize(&joined);
+        if !named.starts_with(&self.root) {
+            return Target::Unresolved(path.to_string());
+        }
+        clew_core::markdown::files_named(&named)
+            .into_iter()
+            .find(|file| self.has_file(file))
+            .map_or_else(|| Target::Unresolved(path.to_string()), Target::Internal)
     }
 
     // --- Pages and stylesheets ---
@@ -5176,6 +5207,8 @@ impl ImportGraph {
                 } else if lang == "latex" && r.module.starts_with(clew_core::latex::PART_OF) {
                     // So with a chapter that names its book.
                     EdgeKind::Enclosing
+                } else if lang == clew_core::markdown::MARKDOWN {
+                    EdgeKind::Link
                 } else {
                     EdgeKind::Use
                 };
@@ -5190,10 +5223,12 @@ impl ImportGraph {
             // module's `use super::*`, a local enum's `use Kind::*`), or a
             // Java static import of the file's own class, is not a
             // dependency.
+            // Nor is a page's link to a place in itself, written with its
+            // own name.
             .filter(|e| {
                 !(matches!(
                     lang,
-                    "rust" | "java" | "kotlin" | "scala" | "elixir" | "dafny"
+                    "rust" | "java" | "kotlin" | "scala" | "elixir" | "dafny" | "markdown"
                 ) && e.target == Target::Internal(file.to_path_buf()))
             })
             // A script a shell script runs is a dependency where the project
@@ -5288,8 +5323,21 @@ impl ImportGraph {
 
     /// Files that import this file (internal edges only), sorted for stable
     /// display — a Go or Java file's, those that import its package; a C#
-    /// file's, those that use a namespace it declares.
+    /// file's, those that use a namespace it declares. A page that links
+    /// to it is none ([`EdgeKind::Link`]): what a document is part of, what
+    /// is read beside a file and what is built from it ask here, and a
+    /// README that mentions a chapter is not the book it belongs to. The
+    /// Import Graph's own views, which draw the links, ask
+    /// [`Self::reached_from`].
     pub fn importers(&self, file: &Path) -> Vec<PathBuf> {
+        let mut v = self.reached_from(file);
+        v.retain(|by| !clew_core::markdown::is_markdown(by));
+        v
+    }
+
+    /// The files this one is reached from: those that import it
+    /// ([`Self::importers`]) and the pages that link to it.
+    pub fn reached_from(&self, file: &Path) -> Vec<PathBuf> {
         let mut v = self
             .rev
             .get(file)
@@ -5467,7 +5515,7 @@ impl ImportGraph {
     /// use its namespaces.
     pub fn fan_in(&self, file: &Path) -> usize {
         if is_package_source(file) || !self.namespaces.of(file).is_empty() {
-            return self.importers(file).len();
+            return self.reached_from(file).len();
         }
         self.rev.get(file).map(|v| v.len()).unwrap_or(0)
     }
@@ -5486,6 +5534,48 @@ impl ImportGraph {
                 set.len()
             })
             .unwrap_or(0)
+    }
+
+    /// The part of the graph among the files `keep` takes — one language's
+    /// — for reading: their imports of one another and of what is outside
+    /// the project, an import of a file left out left out with it. A
+    /// package's files likewise: a JVM package holds Java's and Kotlin's.
+    /// Its counts, its cycles and its layout are that part's own. Not to
+    /// be changed: it holds none of what a batch is applied to.
+    pub fn only(&self, keep: impl Fn(&Path) -> bool) -> ImportGraph {
+        let packages: HashMap<PathBuf, Vec<PathBuf>> = self
+            .packages
+            .iter()
+            .filter_map(|(node, files)| {
+                let files: Vec<PathBuf> = files.iter().filter(|f| keep(f)).cloned().collect();
+                (!files.is_empty()).then(|| (node.clone(), files))
+            })
+            .collect();
+        let mut part = ImportGraph {
+            packages: Arc::new(packages),
+            namespaces: self.namespaces.clone(),
+            ..ImportGraph::default()
+        };
+        for (file, edges) in &self.out {
+            if !keep(file) {
+                continue;
+            }
+            let kept: Vec<Edge> = edges
+                .iter()
+                .filter(|e| match &e.target {
+                    // A file, or the node of a package or namespace.
+                    Target::Internal(t) => {
+                        keep(t)
+                            || part.packages.contains_key(t)
+                            || part.namespaces.files(t).is_some()
+                    }
+                    _ => true,
+                })
+                .cloned()
+                .collect();
+            part.install(file.clone(), kept);
+        }
+        part
     }
 
     /// Import cycles among project-internal files (each a strongly connected
@@ -5978,7 +6068,7 @@ impl ImportTree {
                 }
             }
             Dir::Importers => {
-                for t in graph.importers(path) {
+                for t in graph.reached_from(path) {
                     let cyclic = self.is_ancestor(Some(parent), &t);
                     // The line it imports the file on, where it names the
                     // file itself (0: a package's import, a namespace's).
@@ -6036,7 +6126,7 @@ impl ImportTree {
             let written = !graph.imports(path).is_empty();
             let has = match self.direction {
                 Dir::Imports => written,
-                Dir::Importers => !graph.importers(path).is_empty(),
+                Dir::Importers => !graph.reached_from(path).is_empty(),
             } || (!written
                 && graph
                     .package_files(path, &graph.packages)

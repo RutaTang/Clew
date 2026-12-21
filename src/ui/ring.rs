@@ -26,6 +26,15 @@ pub(crate) struct MarkSeen {
     pub(crate) name: Option<String>,
 }
 
+/// What a part of the window that takes the keys as a whole says of
+/// itself ([`super::jump::panel`]): which it is, by the number it was built
+/// with, and its layer. Dealt a code of jump mode's as a mark is, and no
+/// stop of the ring, which goes between a menu's rows.
+pub(crate) struct PanelSeen {
+    pub(crate) id: usize,
+    pub(crate) layer: Layer,
+}
+
 /// A part of the window a stop's place is read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScopeTag {
@@ -272,6 +281,15 @@ impl Operation for Census {
                 stop.press = Some(seen.press.clone());
                 stop.name = seen.name.clone();
             }
+            return;
+        }
+        if let Some(seen) = state.downcast_ref::<PanelSeen>() {
+            // Counted with the marks, and under what floats over its
+            // middle as a mark is.
+            let layer = self.layer(seen.layer);
+            self.marks.push(layer);
+            self.ids.push(seen.id);
+            self.spots.push(self.in_window(bounds));
             return;
         }
         if let Some(spots) = state.downcast_ref::<Spots>() {

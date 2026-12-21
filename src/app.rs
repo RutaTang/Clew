@@ -88,6 +88,7 @@ pub(crate) mod weakspots;
 pub(crate) use content::{OutlineEntry, outline_entries};
 #[cfg(test)]
 pub(crate) use graph::project_map_layout;
+pub(crate) use graph::{Only, import_graph_language, language_shown, languages_by_count};
 pub(crate) use reading::{NoteAt, ProjectOutline, ProjectProgress, Ticked};
 mod hover;
 pub(crate) mod insight;

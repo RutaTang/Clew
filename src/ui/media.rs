@@ -437,7 +437,7 @@ pub(crate) fn facts(v: &Viewer, media: &Media) -> Vec<String> {
         Body::Pdf(pdf) => {
             let page = media.room.map_or(0, |room| pdf.page_at(room, v.scroll_y));
             facts.push(tr!(
-                "Page {page} of {pages}",
+                "Page {page}/{pages}",
                 page = page + 1,
                 pages = pdf.pages.len()
             ));

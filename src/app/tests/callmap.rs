@@ -296,7 +296,8 @@ fn a_large_project_draws_its_largest_call_tree() {
         }
     }
     let graph = ProjectCallGraph::from_callable_defs(defs, edges);
-    let layout = crate::app::graph::calls_graph_layout(&graph, Default::default());
+    let layout =
+        crate::app::graph::calls_graph_layout(&graph, Default::default(), &Default::default());
     let most = crate::graphlayout::MAX_LAYOUT_NODES;
     assert_eq!(layout.nodes.len(), most);
     assert_eq!(layout.total, 400 + 181, "of how many");
@@ -749,7 +750,8 @@ fn a_panel_names_the_functions_the_map_left_out() {
         }
     }
     let graph = ProjectCallGraph::from_callable_defs(defs, edges);
-    let layout = crate::app::graph::calls_graph_layout(&graph, Default::default());
+    let layout =
+        crate::app::graph::calls_graph_layout(&graph, Default::default(), &Default::default());
     assert!(layout.nodes.len() < layout.total, "a part of them");
     let mut app = blank_app();
     app.proj.project_calls.graph = Arc::new(graph);

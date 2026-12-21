@@ -286,6 +286,7 @@ For the Ask agent these are client-side tools (like the window tools), run by th
 A plugin's `view` becomes a native page over the code, like Weak Spots. Each block maps to Clew's own widgets:
 
 - Rows are `ui::button` with `heard::said`, so the keyboard ring, jump badges and voice reach them with no extra work.
+- What is drawn on a canvas instead (a table's rows, tiles, a diagram's cards) offers each place a press goes somewhere to jump mode and to the voice itself (`jump::spots`, `heard::row`).
 - Markdown goes through Clew's renderer, and code through its highlighter.
 - Plugin text is shown as written: plugins carry their own languages (`title` plus `translations = { zh = "…" }` in `plugin.toml`). Clew's catalogs cover only Clew's own words around the page.
 - A sidebar view is the same blocks in the sidebar's width (`ui::plugin_side`): rows inset as the sidebar's own are, a place shown as the file's name and line, and a search over it that keeps a tree row's parents and finds a row by its place too. A build still running when its project is left is stopped. What it built is kept while it is built again, so it does not blink. Its state is the project's (`ProjState::side_views`): which build is awaited, of which copy of the plugin, for which files and which file shown. A view not shown is not built; one whose plugin is turned off, removed or updated to a build without it gives the sidebar back to Files.

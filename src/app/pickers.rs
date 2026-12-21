@@ -18,6 +18,9 @@ pub struct Picker {
     pub at: usize,
     /// The row chosen when it opened.
     pub chosen: Option<usize>,
+    /// A list to tick several rows of (`ui::picker::Pick::several`): a row
+    /// picked sends what it sends, and the list stays open for the next.
+    pub stays: bool,
     /// What it was opened over (`ui::ActiveOverlay::scene`): a key once
     /// that is gone — a dialog closed by its ×, Settings by a click away —
     /// is not this drop-down's, now not drawn.
@@ -57,6 +60,15 @@ impl App {
                 Task::none()
             }
             PickerMsg::Pick(n) => {
+                // Of a list to tick several of, the row ticked or unticked:
+                // the list stays, the keys on that row.
+                if let Some(picker) = self.picker.as_mut().filter(|picker| picker.stays) {
+                    picker.at = n.min(picker.picks.len().saturating_sub(1));
+                    return match picker.picks.get(n).map(|(_, send)| send.clone()) {
+                        Some(send) => self.update(send),
+                        None => Task::none(),
+                    };
+                }
                 let Some(picker) = self.picker.take() else {
                     return Task::none();
                 };
@@ -101,7 +113,9 @@ impl App {
         let Some(picker) = &self.picker else {
             return;
         };
-        if matches!(message, Message::Picker(_)) {
+        // A list to tick several of stays as its rows are: one of them
+        // ticked by voice is ticked there.
+        if matches!(message, Message::Picker(_)) || picker.stays {
             return;
         }
         let kind = std::mem::discriminant(message);

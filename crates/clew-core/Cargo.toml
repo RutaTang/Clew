@@ -23,6 +23,10 @@ bzip2 = "0.6.1"
 # from 15).
 tokei = { version = "15", default-features = false }
 toml = "1.1.3"
+# A Markdown file's links to other files (markdown.rs): the parser the app
+# draws its pages with, so the two read one file alike. Without its HTML
+# writer and command line.
+pulldown-cmark = { version = "0.12", default-features = false }
 # HTTP/1.1 for every request clew-core makes. ureq writes the requests and
 # reads the responses; net.rs makes every connection they travel on — its
 # name lookup, TCP, proxy and TLS — through ureq's connector API, so it can

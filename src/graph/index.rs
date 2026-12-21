@@ -155,6 +155,14 @@ pub struct FileFacts {
 /// cannot know — exactly as the server's snapshot does, so a local and a
 /// remote project resolve the same specifiers.
 pub fn analyze_file(abs: &Path, rel: &str, content: &str, lang: &'static str) -> FileFacts {
+    // A Markdown file has no symbols and no calls: its imports are the
+    // files it links to.
+    if lang == clew_core::markdown::MARKDOWN {
+        return FileFacts {
+            imports: clew_core::markdown::links(content),
+            ..FileFacts::default()
+        };
+    }
     let Some(mut analysis) = outline::analyze_scoped(content, lang) else {
         return FileFacts::default();
     };
@@ -818,7 +826,7 @@ mod tests {
 
     /// The version the index is kept under, and what is kept under it of a
     /// file of each language ([`what_is_kept`]), summed up.
-    const KEPT: (u32, Version) = (115, 9_891_265_647_837_918_988);
+    const KEPT: (u32, Version) = (115, 5_306_805_791_984_473_531);
 
     /// An index kept by an earlier Clew is taken as it is for every file that
     /// has not changed since, so where a file is read otherwise than it was,
@@ -855,7 +863,8 @@ mod tests {
         for sample in samples {
             let rel = sample.file_name().unwrap().to_string_lossy().into_owned();
             let text = std::fs::read_to_string(&sample).unwrap();
-            let lang = highlight::detect(&sample).unwrap_or_else(|| panic!("{rel}"));
+            // As the index takes it: a language's file, or a Markdown one.
+            let lang = clew_core::imports::language_of(&sample).unwrap_or_else(|| panic!("{rel}"));
             let facts = analyze_file(&Path::new("/p").join(&rel), &rel, &text, lang);
             let symbols = to_cached_symbols(facts.symbols);
             assert!(
@@ -1049,7 +1058,7 @@ mod tests {
                  function inner() {}\nfunction outer() {}\n",
             ),
             ("Cargo.toml", "[package]\nname = \"p\"\n"),
-            ("README.md", "# not indexed\n"),
+            ("README.md", "# Notes\n\nIt starts in [a](src/a.rs).\n"),
         ];
         let mut files = Vec::new();
         for (rel, text) in sources {
@@ -1061,15 +1070,23 @@ mod tests {
                 rel: (*rel).to_string(),
             });
         }
-        // What the index takes: the languages it extracts from (Cargo.toml
-        // and README.md are left out — `fs_scan::index_language`).
+        // What the index takes: the languages it extracts from, and a
+        // Markdown file for its links (Cargo.toml is left out —
+        // `fs_scan::index_language`). A Markdown file is read without a
+        // grammar: no parse is counted for it.
         let indexable: Vec<&FileEntry> = files
             .iter()
             .filter(|f| clew_core::fs_scan::index_language(&f.rel, &f.abs).is_some())
             .collect();
-        assert_eq!(indexable.len(), files.len() - 2);
-        let per_file = indexable.len() as u64;
-        let reread: Vec<(PathBuf, String)> = indexable
+        assert_eq!(indexable.len(), files.len() - 1);
+        let parsed: Vec<&FileEntry> = indexable
+            .iter()
+            .copied()
+            .filter(|f| highlight::detect(&f.abs).is_some())
+            .collect();
+        assert_eq!(parsed.len(), files.len() - 2);
+        let per_file = parsed.len() as u64;
+        let reread: Vec<(PathBuf, String)> = parsed
             .iter()
             .map(|f| (f.abs.clone(), std::fs::read_to_string(&f.abs).unwrap()))
             .collect();
@@ -1087,6 +1104,18 @@ mod tests {
         let start = parses();
         let cold = build_indexed_warm(&root, Some(&store), files.clone());
         assert_eq!(parses() - start, per_file, "one parse per indexable file");
+        // The page's link is its import, and it has no symbols.
+        let readme = root.join("README.md");
+        let linked = |indexed: &Indexed| -> Vec<String> {
+            let links = indexed.imports_by_file.get(&readme);
+            links
+                .into_iter()
+                .flatten()
+                .map(|link| link.module.clone())
+                .collect()
+        };
+        assert_eq!(linked(&cold), ["src/a.rs"]);
+        assert!(!cold.by_file.contains_key(&readme));
         let defs = defs_of(&cold);
         let graph = graph_of(&cold, defs.clone());
         assert_eq!(parses() - start, per_file, "the call graph parses nothing");
@@ -1102,6 +1131,7 @@ mod tests {
         let start = parses();
         let warm = build_indexed_warm(&root, Some(&store), files.clone());
         assert_eq!(parses(), start, "a warm start parses nothing");
+        assert_eq!(linked(&warm), ["src/a.rs"], "kept with the rest");
         assert_eq!(wire(&graph_of(&warm, defs.clone())), wire(&graph));
         let nested = root.join("web/n.js");
         let spans = &warm.calls_by_file[&nested].bodies;

@@ -596,6 +596,10 @@ pub enum EditorMsg {
         height: f32,
     },
     PaneFocused(usize),
+    /// The keys to what `0` shows — its code, its page — as a click in it
+    /// gives them: the code of jump mode's it has as a whole
+    /// (`ui::jump::panel`).
+    PaneKeys(usize),
     ToggleSplit,
     /// Close this pane of a split (its ×): the other is kept, whichever
     /// was being read.
@@ -1264,6 +1268,10 @@ pub enum GraphMsg {
     },
     /// Show the map with this id in the Maps overlay.
     SelectMap(String),
+    /// Tick this language in the graphs' filter, or untick it — they
+    /// show the languages ticked (`App::graph_only`) — or, `None`, untick
+    /// them all: every language is shown.
+    ToggleLanguage(Option<&'static str>),
     /// A map's layout, computed off the UI thread (see
     /// `App::refresh_graph_layout`) for `overlay` — or why it could not be.
     /// Applied only while it is the one requested last (`seq`,
@@ -1273,6 +1281,9 @@ pub enum GraphMsg {
         seq: u64,
         overlay: Overlay,
         layout: Result<crate::graphlayout::Layout, String>,
+        /// With the Import Graph's, narrowed to some languages: what its
+        /// list says of that part (`App::import_ranks_shown`).
+        narrowed: Option<Arc<crate::ui::ImportsOf>>,
     },
     /// Flip the current overlay between the list and the node-link map.
     OverlayViewToggle,
@@ -2806,6 +2817,9 @@ pub enum WindowMsg {
     /// The code typed of a field of a menu dropped over the window (its
     /// search), by its id: it takes the keys.
     JumpFocus(iced::widget::Id),
+    /// The code typed of the Files view's tree as a whole
+    /// (`ui::jump::panel`): it takes the keys, on the row they rest on.
+    JumpTree,
     /// A key the Files view's tree took, while it has the keyboard
     /// (`ui::tree_keys`).
     TreeKey(TreeKey),
@@ -3043,6 +3057,7 @@ impl EditorMsg {
             | EditorMsg::Scrolled(..)
             | EditorMsg::ViewMeasured { .. }
             | EditorMsg::PaneFocused(..)
+            | EditorMsg::PaneKeys(..)
             | EditorMsg::ToggleSplit
             | EditorMsg::ClosePane(..)
             | EditorMsg::SelectStart { .. }
@@ -3266,6 +3281,7 @@ impl GraphMsg {
             | GraphMsg::Search(_)
             | GraphMsg::SearchStep(_)
             | GraphMsg::SelectMap(..)
+            | GraphMsg::ToggleLanguage(..)
             | GraphMsg::RefineProjectCalls => None,
         }
     }
@@ -3853,6 +3869,7 @@ impl WindowMsg {
             | WindowMsg::JumpEnd
             | WindowMsg::JumpField(..)
             | WindowMsg::JumpFocus(..)
+            | WindowMsg::JumpTree
             | WindowMsg::TreeKey(..)
             | WindowMsg::TreeFocused(..)
             | WindowMsg::TreePointed

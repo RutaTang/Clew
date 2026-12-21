@@ -64,11 +64,57 @@ fn graph_language_name(lang: &str) -> bool {
 /// Whether a file is a node of the Import graph: [`graph_language`]'s, and
 /// Lean's, pages' and stylesheets', whose imports clew resolves but whose
 /// calls it does not read (`clew_core::projectcalls`) — in the call graph
-/// their every definition would be a node without an edge.
+/// their every definition would be a node without an edge — and
+/// Markdown's, whose imports are the files it links to
+/// (`clew_core::markdown`).
 pub(crate) fn import_graph_language(path: &std::path::Path) -> bool {
-    crate::highlight::detect(path).is_some_and(|lang| {
-        graph_language_name(lang) || matches!(lang, "lean" | "html" | "css" | "scss" | "less")
+    clew_core::imports::language_of(path).is_some_and(|lang| {
+        graph_language_name(lang)
+            || matches!(
+                lang,
+                "lean" | "html" | "css" | "scss" | "less" | clew_core::markdown::MARKDOWN
+            )
     })
+}
+
+/// The language a file is of in the graphs, as their maps colour it and
+/// their filter names it: a `.tsx` file is TypeScript's.
+pub(crate) fn language_shown(path: &std::path::Path) -> Option<&'static str> {
+    match clew_core::imports::language_of(path)? {
+        "tsx" => Some("typescript"),
+        lang => Some(lang),
+    }
+}
+
+/// What a graph is narrowed to: the files of the languages ticked, sorted,
+/// or — none ticked — every one's (`App::graph_only`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Only(pub(crate) Vec<&'static str>);
+
+impl Only {
+    /// Whether nothing is left out.
+    pub(crate) fn is_all(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether `file` is of what the graph is narrowed to.
+    pub(crate) fn takes(&self, file: &std::path::Path) -> bool {
+        self.is_all() || language_shown(file).is_some_and(|lang| self.0.contains(&lang))
+    }
+}
+
+/// The languages `count` counts something of, the one with the most first,
+/// then by name.
+pub(crate) fn languages_by_count(
+    count: std::collections::HashMap<&'static str, usize>,
+) -> Vec<&'static str> {
+    let mut languages: Vec<(&'static str, usize)> = count.into_iter().collect();
+    languages.sort_by(|a, b| {
+        b.1.cmp(&a.1).then_with(|| {
+            crate::app::languages::language_name(a.0).cmp(crate::app::languages::language_name(b.0))
+        })
+    });
+    languages.into_iter().map(|(lang, _)| lang).collect()
 }
 
 /// The same stamp for `project_calls.rev`, written when a build FAILED: the
@@ -300,30 +346,36 @@ pub(crate) fn handed_off() -> usize {
 /// What a map is laid out from: the graph of the overlay it is for, shared
 /// with the window (`App::refresh_graph_layout`).
 enum LayoutInput {
-    Imports(Arc<imports::ImportGraph>),
+    Imports(Arc<imports::ImportGraph>, Only),
     /// The call graph, and the symbol index its functions are named from
     /// (a share of the window's map, let go once they are).
     Calls(
         Arc<projectcalls::ProjectCallGraph>,
         PerFile<Arc<Vec<SymbolEntry>>>,
+        Only,
     ),
-    Types(Arc<typegraph::TypeGraph>),
+    Types(Arc<typegraph::TypeGraph>, Only),
     /// One of the project's maps, its paths under the project's root.
     Map(Arc<Vec<clew_protocol::ProjectMap>>, usize, PathBuf),
 }
 
 impl LayoutInput {
-    /// The layout — whole-graph work, for the blocking pool.
-    fn lay_out(&self) -> graphlayout::Layout {
-        match self {
-            LayoutInput::Imports(graph) => import_graph_layout(graph),
-            LayoutInput::Calls(graph, index) => calls_graph_layout(graph, index.clone()),
-            LayoutInput::Types(graph) => types_graph_layout(graph),
+    /// The layout — whole-graph work, for the blocking pool — and, of an
+    /// import graph narrowed to some languages, what its list says of that
+    /// part ([`import_graph_layout`]).
+    fn lay_out(&self) -> (graphlayout::Layout, Option<crate::ui::ImportsOf>) {
+        let layout = match self {
+            LayoutInput::Imports(graph, only) => return import_graph_layout(graph, only),
+            LayoutInput::Calls(graph, index, only) => {
+                calls_graph_layout(graph, index.clone(), only)
+            }
+            LayoutInput::Types(graph, only) => types_graph_layout(graph, only),
             LayoutInput::Map(maps, at, root) => maps
                 .get(*at)
                 .map(|map| project_map_layout(map, root))
                 .unwrap_or_else(|| graphlayout::layout(Vec::new(), Vec::new())),
-        }
+        };
+        (layout, None)
     }
 }
 
@@ -332,7 +384,30 @@ impl LayoutInput {
 /// and re-exports included, which the cycle detection (dependencies only)
 /// leaves out. The cycles' rings are marked where it lands, as the cycles
 /// are then (`mark_cycles`).
-fn import_graph_layout(g: &imports::ImportGraph) -> graphlayout::Layout {
+///
+/// Narrowed to some languages (`only`), it is of their part of the graph
+/// (`ImportGraph::only`), sized and linked as that part is — and with it
+/// come that part's counts, rankings and cycles, for the list: whole-graph
+/// passes, done here with the layout, off the window's thread.
+fn import_graph_layout(
+    g: &imports::ImportGraph,
+    only: &Only,
+) -> (graphlayout::Layout, Option<crate::ui::ImportsOf>) {
+    if only.is_all() {
+        return (import_layout_of(g), None);
+    }
+    let part = g.only(|f| only.takes(f));
+    let narrowed = crate::ui::ImportsOf {
+        only: only.clone(),
+        ranks: crate::ui::import_ranks(&part),
+        cycles: part.cycles(),
+        seq: 0,
+    };
+    (import_layout_of(&part), Some(narrowed))
+}
+
+/// [`import_graph_layout`], of all of `g`.
+fn import_layout_of(g: &imports::ImportGraph) -> graphlayout::Layout {
     // Only graph the fully-supported languages; edges to any excluded file
     // fall away since `idx` is built from this filtered set.
     let files: Vec<PathBuf> = g
@@ -387,12 +462,16 @@ fn import_graph_layout(g: &imports::ImportGraph) -> graphlayout::Layout {
 pub(super) fn calls_graph_layout(
     g: &projectcalls::ProjectCallGraph,
     index: PerFile<Arc<Vec<SymbolEntry>>>,
+    only: &Only,
 ) -> graphlayout::Layout {
     let count = g.node_count();
     // Only the fully-supported languages' functions, so every node has a
-    // real language colour.
+    // real language colour — and of them, those of the languages ticked.
     let graphed: Vec<bool> = (0..count)
-        .map(|i| graph_language(&g.node(i).file))
+        .map(|i| {
+            let file = &g.node(i).file;
+            graph_language(file) && only.takes(file)
+        })
         .collect();
     // A call of itself is no call between functions.
     let linked: Vec<usize> = (0..count)
@@ -590,20 +669,36 @@ fn called_from_the_top(
 /// The type map's layout: a node per type, labelled by its name and opening
 /// at its definition, weighted by how many relations it has; an edge per
 /// related pair.
-fn types_graph_layout(g: &typegraph::TypeGraph) -> graphlayout::Layout {
-    let nodes = g
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, t)| graphlayout::NodeInput {
+fn types_graph_layout(g: &typegraph::TypeGraph, only: &Only) -> graphlayout::Layout {
+    let node = |i: usize| {
+        let t = &g.nodes[i];
+        graphlayout::NodeInput {
             label: t.name.clone(),
             file: t.file.clone(),
             line: t.line,
             weight: (g.fan_in(i) + g.fan_out(i) + 1) as f32,
             cyclic: false,
-        })
+        }
+    };
+    if only.is_all() {
+        let nodes = (0..g.nodes.len()).map(node).collect();
+        return graphlayout::layout(nodes, g.layout_edges());
+    }
+    // The types of the languages ticked, and what relates two of them.
+    let kept: Vec<usize> = (0..g.nodes.len())
+        .filter(|&i| only.takes(&g.nodes[i].file))
         .collect();
-    graphlayout::layout(nodes, g.layout_edges())
+    let mut at = vec![usize::MAX; g.nodes.len()];
+    for (k, &i) in kept.iter().enumerate() {
+        at[i] = k;
+    }
+    let edges = g
+        .layout_edges()
+        .into_iter()
+        .filter(|&(a, b)| at[a] != usize::MAX && at[b] != usize::MAX)
+        .map(|(a, b)| (at[a], at[b]))
+        .collect();
+    graphlayout::layout(kept.iter().map(|&i| node(i)).collect(), edges)
 }
 
 /// A project map's layout: a node per map node, opening where it is defined
@@ -939,6 +1034,109 @@ impl App {
         Task::batch([task, self.refresh_graph_layout()])
     }
 
+    /// The languages the graph `overlay` holds something of, the one with
+    /// the most first: what its filter lists, where it holds more than
+    /// one. Of the Import Graph, the languages its map draws; of the
+    /// Call Graph, those of its functions and passages; of the Type Graph,
+    /// those of its types. None for Project Graphs, which are chosen
+    /// among by what they are of.
+    pub(crate) fn graph_languages(&self, overlay: Overlay) -> Vec<&'static str> {
+        let memo = &self.proj.view_memo;
+        match overlay {
+            Overlay::ProjectImports => self.proj.import_languages.clone(),
+            Overlay::ProjectCalls => {
+                let g = &self.proj.project_calls.graph;
+                let found = memo
+                    .calls_languages
+                    .get_or(self.proj.project_calls.graph_rev, || {
+                        let mut count = HashMap::new();
+                        for id in 0..g.node_count() {
+                            let file = &g.node(id).file;
+                            if graph_language(file)
+                                && let Some(lang) = language_shown(file)
+                            {
+                                *count.entry(lang).or_default() += 1;
+                            }
+                        }
+                        languages_by_count(count)
+                    });
+                found.to_vec()
+            }
+            Overlay::ProjectTypes => {
+                let g = &self.proj.type_graph;
+                let found = memo.types_languages.get_or(self.proj.type_graph_key, || {
+                    let mut count = HashMap::new();
+                    for t in &g.nodes {
+                        if let Some(lang) = language_shown(&t.file) {
+                            *count.entry(lang).or_default() += 1;
+                        }
+                    }
+                    languages_by_count(count)
+                });
+                found.to_vec()
+            }
+            Overlay::ProjectMaps => Vec::new(),
+        }
+    }
+
+    /// What the graph `overlay` is narrowed to: the languages ticked that
+    /// it holds, while it holds more than one — else, and with none of
+    /// them ticked, all of it. The ticks are the project's graphs': the
+    /// part read in one is the part shown in the next opened, where that
+    /// graph has it.
+    pub(crate) fn graph_only(&self, overlay: Overlay) -> Only {
+        if self.proj.graph_languages.is_empty() {
+            return Only::default();
+        }
+        let languages = self.graph_languages(overlay);
+        if languages.len() < 2 {
+            return Only::default();
+        }
+        Only(
+            self.proj
+                .graph_languages
+                .iter()
+                .copied()
+                .filter(|lang| languages.contains(lang))
+                .collect(),
+        )
+    }
+
+    /// The Import Graph's part of the languages ticked, once it is worked
+    /// out (with the map's layout, `import_graph_layout`): until then, and
+    /// with none ticked, the list is the project's. While another tick's
+    /// part is on its way, the one it showed stays (`GraphMsg::ToggleLanguage`).
+    fn imports_narrowed(&self) -> Option<&crate::ui::ImportsOf> {
+        let part = self.proj.imports_narrowed.as_ref()?;
+        let only = self.graph_only(Overlay::ProjectImports);
+        (!only.is_all() && part.only == only).then_some(part)
+    }
+
+    /// The counts and rankings the Import Graph shows: the project's, or
+    /// those of the languages ticked.
+    pub(crate) fn import_ranks_shown(&self) -> &crate::ui::ImportRanks {
+        match self.imports_narrowed() {
+            Some(part) => &part.ranks,
+            None => &self.proj.import_ranks,
+        }
+    }
+
+    /// Which rankings [`Self::import_ranks_shown`] are: 0 for the
+    /// project's, else the narrowed part's own number — what a list of
+    /// places in them is kept by.
+    pub(crate) fn import_ranks_id(&self) -> u64 {
+        self.imports_narrowed().map_or(0, |part| part.seq)
+    }
+
+    /// The cycles the Import Graph's list shows and counts: the project's,
+    /// or those among the files of the languages ticked.
+    pub(crate) fn import_cycles_shown(&self) -> &[Vec<PathBuf>] {
+        match self.imports_narrowed() {
+            Some(part) => &part.cycles,
+            None => &self.proj.import_cycles,
+        }
+    }
+
     /// Lay out the node-link map of whichever overlay is open, on the
     /// blocking pool: the call graph's file graph walks every function and
     /// every edge, the import graph every file and import, and the
@@ -953,18 +1151,25 @@ impl App {
         let (overlay, input) = match self.proj.overlay {
             Some(Overlay::ProjectImports) => (
                 Overlay::ProjectImports,
-                LayoutInput::Imports(self.proj.import_graph.clone()),
+                LayoutInput::Imports(
+                    self.proj.import_graph.clone(),
+                    self.graph_only(Overlay::ProjectImports),
+                ),
             ),
             Some(Overlay::ProjectCalls) => (
                 Overlay::ProjectCalls,
                 LayoutInput::Calls(
                     self.proj.project_calls.graph.clone(),
                     self.proj.symbol_index_by_file.clone(),
+                    self.graph_only(Overlay::ProjectCalls),
                 ),
             ),
             Some(Overlay::ProjectTypes) => (
                 Overlay::ProjectTypes,
-                LayoutInput::Types(self.proj.type_graph.clone()),
+                LayoutInput::Types(
+                    self.proj.type_graph.clone(),
+                    self.graph_only(Overlay::ProjectTypes),
+                ),
             ),
             Some(Overlay::ProjectMaps) => (
                 Overlay::ProjectMaps,
@@ -994,12 +1199,17 @@ impl App {
                     .await
                     .map_err(|_| tr!("laying out the graph failed unexpectedly").to_string())
             },
-            move |layout| {
+            move |laid| {
+                let (layout, narrowed) = match laid {
+                    Ok((layout, narrowed)) => (Ok(layout), narrowed.map(Arc::new)),
+                    Err(why) => (Err(why), None),
+                };
                 Message::Graph(GraphMsg::GraphLaidOut {
                     stamp: stamp.clone(),
                     seq,
                     overlay,
                     layout,
+                    narrowed,
                 })
             },
         )
@@ -1013,6 +1223,7 @@ impl App {
         seq: u64,
         overlay: Overlay,
         layout: Result<graphlayout::Layout, String>,
+        narrowed: Option<Arc<crate::ui::ImportsOf>>,
     ) -> Task<Message> {
         if seq != self.proj.graph_layout_seq {
             return Task::none();
@@ -1021,7 +1232,14 @@ impl App {
         match layout {
             Ok(mut layout) => {
                 if overlay == Overlay::ProjectImports {
-                    mark_cycles(&mut layout, &self.proj.import_cycles);
+                    // What the list says of the part the map draws, come
+                    // with it; none with a map of all of them.
+                    self.proj.imports_narrowed = narrowed.map(|part| crate::ui::ImportsOf {
+                        seq,
+                        ..Arc::unwrap_or_clone(part)
+                    });
+                    let cycles = self.import_cycles_shown().to_vec();
+                    mark_cycles(&mut layout, &cycles);
                 }
                 self.proj.graph_layout = Some(layout);
                 self.proj.graph_layout_for = Some(overlay);
@@ -1467,6 +1685,9 @@ impl App {
             if let Some(ranks) = done.ranks {
                 self.proj.import_ranks = ranks;
             }
+            if let Some(languages) = done.languages {
+                self.proj.import_languages = languages;
+            }
             self.refresh_import_tree();
             // The import map open over it, laid out from the graph before
             // this one — empty, when opened while the project was still
@@ -1497,11 +1718,12 @@ impl App {
     /// under the reader.
     fn set_import_cycles(&mut self, cycles: Vec<Vec<PathBuf>>) {
         self.proj.import_cycles = cycles;
-        if self.proj.overlay == Some(Overlay::ProjectImports)
-            && let Some(layout) = &mut self.proj.graph_layout
-        {
-            mark_cycles(layout, &self.proj.import_cycles);
-            self.proj.graph_layout_rev = ui::next_layout_rev();
+        if self.proj.overlay == Some(Overlay::ProjectImports) {
+            let cycles = self.import_cycles_shown().to_vec();
+            if let Some(layout) = &mut self.proj.graph_layout {
+                mark_cycles(layout, &cycles);
+                self.proj.graph_layout_rev = ui::next_layout_rev();
+            }
         }
     }
 
@@ -3061,8 +3283,9 @@ impl App {
                 seq,
                 overlay,
                 layout,
+                narrowed,
                 ..
-            } => self.on_graph_laid_out(seq, overlay, layout),
+            } => self.on_graph_laid_out(seq, overlay, layout, narrowed),
             GraphMsg::Toggle3D => {
                 self.graph_3d = !self.graph_3d;
                 Task::none()
@@ -3160,6 +3383,33 @@ impl App {
                 let built = self.ensure_plugin_map();
                 Task::batch([built, self.refresh_graph_layout()])
             }
+            GraphMsg::ToggleLanguage(lang) => {
+                let ticked = &mut self.proj.graph_languages;
+                match lang {
+                    None => ticked.clear(),
+                    Some(lang) => match ticked.iter().position(|l| *l == lang) {
+                        Some(at) => {
+                            ticked.remove(at);
+                        }
+                        None => {
+                            ticked.push(lang);
+                            ticked.sort_unstable();
+                        }
+                    },
+                }
+                // A node picked among them all may be none of these
+                // languages'; what the search found is counted anew.
+                self.drop_graph_pick();
+                self.graph_found = 0;
+                // The Import Graph's list is of the part it showed till
+                // this one is worked out — not, for that moment between
+                // two parts, of the whole project.
+                let only = self.graph_only(Overlay::ProjectImports);
+                if let Some(part) = &mut self.proj.imports_narrowed {
+                    part.only = only;
+                }
+                self.refresh_graph_layout()
+            }
             GraphMsg::ChurnLoaded { result, .. } => self.on_churn_loaded(result),
             GraphMsg::ToggleHeat => {
                 self.graph_heat = !self.graph_heat;
@@ -3212,7 +3462,7 @@ mod tests {
         );
         raw.insert(point.clone(), Vec::new());
         let graph = imports::ImportGraph::build(raw, &resolver, highlight::detect);
-        let layout = import_graph_layout(&graph);
+        let layout = import_layout_of(&graph);
         assert_eq!(layout.nodes.len(), 2);
         assert_eq!(layout.edges.len(), 1);
         assert!(!graph_language(&point));

@@ -437,7 +437,7 @@ pub(crate) fn lean_answer(goal: LeanGoal) -> InsightAnswer {
                         1 => format!("```lean\n{g}\n```"),
                         _ => format!(
                             "**{}**\n\n```lean\n{g}\n```",
-                            tr!("Goal {i} of {n}", i = i + 1, n = n)
+                            tr!("Goal {i}/{n}", i = i + 1, n = n)
                         ),
                     })
                     .collect::<Vec<_>>()

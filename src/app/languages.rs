@@ -21,6 +21,10 @@ use clew_protocol::{CChoices, GoChoices, LanguageChoices, RustChoices, ServerCho
 /// A language's name as a reader knows it ("C++"), for its key ("cpp"):
 /// what a sentence says of it, never the key.
 pub(crate) fn language_name(key: &str) -> &str {
+    // No language of the highlighter's, and one of the graphs'.
+    if key == clew_core::markdown::MARKDOWN {
+        return "Markdown";
+    }
     clew_core::highlight::lang_name(key).unwrap_or(key)
 }
 

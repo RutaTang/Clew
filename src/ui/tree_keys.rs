@@ -12,7 +12,8 @@ use crate::app::message::TreeKey;
 use crate::{Message, WindowMsg};
 
 /// `content` — the Files view's tree — made one focusable stop, as a text
-/// field is: a click on it, F6, or ↓ from the filter above it gives it the
+/// field is: a click on it, its code in jump mode, or ↓ from the filter
+/// above it gives it the
 /// keyboard, and a click anywhere else takes it away. While it has the
 /// keyboard, the keys that walk a tree are its own ([`TreeKey`]), and the
 /// code under them sees none of them.
@@ -267,7 +268,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for TreeKeys<'_> {
             _ => {}
         }
         // The window is told when the keyboard comes or goes — by a key
-        // elsewhere (F6, ↓ in the filter) as well as by a click — for the
+        // elsewhere (its code, ↓ in the filter) as well as by a click — for the
         // row it rests on to be drawn so.
         if state.focused != state.told {
             state.told = state.focused;

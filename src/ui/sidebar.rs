@@ -430,7 +430,7 @@ pub(crate) fn walk_left(wt: &crate::walkthrough::Walkthrough) -> Option<String> 
     wt.walked
         .as_ref()
         .filter(|walked| walked.at < n && wt.walked_on())
-        .map(|walked| format!("{}/{}", walked.at + 1, n))
+        .map(|walked| super::chrome::nth_of(walked.at + 1, n))
 }
 
 /// A human label for a walkthrough's scope: the whole codebase, a change review,
@@ -944,7 +944,8 @@ pub(crate) fn walk_narration<'a>(
     // The file cut from its start to the room the buttons leave it, its
     // name kept: whole, a long path pushed the next step's › out of the
     // pane.
-    let count_w = super::steady::width_of(&format!("{n}/{n}"), ts::SMALL, crate::fonts::UI);
+    let count_w =
+        super::steady::width_of(&super::chrome::nth_of(n, n), ts::SMALL, crate::fonts::UI);
     let room = width - NAV_FIXED_W - count_w;
     let file = step_file(
         app,
@@ -976,11 +977,11 @@ pub(crate) fn walk_narration<'a>(
         // As wide as it reads at the last step: the ‹ before it moved as
         // the count gained a digit, under the pointer stepping through.
         {
-            let said = format!("{}/{}", cur + 1, n);
+            let said = super::chrome::nth_of(cur + 1, n);
             super::steady::slot(
                 text(said.clone()).size(ts::SMALL).color(theme::dim()),
                 &said,
-                &[&format!("{n}/{n}")],
+                &[&super::chrome::nth_of(n, n)],
                 ts::SMALL,
             )
         },
@@ -1366,10 +1367,12 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
             at as f32 * (TREE_ROW_H + TREE_ROW_GAP) - scrolled
         })
     };
-    super::tree_keys::TreeKeys::new(tree, super::files_tree_keys_id())
+    let tree = super::tree_keys::TreeKeys::new(tree, super::files_tree_keys_id())
         .release(app.code_focused || held_above)
-        .cursor_row_y(cursor_row_y)
-        .into()
+        .cursor_row_y(cursor_row_y);
+    // All of it has a code of jump mode's, which gives it the keys; each
+    // row's opens that row.
+    super::jump::panel(tree, Message::Window(WindowMsg::JumpTree))
 }
 
 /// What the working tree changes in the file at `rel`, as git letters it —

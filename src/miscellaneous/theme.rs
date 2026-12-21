@@ -2008,6 +2008,7 @@ pub fn language_hue(lang: Option<&str>) -> Color {
         Some("latex") => rgb(0x86a845),
         Some("bibtex") => rgb(0xc2a06a),
         Some("typst") => rgb(0x2b9fae),
+        Some("markdown") => rgb(0xc98aa2),
         _ => rgb(0x8a93a6),
     }
 }

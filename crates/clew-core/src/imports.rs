@@ -46,6 +46,16 @@ pub struct RawImport {
     pub is_mod_decl: bool,
 }
 
+/// The language a file's imports are read as: the one its code is
+/// ([`crate::highlight::detect`]), and Markdown, whose links are its
+/// imports and which is no language there ([`crate::markdown`]).
+pub fn language_of(path: &std::path::Path) -> Option<&'static str> {
+    if crate::markdown::is_markdown(path) {
+        return Some(crate::markdown::MARKDOWN);
+    }
+    crate::highlight::detect(path)
+}
+
 /// Extract the raw imports from one file's `source`. Returns an empty list for
 /// languages without an import model or when parsing fails. Blocking; run off
 /// the UI thread.
