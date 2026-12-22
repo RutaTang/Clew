@@ -104,6 +104,7 @@ mod overview;
 pub(crate) mod palette;
 pub(crate) mod plugin_host;
 pub(crate) mod plugins;
+pub(crate) mod problems;
 mod project;
 mod reading;
 pub(crate) mod readkeys;

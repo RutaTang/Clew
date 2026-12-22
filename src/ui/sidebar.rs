@@ -8,7 +8,7 @@ use iced::widget::{column, row};
 
 /// The sidebar tabs in strip order — the one source of truth for both rendering
 /// the strip and computing which one to scroll into view (`reveal_sidebar_tab`).
-pub(crate) const SIDEBAR_TABS: [(&str, SidebarTab); 13] = [
+pub(crate) const SIDEBAR_TABS: [(&str, SidebarTab); 14] = [
     ("FILES", SidebarTab::Files),
     ("OUTLINE", SidebarTab::Outline),
     ("SEARCH", SidebarTab::Search),
@@ -17,6 +17,7 @@ pub(crate) const SIDEBAR_TABS: [(&str, SidebarTab); 13] = [
     ("NOTES", SidebarTab::Notes),
     ("TRAIL", SidebarTab::Trail),
     ("PROGRESS", SidebarTab::Progress),
+    ("PROBLEMS", SidebarTab::Problems),
     ("HISTORY", SidebarTab::History),
     ("CALLS", SidebarTab::Calls),
     ("FLOW", SidebarTab::Flow),
@@ -53,6 +54,7 @@ pub(crate) fn tab_glyph(tab: SidebarTab) -> Glyph {
         SidebarTab::Walk => Glyph::Compass,
         SidebarTab::Notes => Glyph::Note,
         SidebarTab::Progress => Glyph::ListChecks,
+        SidebarTab::Problems => Glyph::CircleX,
         SidebarTab::Docs => Glyph::Book,
         SidebarTab::History => Glyph::Branch,
         // A plugin's view wears the icon its plugin names (`shown_face`);
@@ -85,6 +87,7 @@ pub(crate) fn tab_name(tab: SidebarTab) -> &'static str {
         SidebarTab::Walk => tr!("Walkthroughs"),
         SidebarTab::Notes => tr!("Notes"),
         SidebarTab::Progress => tr!("Progress"),
+        SidebarTab::Problems => tr!("Problems"),
         SidebarTab::Docs => tr!("API Docs"),
         SidebarTab::History => tr!("History"),
         // A plugin's view is named by its plugin (`shown_face`).
@@ -248,6 +251,7 @@ pub(crate) fn sidebar(app: &App) -> Element<'_, Message> {
         SidebarTab::Walk => walk_tab(app),
         SidebarTab::Notes => notes_tab(app),
         SidebarTab::Progress => progress_tab(app),
+        SidebarTab::Problems => super::problems::problems_tab(app),
         SidebarTab::Docs => docs_tab(app),
         SidebarTab::History => super::history::history_tab(app),
         SidebarTab::Plugin => super::plugins::plugin_side(app),
@@ -3017,7 +3021,7 @@ const RECORD_HEAD_GAP: f32 = 6.0;
 /// between the open file's and the project's, laid out as History's head
 /// is — and under that what `more` the view narrows its list by. Nothing
 /// over the field: a heading stood there, the view's name over its list.
-fn record_head<'a>(
+pub(crate) fn record_head<'a>(
     search: Element<'a, Message>,
     level: crate::ReadLevel,
     pick: fn(crate::ReadLevel) -> Message,

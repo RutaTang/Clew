@@ -2406,6 +2406,12 @@ impl App {
         if ui::data_on_screen(self).is_some() {
             return self.data_go_to_match(found);
         }
+        self.caret_to(line, col)
+    }
+
+    /// Put the caret of the file being read on `line`, column `col` (both
+    /// 0-based), and scroll it into view.
+    pub(crate) fn caret_to(&mut self, line: usize, col: usize) -> Task<Message> {
         let pane = self.proj.active;
         let line_height = self.line_height();
         let seen_h = self.code_seen_h(pane);
@@ -2466,17 +2472,20 @@ impl App {
             && let Some(diagnostics) = self.file_diagnostics(lang, &v.lsp_path())
         {
             for (d, encoding) in diagnostics {
-                let (c0, c1) = v.lsp_span(d.line, d.char_start, d.char_end, encoding);
-                out.push(Hl {
-                    line: d.line,
+                let kind = match d.severity {
+                    1 => HlKind::DiagError,
+                    2 => HlKind::DiagWarn,
+                    _ => HlKind::DiagHint,
+                };
+                // Every line of its range: one that spans several was
+                // marked under its first character alone.
+                let marked = crate::app::problems::marked(v, d, encoding);
+                out.extend(marked.into_iter().map(|(line, c0, c1)| Hl {
+                    line,
                     col0: c0.into(),
                     col1: c1.into(),
-                    kind: match d.severity {
-                        1 => HlKind::DiagError,
-                        2 => HlKind::DiagWarn,
-                        _ => HlKind::DiagHint,
-                    },
-                });
+                    kind,
+                }));
             }
         }
 

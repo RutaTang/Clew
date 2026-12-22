@@ -8,6 +8,8 @@ mod outline;
 mod pages;
 #[cfg(target_os = "macos")]
 mod pdfsync;
+mod problems;
+mod statusline;
 
 use std::path::PathBuf;
 use std::sync::Arc;

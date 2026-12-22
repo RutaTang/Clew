@@ -20,10 +20,12 @@ pub(crate) fn hover_tooltip<'a>(
         return slot();
     }
     let mut parts: Vec<Element<'_, Message>> = Vec::new();
-    // The LSP diagnostic first, in warn colour — if the symbol is underlined, the
-    // reason is the most useful thing to surface (VS Code shows it on hover too).
+    // The LSP diagnostic first — if the symbol is underlined, the reason is
+    // the most useful thing to surface (VS Code shows it on hover too) — in
+    // its underline's colour: an error was said in a warning's.
     if let Some(d) = &h.diagnostic {
-        parts.push(text(d.clone()).size(ts::BODY).color(theme::warn()).into());
+        let color = super::problems::severity_color(d.severity);
+        parts.push(text(d.words.clone()).size(ts::BODY).color(color).into());
     }
     // clew's cached one-liner next, in accent so it reads as a summary, not code.
     if let Some(s) = &h.summary {

@@ -240,6 +240,8 @@ pub enum SidebarTab {
     /// What the reader has ticked as understood: the open file's outline,
     /// and every file begun.
     Progress,
+    /// What the language servers say is wrong (`app::problems`).
+    Problems,
     /// The project's API documentation surface.
     Docs,
     /// The project's commits (`app::history`).
@@ -942,10 +944,19 @@ pub struct HoverState {
     pub summary: Option<String>,
     /// The LSP diagnostic (error/warning) under the cursor, if any — so hovering
     /// a red-underlined symbol shows *what* the problem is, not just the squiggle.
-    pub diagnostic: Option<String>,
+    pub diagnostic: Option<ProblemSaid>,
     /// What of its file the peek is of, in a document: a whole reference, a
     /// formula of several lines. `None` is the word under the pointer.
     pub over: Option<crate::app::documents::pointed::Over>,
+}
+
+/// What a language server says is wrong at a place, as the peek says it:
+/// how grave it is (LSP's severity: 1 an error, 2 a warning, 3 a note,
+/// 4 a hint) and its words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProblemSaid {
+    pub severity: u8,
+    pub words: String,
 }
 
 impl HoverState {

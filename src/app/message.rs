@@ -996,6 +996,28 @@ pub enum ReadingMsg {
     ProgressFilter(ReadFilter),
     /// The Progress view's list of the project, scrolled this far down.
     ProgressScrolled(f32),
+    /// What is typed in the Problems view's search.
+    ProblemsSearch(String),
+    /// The Problems view's switch: the open file's problems, or the
+    /// project's.
+    ProblemsLevel(ReadLevel),
+    /// The Problems view's filter: all of them, the errors, or the
+    /// warnings.
+    ProblemsFilter(crate::ProblemFilter),
+    /// The Problems view, of the file being read: the status bar's counts
+    /// were pressed.
+    ProblemsShow,
+    /// To a problem of the list: line `line` (0-based) of `abs`, at the
+    /// character its server named, counted in `encoding`.
+    ProblemOpen {
+        abs: PathBuf,
+        line: usize,
+        character: usize,
+        encoding: crate::viewer::PositionEncoding,
+    },
+    /// To the next problem of the file being read, or (`false`) to the one
+    /// before.
+    ProblemStep(bool),
     /// Toggle the "understood" flag on a symbol (from the Progress view's
     /// outline).
     NoteToggleUnderstood {
@@ -3184,6 +3206,12 @@ impl ReadingMsg {
             | ReadingMsg::ProgressLevel(..)
             | ReadingMsg::ProgressFilter(..)
             | ReadingMsg::ProgressScrolled(..)
+            | ReadingMsg::ProblemsSearch(..)
+            | ReadingMsg::ProblemsLevel(..)
+            | ReadingMsg::ProblemsFilter(..)
+            | ReadingMsg::ProblemsShow
+            | ReadingMsg::ProblemOpen { .. }
+            | ReadingMsg::ProblemStep(..)
             | ReadingMsg::NoteToggleUnderstood { .. }
             | ReadingMsg::NoteEditStart { .. }
             | ReadingMsg::NoteEditInput(..)

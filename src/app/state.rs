@@ -3046,6 +3046,11 @@ pub struct ProjectSession {
     /// Which of the Progress view's symbols show: all, those to tick, or
     /// those ticked.
     pub progress_filter: ReadFilter,
+    /// Whether the Problems view lists the open file's problems or the
+    /// project's, what is typed in its search, and which of them show.
+    pub problems_level: ReadLevel,
+    pub problems_query: String,
+    pub problems_filter: crate::ProblemFilter,
     /// How far down the Progress view's list of the project is scrolled:
     /// only its rows in view are built.
     pub progress_scroll: f32,
@@ -3606,6 +3611,10 @@ impl Default for ProjectSession {
             progress_level: ReadLevel::File,
             progress_query: Default::default(),
             progress_filter: ReadFilter::All,
+            // The file being read first: what its underlines are about.
+            problems_level: ReadLevel::File,
+            problems_query: Default::default(),
+            problems_filter: crate::ProblemFilter::All,
             progress_scroll: 0.0,
             reading_target: inactive::Target::host(),
             bp_cond_edit: Default::default(),

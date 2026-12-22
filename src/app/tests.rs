@@ -35,6 +35,7 @@ mod plugin_connect;
 mod plugin_pages;
 mod plugin_places;
 mod plugin_store;
+mod problems;
 mod projectmap;
 mod proof;
 mod readkeys;

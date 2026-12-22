@@ -65,6 +65,7 @@ pub use app::message::{
 };
 pub(crate) use app::message::{Handoff, Origin, Stamp};
 pub(crate) use app::model::*;
+pub use app::problems::ProblemFilter;
 pub(crate) use app::rpc::*;
 pub use app::state::{
     App, AvailableUpdate, CODE_SIZE_KEY, CheckOutcome, DEFAULT_FONT_SIZE, DebugState, DocsState,

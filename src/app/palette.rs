@@ -1289,6 +1289,21 @@ impl App {
                     PaletteAction::Insight,
                 );
             }
+            // Through the file's problems, as F8 and ⇧F8 go.
+            for (title, keys, forward) in [
+                (tr_noop!("Next Problem"), "F8".to_string(), true),
+                (
+                    tr_noop!("Previous Problem"),
+                    crate::keymap::local_keys("⇧F8"),
+                    false,
+                ),
+            ] {
+                add(
+                    title.into(),
+                    Some(keys),
+                    PaletteAction::AtCaret(Message::Reading(ReadingMsg::ProblemStep(forward))),
+                );
+            }
             let lang = self.active_viewer().and_then(|v| v.lang_key);
             for &kind in lang.map_or(&[][..], InsightKind::more_for_lang) {
                 add(
@@ -1896,6 +1911,7 @@ fn sidebar_title(tab: SidebarTab) -> &'static str {
         SidebarTab::Walk => tr_noop!("Sidebar: Walkthroughs"),
         SidebarTab::Notes => tr_noop!("Sidebar: Notes"),
         SidebarTab::Progress => tr_noop!("Sidebar: Progress"),
+        SidebarTab::Problems => tr_noop!("Sidebar: Problems"),
         SidebarTab::Docs => tr_noop!("Sidebar: API Docs"),
         SidebarTab::History => tr_noop!("Sidebar: History"),
         // A plugin's view is listed by its own name

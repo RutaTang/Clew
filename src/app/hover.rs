@@ -149,6 +149,13 @@ impl App {
             self.invalidate_hover();
             return Task::none();
         }
+        self.peek_at_caret()
+    }
+
+    /// The code info of the word at the caret, shown: what
+    /// [`Self::toggle_peek_at_caret`] shows, and what stepping to a problem
+    /// says of it.
+    pub(crate) fn peek_at_caret(&mut self) -> Task<Message> {
         let Some((pane, line, col, x, y)) = self.caret_point() else {
             return Task::none();
         };
@@ -366,7 +373,7 @@ impl App {
             summary: self.hover_summary(pane, line, col),
             // The diagnostic under the cursor (if the symbol is
             // underlined), so the hover explains the error.
-            diagnostic: self.diagnostic_at(pane, line, col),
+            diagnostic: self.problem_at(pane, line, col),
             over: None,
         });
         // A document: what its names stand for, and its formulas, Clew knows.
@@ -647,20 +654,33 @@ impl App {
         usable(self.proj.explain.cache.get(&node)?)
     }
 
-    /// The LSP diagnostic covering (`line`, `col`) in `pane`, as a labelled
-    /// message ("Error: …" / "Warning: …"), so hovering a red-underlined symbol
-    /// says what is wrong. Prefers the most severe diagnostic at that spot. Uses
-    /// the same char→display-column mapping as the underline rendering.
+    /// [`Self::problem_at`]'s words alone.
+    #[cfg(test)]
     pub(crate) fn diagnostic_at(&self, pane: usize, line: usize, col: usize) -> Option<String> {
+        self.problem_at(pane, line, col).map(|said| said.words)
+    }
+
+    /// The LSP diagnostic covering (`line`, `col`) in `pane`, as a labelled
+    /// message ("Error: …" / "Warning: …") with how grave it is, so hovering
+    /// an underlined symbol says what is wrong. Prefers the most severe
+    /// diagnostic at that spot. It answers wherever it is underlined
+    /// (`app::problems::marked`): on every line of one that spans several,
+    /// where it answered on the first alone.
+    pub(crate) fn problem_at(
+        &self,
+        pane: usize,
+        line: usize,
+        col: usize,
+    ) -> Option<crate::app::model::ProblemSaid> {
         let v = self.proj.panes.get(pane)?.as_ref()?;
         let lang = v.lsp_lang()?;
         // The language's server and the one run beside it alike.
         self.file_diagnostics(lang, &v.lsp_path())?
             .into_iter()
-            .filter(|(d, _)| d.line == line)
             .filter(|(d, encoding)| {
-                let (c0, c1) = v.lsp_span(d.line, d.char_start, d.char_end, *encoding);
-                (c0..c1).contains(&viewer::Col(col))
+                crate::app::problems::marked(v, d, *encoding)
+                    .into_iter()
+                    .any(|(at, c0, c1)| at == line && (c0..c1).contains(&viewer::Col(col)))
             })
             // Severity 1 is error (most severe) → lowest number sorts first.
             .min_by_key(|(d, _)| d.severity)
@@ -673,11 +693,15 @@ impl App {
                     None => d.message.trim().to_string(),
                 };
                 let message = message.as_str();
-                match d.severity {
+                let words = match d.severity {
                     1 => tr!("Error: {message}", message = message),
                     2 => tr!("Warning: {message}", message = message),
                     3 => tr!("Info: {message}", message = message),
                     _ => tr!("Hint: {message}", message = message),
+                };
+                crate::app::model::ProblemSaid {
+                    severity: d.severity,
+                    words,
                 }
             })
     }

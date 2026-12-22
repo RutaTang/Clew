@@ -1639,7 +1639,7 @@ impl Viewer {
 
     /// The first column of `line` that is not blank; its end, if all of it
     /// is.
-    fn first_non_blank(&self, line: usize) -> usize {
+    pub(crate) fn first_non_blank(&self, line: usize) -> usize {
         self.line_chars(line)
             .iter()
             .take_while(|c| c.is_whitespace())
