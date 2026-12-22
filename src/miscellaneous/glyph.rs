@@ -128,6 +128,10 @@ pub enum Glyph {
     Globe,
     /// A mark in an octagon: something is wrong there.
     Alert,
+    /// A cross in a circle: the Problems view, what the language servers
+    /// say is wrong, and an error among it. (Not a mark in a triangle:
+    /// that is [`Glyph::WeakSpots`], what the AI thinks may be wrong.)
+    CircleX,
     /// A funnel: the ones let through.
     Filter,
     /// A question mark, bare: not known.
@@ -936,6 +940,7 @@ fn body(g: Glyph) -> &'static str {
             "<path d='M8.35 3.25h7.3l5.1 5.1v7.3l-5.1 5.1h-7.3l-5.1-5.1v-7.3Z'/>\
              <path d='M12 7.9v4.9'/><path d='M12 16h.01'/>"
         }
+        CircleX => "<circle cx='12' cy='12' r='9'/><path d='m15 9-6 6'/><path d='m9 9 6 6'/>",
         Filter => "<path d='M4 5h16l-6.25 7.5v6.75l-3.5-2V12.5Z'/>",
         Question => {
             "<path d='M8.75 8.75a3.25 3.25 0 1 1 4.9 2.8c-1.05.6-1.65 1.2-1.65 2.45'/><path d='M12 17.75h.01'/>"

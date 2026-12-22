@@ -634,13 +634,20 @@ impl App {
         }
     }
 
+    /// Whether what the status line says is of work under way, by how such
+    /// words end ("Loading {file}…"): over, it says something else or
+    /// nothing. The line holds such words back until the wait has lasted
+    /// (`ui::statusbar`).
+    pub(crate) fn status_tells_of_a_wait(&self) -> bool {
+        self.status.ends_with('…') || self.status.ends_with("...")
+    }
+
     /// Whether what the status line says tells of something still going on —
     /// work under way ("Loading…"), a wait, an edit not saved, a link that
     /// failed — and so stands for as long as it does.
     fn status_stands(&self) -> bool {
         let calls = &self.proj.project_calls;
-        self.status.ends_with('…')
-            || self.status.ends_with("...")
+        self.status_tells_of_a_wait()
             || self.waiting_said.is_some()
             || self.says_not_saved()
             || self.handshake_failure.as_deref() == Some(self.status.as_str())

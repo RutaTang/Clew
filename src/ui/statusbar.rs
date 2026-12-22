@@ -543,20 +543,27 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
         // slot two figures wide at least: a count that came and went with
         // the problems of the file moved everything beside it.
         if let Some((errs, warns)) = diags {
-            let count = |mark: &str, n: usize, color: iced::Color| {
-                let said = format!("{mark} {n}");
-                let widest = super::steady::widest_figure(&format!("{mark} {n:02}"));
-                super::steady::slot(
-                    text(said.clone()).size(ts::SMALL).color(color),
-                    &said,
-                    &[&widest],
-                    ts::SMALL,
-                )
+            let count = |severity: u8, n: usize, color: iced::Color| {
+                let said = n.to_string();
+                let widest = super::steady::widest_figure(&format!("{n:02}"));
+                row![
+                    super::problems::severity_icon(severity, color, ts::SMALL),
+                    super::steady::slot(
+                        text(said.clone()).size(ts::SMALL).color(color),
+                        &said,
+                        &[&widest],
+                        ts::SMALL,
+                    )
+                ]
+                .spacing(4)
+                .align_y(iced::Center)
             };
-            bar = bar.push(
+            // Pressed, they open the list of what they count: they were
+            // words, and the problems were to be found line by line.
+            let counts = button(
                 row![
                     count(
-                        "✘",
+                        1,
                         errs,
                         if errs > 0 {
                             theme::danger()
@@ -565,7 +572,7 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
                         }
                     ),
                     count(
-                        "⚠",
+                        2,
                         warns,
                         if warns > 0 {
                             theme::warning()
@@ -575,7 +582,19 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
                     ),
                 ]
                 .spacing(8),
-            );
+            )
+            .style(theme::icon_button(false))
+            .padding([2, 8])
+            .on_press(super::heard::said(
+                tr!("Problems"),
+                Message::Reading(ReadingMsg::ProblemsShow),
+            ));
+            bar = bar.push(super::toolbar::tip_at(
+                counts,
+                tr!("Problems"),
+                None,
+                tooltip::Position::Top,
+            ));
         }
         // 1-based line/column of the last click, when there is one.
         // (A page has none.)
@@ -949,33 +968,40 @@ fn status_left(app: &App, room: f32) -> Element<'_, Message> {
         .failure_notice
         .as_ref()
         .is_some_and(|f| f.said == app.status);
-    let said = if !app.status.is_empty() && !own_words {
-        Some(words_of(&app.status))
-    } else if failure.is_some() {
-        None
-    } else {
-        // What is open, in counts — unless Clew has something to say.
-        app.proj.project.as_ref().map(|project| {
-            let files = project.files.len();
-            let symbols = app.proj.symbol_index.len();
-            let mut counts = trn!(
-                "{count} file",
-                "{count} files",
-                files,
-                count = thousands(files)
-            );
-            if symbols > 0 {
-                counts.push_str(", ");
-                counts.push_str(&trn!(
-                    "{count} symbol",
-                    "{count} symbols",
-                    symbols,
-                    count = thousands(symbols)
-                ));
-            }
-            counts
-        })
+    // What is open, in counts: what the line says when Clew has nothing
+    // to say, a failure standing apart.
+    let counts = || {
+        let project = app.proj.project.as_ref().filter(|_| failure.is_none())?;
+        let files = project.files.len();
+        let symbols = app.proj.symbol_index.len();
+        let mut counts = trn!(
+            "{count} file",
+            "{count} files",
+            files,
+            count = thousands(files)
+        );
+        if symbols > 0 {
+            counts.push_str(", ");
+            counts.push_str(&trn!(
+                "{count} symbol",
+                "{count} symbols",
+                symbols,
+                count = thousands(symbols)
+            ));
+        }
+        Some(counts)
     };
+    let speaks = !app.status.is_empty() && !own_words;
+    let said = if speaks {
+        Some(words_of(&app.status))
+    } else {
+        counts()
+    };
+    // A wait is said only once it has lasted (`late::late_over`), and the
+    // counts stand until then: "Loading {file}…", said at once, took their
+    // place for the few milliseconds every file takes to open, and the line
+    // blinked at each file gone to.
+    let waits = speaks && app.status_tells_of_a_wait();
     // The offer to set servers up is said short first — for the least room
     // what is said needs, and for what is said to be said whole: an offer
     // waits, what was just said goes ("TODO count is installed: its
@@ -1023,7 +1049,16 @@ fn status_left(app: &App, room: f32) -> Element<'_, Message> {
     if let Some(said) = said
         && left >= least
     {
-        row = row.push(line_of(said, left, None));
+        let line = line_of(said, left, None);
+        row = row.push(if waits {
+            let meanwhile = match counts() {
+                Some(counts) => line_of(counts, left, None),
+                None => space().into(),
+            };
+            super::late::late_over(&app.status, line, meanwhile)
+        } else {
+            line
+        });
     }
     container(row)
         .width(Fill)

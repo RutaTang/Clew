@@ -735,6 +735,18 @@ impl App {
                     GotoKind::Definition
                 })
             }
+            // F8 and ⇧F8: to the file's next problem and the one before,
+            // as most editors have them, under what F12 is.
+            Key::Named(Named::F8)
+                if self.code_focused
+                    && !(cmd || modifiers.alt() || modifiers.control())
+                    && !ui::active_overlay(self).is_some_and(|o| o.holds_keys())
+                    && ui::pane_cover(self).is_none()
+                    && self.active_viewer().is_some() =>
+            {
+                self.clear_pending_keys();
+                self.step_problem(!modifiers.shift())
+            }
             // -------- Vim-style read-only cursor (only when the code view has
             // focus, so it never steals keys from a text input, and not under
             // a dialog or a menu) --------

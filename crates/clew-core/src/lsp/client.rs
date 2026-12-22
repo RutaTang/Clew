@@ -134,6 +134,11 @@ pub struct Diag {
     pub message: String,
     /// The last line it spans (0-based): `line` for one on one line.
     pub end_line: usize,
+    /// Where its own range ends — the line (0-based) and the character
+    /// there: `(line, char_end)` for one on one line. What is underlined
+    /// ends here: Lean's longer `fullRange`, which [`Self::end_line`]
+    /// follows, is what a message is about, not what it marks.
+    pub last: (usize, usize),
     /// What reported it (`rustc`, `clippy`, `Pyright`, `Lean 4`), and its
     /// code there (`E0308`, `reportAttributeAccessIssue`), when the server
     /// says: what to look it up by.
@@ -312,6 +317,14 @@ impl Snapshot {
     /// This file's diagnostics as of the snapshot (empty if none).
     pub fn diagnostics(&self, path: &Path) -> &[Diag] {
         self.diagnostics.get(path).map_or(&[], |d| d)
+    }
+
+    /// Every file the server has said something of, each with what it
+    /// said, in no order.
+    pub fn files(&self) -> impl Iterator<Item = (&Path, &[Diag])> {
+        self.diagnostics
+            .iter()
+            .map(|(path, said)| (path.as_path(), &said[..]))
     }
 
     /// The first 0-based line of `path` the server is still checking, as
@@ -2335,10 +2348,17 @@ fn parse_diag(v: &Value) -> Option<Diag> {
     } else {
         one_past_start // spans to next line; underline just the start
     };
+    let char_end = char_end.max(one_past_start);
+    // A range that ends before it starts is its start's alone.
+    let last = match lsp_uint(end.get("character")) {
+        Some(character) if end_line > line => (end_line, character),
+        _ => (line, char_end),
+    };
     Some(Diag {
         line,
         char_start,
-        char_end: char_end.max(one_past_start),
+        char_end,
+        last,
         severity: v.get("severity").and_then(Value::as_u64).unwrap_or(1) as u8,
         message: truncate_to(
             v.get("message")
@@ -3317,6 +3337,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!((d.line, d.end_line), (4, 6));
+        assert_eq!(d.last, (6, 1), "where its range ends");
         assert_eq!(d.origin().as_deref(), Some("rustc(E0308)"));
         // Lean's full range: the lines it is about, its underline the first.
         let d = parse_diag(&json!({
@@ -3326,6 +3347,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!((d.line, d.char_start, d.char_end, d.end_line), (2, 4, 9, 8));
+        assert_eq!(d.last, (2, 9), "marked where its own range is");
         let d = parse_diag(&json!({
             "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
             "message": "m",

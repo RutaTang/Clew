@@ -98,6 +98,20 @@ impl Window {
         window
     }
 
+    /// `app` as it is, drawn.
+    pub(super) fn of(app: App) -> Self {
+        let mut window = Window {
+            app,
+            cache: Some(Cache::default()),
+            renderer: window_renderer(),
+            size: WINDOW,
+            awaited: None,
+            published: Vec::new(),
+        };
+        window.turn(iced::Task::none(), &redraw(), mouse::Cursor::Unavailable);
+        window
+    }
+
     /// The app, with a project of `files` open.
     pub(super) fn of_project(tag: &str, files: &[(&str, &str)]) -> Self {
         let root = crate::app::tests::test_dir(tag);

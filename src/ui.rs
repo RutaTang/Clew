@@ -152,6 +152,7 @@ mod notebook;
 pub(crate) use notebook::*;
 mod outline;
 mod overlays;
+pub(crate) mod problems;
 pub(crate) use overlays::*;
 mod plugins;
 pub(crate) use plugins::*;
@@ -451,6 +452,15 @@ pub fn outline_list_id() -> iced::widget::Id {
 /// The Progress view's list of the project.
 pub fn progress_list_id() -> iced::widget::Id {
     iced::widget::Id::new("progress-list")
+}
+
+/// The Problems view's search, and its list.
+pub fn problems_search_id() -> iced::widget::Id {
+    iced::widget::Id::new("problems-search")
+}
+
+pub fn problems_list_id() -> iced::widget::Id {
+    iced::widget::Id::new("problems-list")
 }
 
 /// The search field of Ask's menu of sessions, focused as the menu opens.

@@ -948,6 +948,26 @@ impl App {
                 self.proj.progress_filter = filter;
                 self.progress_from_the_top()
             }
+            ReadingMsg::ProblemsSearch(query) => {
+                self.proj.problems_query = query;
+                self.problems_from_the_top()
+            }
+            ReadingMsg::ProblemsLevel(level) => {
+                self.proj.problems_level = level;
+                self.problems_from_the_top()
+            }
+            ReadingMsg::ProblemsFilter(filter) => {
+                self.proj.problems_filter = filter;
+                self.problems_from_the_top()
+            }
+            ReadingMsg::ProblemsShow => self.on_problems_show(),
+            ReadingMsg::ProblemOpen {
+                abs,
+                line,
+                character,
+                encoding,
+            } => self.on_problem_open(abs, line, character, encoding),
+            ReadingMsg::ProblemStep(forward) => self.step_problem(forward),
             ReadingMsg::ProgressScrolled(to) => {
                 self.proj.progress_scroll = to;
                 Task::none()

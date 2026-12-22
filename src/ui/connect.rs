@@ -3147,6 +3147,7 @@ pub(crate) fn shortcuts_body(app: &App) -> Element<'_, Message> {
         (tr!("Copy the Line"), "yy"),
         (tr!("Go to Definition"), "gd   F12"),
         (tr!("Find References"), "gr   ⇧F12"),
+        (tr!("Next / Previous Problem"), "F8   ⇧F8"),
         (tr!("Go to Implementation"), "gi"),
         (tr!("Go to Type Definition"), "gy"),
         (tr!("Call Hierarchy"), "gc"),
