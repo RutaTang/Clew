@@ -339,11 +339,13 @@ const DETACH_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
 /// session. It is tried again after a pause, then forced: nothing of clew's
 /// is open on it any more. On a busy machine a forced detach, or the lookup
 /// before it, fails now and then too, so the forcing is tried again as well
-/// — for about eight seconds, off the UI thread. Less was too little: with
-/// three forced tries in under three seconds, a busy CI runner left a busy
-/// image attached (`a_busy_update_image_is_detached_anyway`), the disk-image
-/// service failing for seconds on end, as the tests' own `hdiutil` steps
-/// allow for (7.5 s, their `TRIES`).
+/// — for about eight seconds, off the UI thread, as the tests' own
+/// `hdiutil` steps allow for a service failing for seconds on end (7.5 s,
+/// their `TRIES`). Three forced tries in under three seconds were thought
+/// too little when a busy CI runner left a busy image attached
+/// (`a_busy_update_image_is_detached_anyway`); what was found when it
+/// happened again is that the lookup had left the image out
+/// ([`attached_disk`]), which no number of tries makes up for.
 ///
 /// The image is found by what it is, each time: the entry `hdiutil info`
 /// lists for the file ([`attached_disk`]), detached as the whole disk that
@@ -354,7 +356,7 @@ const DETACH_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
 /// first, so once someone else ejects the update image, the next image or
 /// USB disk attached takes its number. Detached by either, that disk was
 /// ejected in the update image's place. An image `hdiutil info` does not
-/// list is detached already: nothing is ejected.
+/// list, reading after reading, is detached already: nothing is ejected.
 ///
 /// What is left is the moment between a lookup and its detach: the image
 /// ejected by someone else within it, and its number taken by another disk
@@ -383,12 +385,51 @@ fn detach_image(image: &Path) {
     }
 }
 
+/// How many readings of `hdiutil info` in a row must leave an image out
+/// before it is taken to be detached, and the pause between them
+/// ([`attached_disk`]).
+const UNLISTED_READINGS: u32 = 3;
+const UNLISTED_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The disk the image file `image` (canonical) is attached as now, as
 /// `hdiutil info` lists it ([`parse_info_plist`]); `None` when it is not
 /// attached.
+///
+/// One listing that leaves the image out does not say so. While any other
+/// image is being attached or detached, by anyone, `hdiutil info` now and
+/// then prints a list cut short — well formed, its exit status 0 — that
+/// lacks images still attached: measured, one reading in a hundred while
+/// several images come and go, each gap under a fifth of a second and never
+/// more than two readings long. Taken at its word, the detach stopped there
+/// ("detached already") and left the update image attached for the rest of
+/// the session, which is how `a_busy_update_image_is_detached_anyway`
+/// failed on a CI runner, other tests' images coming and going beside it.
+/// So an image is not attached only once [`UNLISTED_READINGS`] readings in
+/// a row, [`UNLISTED_PAUSE`] apart, have not listed it.
 fn attached_disk(image: &Path) -> Result<Option<PathBuf>, String> {
-    let plist = run(Command::new("/usr/bin/hdiutil").args(["info", "-plist"]))?;
-    parse_info_plist(&plist, image).ok_or_else(|| "could not read what hdiutil info said".into())
+    attached_disk_by(image, UNLISTED_PAUSE, || {
+        run(Command::new("/usr/bin/hdiutil").args(["info", "-plist"]))
+    })
+}
+
+/// [`attached_disk`], with what reads the listing given (a test's leaves
+/// the image out) and the pause between two readings.
+fn attached_disk_by(
+    image: &Path,
+    pause: std::time::Duration,
+    mut list: impl FnMut() -> Result<String, String>,
+) -> Result<Option<PathBuf>, String> {
+    for reading in 1..=UNLISTED_READINGS {
+        let listed = parse_info_plist(&list()?, image)
+            .ok_or_else(|| "could not read what hdiutil info said".to_string())?;
+        if listed.is_some() {
+            return Ok(listed);
+        }
+        if reading < UNLISTED_READINGS {
+            std::thread::sleep(pause);
+        }
+    }
+    Ok(None)
 }
 
 /// Where an update is staged between verification and the swap: clew's own
@@ -1501,8 +1542,12 @@ mod tests {
             drop(open);
             let left = left_attached(&image.image);
             assert!(
-                busy_detached && !left,
-                "{fs:?}: the busy image was left attached"
+                busy_detached,
+                "{fs:?}: the image was still attached while a file on it was open"
+            );
+            assert!(
+                !left,
+                "{fs:?}: the image was still attached once the file was closed"
             );
         }
     }
@@ -1885,6 +1930,49 @@ mod tests {
         ] {
             assert_eq!(parse_info_plist(xml, ours), None, "{xml}");
         }
+    }
+
+    /// A listing that leaves the update image out is read again before it
+    /// is believed: `hdiutil info` prints one cut short now and then while
+    /// other images come and go. Left out of one reading or two, the image
+    /// is still found; only [`UNLISTED_READINGS`] in a row say it is
+    /// detached. A listing that could not be read is an error at once, for
+    /// the detach to look again after its own pause.
+    #[test]
+    fn an_image_left_out_of_a_listing_is_looked_for_again() {
+        let ours = Path::new("/private/var/clew/updates/dl-1/Clew-9.9.9.dmg");
+        let other: (&str, &[&str]) = ("/Library/Other.dmg", &["/dev/disk4", "/dev/disk4s1"]);
+        let with = info_plist(&[
+            other,
+            (&ours.to_string_lossy(), &["/dev/disk12", "/dev/disk12s1"]),
+        ]);
+        let (with, without) = (with.as_str(), info_plist(&[other]));
+        let without = without.as_str();
+        // What is found in `listings`, read one after another, and how many
+        // of them were read.
+        let found_in = |listings: &[Result<&str, &str>]| {
+            let (mut left, mut readings) = (listings.iter(), 0);
+            let found = attached_disk_by(ours, std::time::Duration::ZERO, || {
+                readings += 1;
+                let listing = left.next().expect("no further reading is asked for");
+                listing.map(str::to_string).map_err(str::to_string)
+            });
+            (found, readings)
+        };
+        let disk = Ok(Some(PathBuf::from("/dev/disk12")));
+
+        assert_eq!(found_in(&[Ok(with)]), (disk.clone(), 1));
+        // Cut short once, twice: read again, and found.
+        assert_eq!(found_in(&[Ok(without), Ok(with)]), (disk.clone(), 2));
+        assert_eq!(found_in(&[Ok(without), Ok(without), Ok(with)]), (disk, 3));
+        // Left out every time: detached, and no more readings than that.
+        let never = vec![Ok(without); UNLISTED_READINGS as usize];
+        assert_eq!(found_in(&never), (Ok(None), UNLISTED_READINGS));
+        // Not read: said at once, whatever came before.
+        let (failed, readings) = found_in(&[Ok(without), Err("Resource busy")]);
+        assert_eq!((failed, readings), (Err("Resource busy".to_string()), 2));
+        let (unread, readings) = found_in(&[Ok(&with[..with.len() / 2])]);
+        assert!(unread.is_err() && readings == 1, "{unread:?}");
     }
 
     #[test]
