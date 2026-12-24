@@ -3518,7 +3518,6 @@
  "{server} is still starting. Ask again once it's ready.": "{server} 仍在启动中，请等它就绪后再试",
  "{server} isn't running. Start it from the language servers panel.": "{server} 未运行，请在语言服务器面板中启动它",
  "{server}: {needs}": "{server}：{needs}",
- "{sha} by {author}, {ago}": "{sha}，{author}，{ago}",
  "{sha} is not a commit id": "{sha} 不是有效的提交 ID",
  "{size} B": "{size} B",
  "{size} KB": "{size} KB",

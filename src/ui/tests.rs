@@ -3,12 +3,14 @@
 //! rebuilds, and read that state back through widget operations.
 
 mod data;
+mod faces;
 mod formulas;
 mod outline;
 mod pages;
 #[cfg(target_os = "macos")]
 mod pdfsync;
 mod problems;
+mod rows;
 mod statusline;
 
 use std::path::PathBuf;
@@ -3800,8 +3802,9 @@ fn a_long_name_in_the_finder_keeps_what_is_at_its_rows_end() {
             "{name:?} {end:?}"
         );
         assert!(end.x + end.width < panel.1, "past the panel: {end:?}");
-        // (And no more of it let go than has to be.)
-        assert!(end.x - name.x - name.width < 60.0, "{name:?} {end:?}");
+        // (And no more of it let go than has to be: a symbol's kind
+        // stands between them, on its chip.)
+        assert!(end.x - name.x - name.width < 70.0, "{name:?} {end:?}");
     };
     app.proj.finder.open = true;
     app.proj.finder.results = vec![0];
@@ -5043,11 +5046,19 @@ fn the_weak_spots_page_lists_each_spot_with_why() {
             .any(|m| matches!(m, Message::Weak(crate::WeakMsg::Open(0)))),
         "{sent:?}"
     );
-    let sent = click_nth(sim_of(&app), "Ask Why", 1);
+    // Each row's question is an icon at its end, named "Ask Why" where
+    // the pointer rests: one for each spot, in their order.
+    let asks = sent_by_the_one_named(&app, "Ask Why");
     assert!(
-        sent.iter()
-            .any(|m| matches!(m, Message::Weak(crate::WeakMsg::AskWhy(1)))),
-        "{sent:?}"
+        matches!(
+            asks.as_slice(),
+            [
+                Message::Weak(crate::WeakMsg::AskWhy(0)),
+                Message::Weak(crate::WeakMsg::AskWhy(1)),
+                Message::Weak(crate::WeakMsg::AskWhy(2)),
+            ]
+        ),
+        "{asks:?}"
     );
 }
 
@@ -12224,10 +12235,17 @@ fn the_margin_history_lists_the_files_commits() {
     ));
     let mut sim = sim_of(&app);
     assert!(shows(&mut sim, "Read lines lazily"));
-    assert!(
-        shows(&mut sim, "aaaaaaa by Ada"),
-        "its short sha and author"
+    // Under each subject who made it, their initial on a disc before
+    // their name while no picture has come, and when: the History view's
+    // row, with no id before it.
+    assert!(shows(&mut sim, "Ada"), "its author");
+    assert!(shows(&mut sim, "A"), "its author's initial");
+    assert!(!shows(&mut sim, "aaaaaaa by Ada"));
+    let (who, disc) = (
+        text_at(&mut sim, |t| t == "Ada", 0).unwrap(),
+        text_at(&mut sim, |t| t == "A", 0).unwrap(),
     );
+    assert!(disc.x < who.x, "the disc stands before the name");
     // Headed as the Calls tab's lists are, in the margin's one style.
     assert!(shows(&mut sim, "COMMITS TO THIS FILE"));
     // What the tab offers of its own is over its commits, in two short
@@ -12475,10 +12493,13 @@ fn a_long_name_in_the_call_flow_is_cut_beside_its_arrow() {
         0,
     )
     .expect("the name, cut");
-    let arrow = text_at(&mut sim, |t| t == "←", 0).expect("its arrow");
+    // Its arrow is an icon before it, in the room the row keeps for one:
+    // the name starts past the section's inset, the mark and the step
+    // after it. (The font's "←" stood there.)
+    assert!(text_at(&mut sim, |t| t == "←" || t == "→", 0).is_none());
     assert!(
-        (name.center_y() - arrow.center_y()).abs() < 3.0 && name.x > arrow.x,
-        "beside its arrow: {arrow:?} {name:?}"
+        (name.x - (super::explain_view::SECTION_INSET + 12.0 + 6.0)).abs() < 0.5,
+        "beside its arrow: {name:?}"
     );
     assert!(
         name.x + name.width <= app.right_width,
@@ -14866,15 +14887,16 @@ fn the_docs_grouping_follows_the_installed_index() {
     app.show_left_sidebar = true;
     let _ = app.apply_docs(files);
     let first = app.proj.docs.generation;
-    assert!(shows(&mut sim_of(&app), "src/main.rs"));
+    // (A file is named by its name, its folder after it.)
+    assert!(shows(&mut sim_of(&app), "main.rs"));
     let _ = app.update(Message::Noop);
     assert_eq!(app.proj.docs.generation, first, "nothing changed");
     let _ = app.apply_docs(vec![doc_file("src/other.rs", &[("other", true)])]);
     assert!(app.proj.docs.generation > first, "a new index");
     let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "src/other.rs"));
+    assert!(shows(&mut sim, "other.rs"));
     assert!(
-        !shows(&mut sim, "src/main.rs"),
+        !shows(&mut sim, "main.rs"),
         "the first index's grouping was served"
     );
 }
@@ -37241,7 +37263,12 @@ fn readme_weak_spot_pressed(dir: &std::path::Path) {
     let mut sim = sim_sized(&app, README_WINDOW);
     let name = text_at(&mut sim, |t| t == "import_prices", 0).expect("its row");
     let chip = text_at(&mut sim, |t| t == "1 TODO or FIXME", 0).expect("its last reason");
-    let ask = text_at(&mut sim, |t| t == "Ask Why", 0).expect("its question");
+    // Its question: the icon at its end, in a square as the page's × is,
+    // the first under it.
+    let ask = rows::boxes_high(&mut sim, crate::ui::chrome::CLOSE_SIDE)
+        .into_iter()
+        .find(|b| b.width == b.height && b.y > name.y - 20.0)
+        .expect("its question");
     drop(sim);
     // Past its words, where the row is bare.
     let at = Point::new(chip.x + chip.width + 60.0, chip.y - 4.0);
@@ -37253,7 +37280,7 @@ fn readme_weak_spot_pressed(dir: &std::path::Path) {
             at.y,
             name.x - 8.0,
             name.y - 6.0,
-            ask.x - 18.0,
+            ask.x - 8.0,
             chip.y + chip.height + 9.0
         ),
     )

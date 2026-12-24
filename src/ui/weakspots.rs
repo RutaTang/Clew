@@ -223,21 +223,25 @@ pub(crate) fn weak_home(app: &App) -> Element<'_, Message> {
             || name.clone(),
             Message::Weak(WeakMsg::Open(i)),
         ));
-        let ask = button(text(tr!("Ask Why")).size(ts::SMALL))
-            .style(theme::toolbar_button)
-            .padding([3, 10])
-            .on_press(super::heard::said(
-                tr!("Ask Why"),
-                Message::Weak(WeakMsg::AskWhy(i)),
-            ));
+        // Its question to the AI: Ask's own mark at the row's end, named
+        // where the pointer rests, in the square of the page's × and under
+        // it. "Ask Why" was written out at the end of every row, a column
+        // of the same two words down the page.
+        let ask = super::chrome::beside_close(
+            Glyph::AskAi,
+            tr!("Ask Why"),
+            tr!("Ask Why"),
+            Some(Message::Weak(WeakMsg::AskWhy(i))),
+            false,
+        );
         rows.push(row![open, ask].spacing(8).align_y(iced::Center).into());
     }
     page_frame(
         column![
             on_page_edge(header),
-            // Each row to the page's right edge, its Ask why ending
-            // under the ×; the bar past them, at the page's own edge: in
-            // line with the rows' ends, it was drawn over the button.
+            // Each row to the page's right edge, its Ask Why under the
+            // ×; the bar past them, at the page's own edge: in line with
+            // the rows' ends, it was drawn over the button.
             page_scroll(
                 container(Column::with_children(rows).spacing(2).width(Fill)).padding(Padding {
                     right: PAGE_MARGIN,

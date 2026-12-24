@@ -2132,46 +2132,63 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
     let failed = app.proj.search.error.as_deref().map(crate::i18n::message);
 
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
-    let mut last_rel: Option<&str> = None;
-    // What a preview has beside its line number, inside the view's and the
-    // row's padding and clear of the scrollbar: a longer line is cut there
-    // with an ellipsis, not clipped mid-letter at the panel's edge.
-    let preview_room =
-        (app.sidebar_width - 2.0 * SIDE_PAD - (8.0 + 6.0) - (36.0 + 4.0) - 2.0).max(0.0);
-    for (i, hit) in app.proj.search.hits.iter().enumerate() {
-        if last_rel != Some(hit.rel.as_str()) {
-            last_rel = Some(hit.rel.as_str());
-            rows.push(group_header(&hit.rel));
+    let hits = &app.proj.search.hits;
+    let row_w = (app.sidebar_width - 2.0 * SIDE_PAD).max(0.0);
+    // The line numbers' room at the rows' ends: the longest's.
+    let number_w = hits.iter().map(|hit| hit.line).max().map_or(0.0, |most| {
+        super::steady::width_of(&most.to_string(), ts::SMALL, crate::fonts::UI).ceil()
+    });
+    // What a preview has before its line number, inside the row's padding
+    // and clear of the scrollbar: a longer line is cut there with an
+    // ellipsis, not clipped mid-letter at the panel's edge.
+    let preview_room = (row_w - HIT_INSET - HIT_END_GAP - number_w - HIT_PAD_END - 2.0).max(0.0);
+    let mut first = 0;
+    while first < hits.len() {
+        // A file's matches, one after another as they were found.
+        let rel = hits[first].rel.as_str();
+        let count = hits[first..]
+            .iter()
+            .take_while(|hit| hit.rel == rel)
+            .count();
+        if first > 0 {
+            rows.push(space().height(HIT_FILES_APART).into());
         }
-        rows.push(
-            button(
-                row![
-                    text(hit.line.to_string())
-                        .size(ts::SMALL)
-                        .color(theme::dim())
-                        .width(36),
-                    search_preview(app, i, &hit.preview, preview_room),
-                ]
-                .spacing(4),
-            )
-            .style(theme::list_row(false))
-            .width(Fill)
-            .padding(Padding {
-                top: 1.0,
-                right: 6.0,
-                bottom: 1.0,
-                left: 8.0,
-            })
-            .on_press(super::heard::row(
-                || format!("{} {}", hit.rel, hit.line),
-                Message::Editor(EditorMsg::OpenHit {
-                    abs: hit.abs.clone(),
-                    line: hit.line,
-                    at: app.proj.search.at.get(i).copied(),
-                }),
-            ))
-            .into(),
-        );
+        rows.push(search_file_row(app, first, count, row_w));
+        for (i, hit) in hits.iter().enumerate().skip(first).take(count) {
+            rows.push(
+                button(
+                    row![
+                        container(search_preview(app, i, &hit.preview, preview_room))
+                            .width(Fill)
+                            .clip(true),
+                        text(hit.line.to_string())
+                            .size(ts::SMALL)
+                            .color(theme::dim())
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(HIT_END_GAP)
+                    .align_y(iced::Center),
+                )
+                .style(theme::list_row(false))
+                .width(Fill)
+                .padding(Padding {
+                    top: 2.0,
+                    right: HIT_PAD_END,
+                    bottom: 2.0,
+                    left: HIT_INSET,
+                })
+                .on_press(super::heard::row(
+                    || format!("{} {}", hit.rel, hit.line),
+                    Message::Editor(EditorMsg::OpenHit {
+                        abs: hit.abs.clone(),
+                        line: hit.line,
+                        at: app.proj.search.at.get(i).copied(),
+                    }),
+                ))
+                .into(),
+            );
+        }
+        first += count;
     }
 
     // A language server's list (the references to a name, its several
@@ -2241,6 +2258,95 @@ pub(crate) fn search_tab(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+/// A found file's icon and the step from it to its name, and so where its
+/// matches begin: under its name, on one edge with it.
+const HIT_FILE_ICON: f32 = 14.0;
+const HIT_FILE_GAP: f32 = 6.0;
+const HIT_INSET: f32 = SIDE_TEXT_X - SIDE_PAD + HIT_FILE_ICON + HIT_FILE_GAP;
+/// What a row of the results keeps at its end, and before the number
+/// there: a file's count of matches, a match's line.
+const HIT_PAD_END: f32 = 8.0;
+const HIT_END_GAP: f32 = 8.0;
+/// The room between one file's matches and the next file.
+const HIT_FILES_APART: f32 = 6.0;
+
+/// A file named in a sidebar list — the Search view's results, the Docs
+/// list — as the Progress view names one: its icon, its name, then the
+/// folder it is in, dim, `gap` between them, in `room`. The name is whole
+/// while it can be, cut at its end past that; the folder has what is
+/// left, its middle let go as every place cut is, and is left out where
+/// that is next to nothing.
+pub(crate) fn file_named<'a>(rel: &str, room: f32, gap: f32) -> iced::widget::Row<'a, Message> {
+    let font = crate::fonts::UI;
+    let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let room = (room - HIT_FILE_ICON - gap).max(0.0);
+    let name_shown =
+        super::steady::elide_end(&crate::highlight::in_order(name), ts::BASE, font, room);
+    let left = room - super::steady::width_of(&name_shown, ts::BASE, font) - gap;
+    let folder_shown = match left >= 24.0 {
+        true => super::steady::cut_middle(&crate::highlight::in_order(folder), left, ts::SMALL),
+        false => String::new(),
+    };
+    row![
+        super::file_icon::file_icon(name, HIT_FILE_ICON, theme::dim()),
+        text(name_shown)
+            .size(ts::BASE)
+            .color(theme::fg())
+            .wrapping(Wrapping::None),
+        text(folder_shown)
+            .size(ts::SMALL)
+            .color(theme::dim())
+            .wrapping(Wrapping::None),
+    ]
+    .spacing(gap)
+    .align_y(iced::Center)
+}
+
+/// A file of the Search view's results, over its matches: named as
+/// [`file_named`] names one, with how many matches it has at its end, a
+/// bare number. It opens the file at its first match. The file was its
+/// whole path in small grey print, dimmer than the lines under it and cut
+/// off at the panel's edge before its name.
+fn search_file_row(app: &App, first: usize, count: usize, row_w: f32) -> Element<'_, Message> {
+    let hit = &app.proj.search.hits[first];
+    let matches = super::docs_stats::fmt_thousands(count);
+    let room = (row_w
+        - (SIDE_TEXT_X - SIDE_PAD)
+        - HIT_END_GAP
+        - super::steady::width_of(&matches, ts::SMALL, crate::fonts::UI).ceil()
+        - HIT_PAD_END)
+        .max(0.0);
+    let words = file_named(&hit.rel, room, HIT_FILE_GAP);
+    button(
+        row![
+            container(words).width(Fill).clip(true),
+            text(matches)
+                .size(ts::SMALL)
+                .color(theme::fg_muted())
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(HIT_END_GAP)
+        .align_y(iced::Center),
+    )
+    .style(theme::list_row(false))
+    .width(Fill)
+    .padding(Padding {
+        top: 4.0,
+        right: HIT_PAD_END,
+        bottom: 4.0,
+        left: SIDE_TEXT_X - SIDE_PAD,
+    })
+    .on_press(super::heard::row(
+        || hit.rel.to_string(),
+        Message::Editor(EditorMsg::OpenHit {
+            abs: hit.abs.clone(),
+            line: hit.line,
+            at: app.proj.search.at.get(first).copied(),
+        }),
+    ))
+    .into()
+}
+
 /// A result's preview: in its language's colours once they have come
 /// (`SearchState::styled`), what the search matched — or the symbol a
 /// reference list is of — marked as the code view marks a find. It was
@@ -2283,7 +2389,9 @@ fn search_preview<'a>(app: &'a App, i: usize, preview: &'a str, room: f32) -> El
             .unwrap_or_default(),
     };
     let pieces = fit_pieces(mark_spans(spans, &marks), &shown, room);
-    let mark = theme::with_alpha(theme::find(), 0.35);
+    // At the strength the code view marks a find that is not the current
+    // one: stronger, a column of marks was the loudest thing in the window.
+    let mark = theme::with_alpha(theme::find(), 0.28);
     let spans: Vec<iced::widget::text::Span<'static, Message>> = pieces
         .into_iter()
         .map(|(piece, style, marked)| {

@@ -167,16 +167,13 @@ fn part_row<'a>(app: &App, part: &Part, at: usize, tone: Tone, lit: bool) -> Ele
     };
     let mut words = Row::new().spacing(KIND_GAP).align_y(iced::Center);
     if let Some(kind) = &part.kind {
-        let color = match tone {
-            Tone::Faint => theme::dim(),
-            _ => theme::kind_color(kind),
+        // Its kind on the chip a kind is said on, in the tree's column;
+        // grey where the part has nothing in it.
+        let chip = match tone {
+            Tone::Faint => super::chrome::kind_chip_faint(short_kind(kind)),
+            _ => super::chrome::kind_chip(short_kind(kind), kind),
         };
-        words = words.push(
-            text(short_kind(kind))
-                .size(ts::CAPTION)
-                .color(color)
-                .width(KIND_W),
-        );
+        words = words.push(super::chrome::kind_column(chip));
     }
     words = words.push(
         text(shown)

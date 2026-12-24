@@ -1895,10 +1895,11 @@ fn series_ink(t: &TokenColors, i: usize) -> u32 {
     series[i % series.len()]
 }
 
-/// Color of a symbol-kind badge ("fn", "struct", …) in the outline and the
-/// finder: the same ink the code uses for that kind of token.
-pub fn kind_color(kind: &str) -> Color {
-    kind_ink(tokens(), kind).map_or_else(dim, rgb)
+/// The colour of a symbol kind's chip ("fn", "struct", …), wherever a kind
+/// is said: the same ink the code uses for that kind of token, or `None`
+/// for a kind the code has no colour of its own for.
+pub fn kind_hue(kind: &str) -> Option<Color> {
+    kind_ink(tokens(), kind).map(rgb)
 }
 
 /// The syntax ink a symbol kind echoes, or `None` for kinds shown neutrally.
@@ -2758,6 +2759,28 @@ pub fn field_button(_theme: &Theme, status: button::Status) -> button::Style {
             color: edge,
             width: 1.0,
             radius: 9.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+/// A question to try on the Ask card: a pill of the text colour's wash,
+/// a shade more under the pointer. Its corners are a line's half, not a
+/// capsule's: a question that takes two lines is a rounded box, not a
+/// lozenge.
+pub fn question_pill(_theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        background: Some(
+            wash(match status {
+                button::Status::Hovered | button::Status::Pressed => 0.12,
+                _ => 0.06,
+            })
+            .into(),
+        ),
+        text_color: fg(),
+        border: Border {
+            radius: 12.0.into(),
+            ..Border::default()
         },
         ..button::Style::default()
     }

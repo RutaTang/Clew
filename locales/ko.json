@@ -3518,7 +3518,6 @@
  "{server} is still starting. Ask again once it's ready.": "{server}이(가) 아직 시작하는 중입니다. 준비되면 다시 요청하세요.",
  "{server} isn't running. Start it from the language servers panel.": "{server}이(가) 실행 중이 아닙니다. 언어 서버 패널에서 시작하세요.",
  "{server}: {needs}": "{server}: {needs}",
- "{sha} by {author}, {ago}": "{sha}, {author}, {ago}",
  "{sha} is not a commit id": "{sha}: 올바른 커밋 ID가 아님",
  "{size} B": "{size} B",
  "{size} KB": "{size} KB",

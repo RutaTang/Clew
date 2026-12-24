@@ -2509,6 +2509,35 @@ fn head_names_the_branch_or_the_detached_commit() {
     assert!(head_name(plain.path()).is_err(), "not a repository");
 }
 
+/// Where a checkout's origin is fetched from, as it is written: nothing
+/// with no remote of that name, whatever others it has — and nothing
+/// outside a repository.
+#[test]
+fn the_origin_is_read_as_the_checkout_writes_it() {
+    let dir = repo_dir("git-origin");
+    assert_eq!(origin_url(&dir).unwrap(), None);
+    sh_git(
+        &dir,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "https://example.com/up/engine.git",
+        ],
+    );
+    assert_eq!(origin_url(&dir).unwrap(), None);
+    sh_git(
+        &dir,
+        &["remote", "add", "origin", "git@github.com:ada/engine.git"],
+    );
+    assert_eq!(
+        origin_url(&dir).unwrap().as_deref(),
+        Some("git@github.com:ada/engine.git")
+    );
+    let plain = TempDir::new("git-origin-none");
+    assert!(origin_url(plain.path()).is_err(), "not a repository");
+}
+
 /// The project's log: its commits newest first, with their parents and the
 /// names pointing at them; a page at a time; under the project directory
 /// only; filtered by author and message as plain text; every branch's with

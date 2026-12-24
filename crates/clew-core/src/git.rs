@@ -2093,6 +2093,27 @@ pub fn head_name(root: &Path) -> Result<Option<clew_protocol::HeadName>, GitErro
     Ok((!name.is_empty()).then_some(HeadName::Branch(name)))
 }
 
+/// Where the checkout's `origin` is fetched from, as its configuration
+/// writes it; `None` with no remote of that name. It may hold a name and a
+/// password: it is read for its host and its path, and said nowhere.
+pub fn origin_url(root: &Path) -> Result<Option<String>, GitError> {
+    let git = Git::open(root)?;
+    let finished = git.run(
+        ["config", "--get", "remote.origin.url"],
+        GIT_TIMEOUT,
+        Cap::Fail(4096),
+    )?;
+    // `--get` says "not set" by exiting 1.
+    if let Ended::Exited(status) = &finished.ended
+        && status.code() == Some(1)
+    {
+        return Ok(None);
+    }
+    let out = finished.success()?;
+    let url = String::from_utf8_lossy(&out.bytes).trim().to_string();
+    Ok((!url.is_empty()).then_some(url))
+}
+
 /// The files the working tree changes against HEAD — staged or not, and
 /// those git does not track yet — under the project directory, as
 /// `(root-relative path, letter)`: `M`odified, `A`dded, `D`eleted,

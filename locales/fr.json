@@ -3518,7 +3518,6 @@
  "{server} is still starting. Ask again once it's ready.": "{server} démarre encore. Réessayez quand il sera prêt.",
  "{server} isn't running. Start it from the language servers panel.": "{server} n’est pas lancé. Démarrez-le depuis le panneau des serveurs de langage.",
  "{server}: {needs}": "{server} : {needs}",
- "{sha} by {author}, {ago}": "{sha} par {author}, {ago}",
  "{sha} is not a commit id": "{sha} n’est pas un identifiant de commit",
  "{size} B": "{size} o",
  "{size} KB": "{size} Ko",

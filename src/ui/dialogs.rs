@@ -873,7 +873,7 @@ fn symbol_row<'a>(entry: &'a crate::index::SymbolEntry, selected: bool) -> Eleme
     // Its name and where it is, in what the row has left beside its icon
     // and its kind.
     let kind = short_kind(&entry.kind);
-    let kind_w = super::steady::width_of(kind, ts::CAPTION, crate::fonts::UI);
+    let kind_w = super::chrome::kind_chip_width(kind);
     let (name, place) = name_and_place(
         &entry.shown_name(),
         &format!("{}:{}", entry.rel, entry.line),
@@ -886,13 +886,7 @@ fn symbol_row<'a>(entry: &'a crate::index::SymbolEntry, selected: bool) -> Eleme
                 .size(ts::READING)
                 .wrapping(Wrapping::None)
                 .into(),
-            Some(
-                text(kind)
-                    .size(ts::CAPTION)
-                    .color(theme::kind_color(&entry.kind))
-                    .wrapping(Wrapping::None)
-                    .into(),
-            ),
+            Some(super::chrome::kind_chip(kind, &entry.kind)),
             Some(
                 text(crate::highlight::in_order(&place).into_owned())
                     .size(ts::SMALL)

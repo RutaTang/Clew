@@ -464,9 +464,7 @@ fn term_row<'a>(app: &'a App, term: &Term, lines: u16, room: f32) -> Element<'a,
     // (The line's steps: from its name to its kind, and one each side of
     // what holds its place off at the right.)
     let badge = Some(term.shown_badge()).filter(|badge| !badge.is_empty());
-    let badge_w = badge.map_or(-HEAD_GAP, |badge| {
-        width_of(badge, ts::SMALL, crate::fonts::CODE)
-    });
+    let badge_w = badge.map_or(-HEAD_GAP, super::chrome::kind_chip_width);
     let name_room = (room - badge_w - 2.0 * HEAD_GAP).max(0.0);
     let name = match term.kind {
         TermKind::Module => elide_start(&term.name, ts::BASE, crate::fonts::UI, name_room),
@@ -484,14 +482,8 @@ fn term_row<'a>(app: &'a App, term: &Term, lines: u16, room: f32) -> Element<'a,
         .color(theme::dim())
         .wrapping(Wrapping::None)
     });
-    // Its kind in the kind's colour, as the API docs draw it.
-    let badge = badge.map(|badge| {
-        text(badge.to_string())
-            .size(ts::SMALL)
-            .color(theme::kind_color(&term.badge))
-            .font(crate::fonts::CODE)
-            .wrapping(Wrapping::None)
-    });
+    // Its kind on a chip, in the colour the code has for it.
+    let badge = badge.map(|badge| super::chrome::kind_chip(badge, &term.badge));
     let head = row![
         text(name)
             .size(ts::BASE)

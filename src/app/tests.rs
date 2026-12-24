@@ -26498,6 +26498,26 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             stamp: s(),
             result: Ok(Some("a".repeat(40))),
         }),
+        Message::History(HistoryMsg::FacesHome {
+            stamp: s(),
+            home: Some(crate::app::faces::Home {
+                owner: "stale".into(),
+                repo: "stale".into(),
+            }),
+        }),
+        Message::History(HistoryMsg::FacesLooked {
+            stamp: s(),
+            looked: crate::app::faces::Looked {
+                answers: vec![("Stale".into(), crate::app::faces::Answer::Nobody)],
+                verdict: crate::app::faces::Verdict::Closed,
+                newest_asked: true,
+            },
+        }),
+        Message::History(HistoryMsg::FaceCame {
+            stamp: s(),
+            author: "Stale".into(),
+            picture: Some(iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4])),
+        }),
         Message::Watch(WatchMsg::SymbolIndexDone {
             stamp: s(),
             indexed: Default::default(),
@@ -36093,7 +36113,12 @@ fn a_sessions_first_revision_leaves_a_start_made_since_be() {
     let first_scrub = app.update(lib_history(&app, app.proj.time_gen));
     let _git = app.update(Message::TimeTravel(TimeTravelMsg::Start { symbol: false }));
     let asked = app.proj.time_gen;
-    for goto in run_task(first_scrub) {
+    // (With the history came whose commits they are: the project's origin
+    // is read for their pictures, which is none of this.)
+    let scrub = run_task(first_scrub)
+        .into_iter()
+        .filter(|m| !matches!(m, Message::History(HistoryMsg::FacesHome { .. })));
+    for goto in scrub {
         assert!(matches!(goto, Message::TimeTravel(TimeTravelMsg::Goto(0))));
         let _revision = app.update(goto);
     }

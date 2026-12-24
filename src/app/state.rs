@@ -2921,6 +2921,9 @@ pub struct ProjectSession {
     /// until the new ones come: dropped, the tab blinked empty each time it
     /// was picked, and its rows came in under the pointer.
     pub margin_history_stale: bool,
+    /// The pictures of the people whose commits the history lists
+    /// (`app::faces`).
+    pub faces: crate::app::faces::Faces,
     /// The file the Files view's tree was last opened and scrolled to, so
     /// it is revealed once a file, as it comes on the sheet.
     pub tree_revealed: Option<String>,
@@ -3570,6 +3573,7 @@ impl Default for ProjectSession {
             repo_tip_loading: false,
             margin_history: None,
             margin_history_stale: false,
+            faces: Default::default(),
             tree_revealed: None,
             tree_scroll: None,
             git_status: HashMap::new(),
