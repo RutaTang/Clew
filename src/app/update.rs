@@ -209,6 +209,11 @@ impl App {
             Some(download) => Task::batch([task, download]),
             None => task,
         };
+        // The pictures of the people whose commits the history lists.
+        let task = match self.sync_faces() {
+            Some(asked) => Task::batch([task, asked]),
+            None => task,
+        };
         // The status bar names the branch checked out.
         let task = match self.sync_head() {
             Some(read) => Task::batch([task, read]),

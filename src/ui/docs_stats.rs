@@ -420,16 +420,26 @@ pub(crate) fn docs_tab(app: &App) -> Element<'_, Message> {
         } else {
             label.clone()
         };
+        // A file as the sidebar's other lists name one — its icon, its
+        // name, the folder it is in: a column of whole paths in grey had
+        // no mark of what each was, beside a Files view that has one for
+        // every file. A module is no file, and stays its path.
+        let named: Element<'_, Message> = if app.docs_view.by_module {
+            text(cut(&shown, room))
+                .size(ts::BASE)
+                .color(theme::fg_muted())
+                .wrapping(Wrapping::None)
+                .into()
+        } else {
+            super::sidebar::file_named(&shown, room, DOCS_FILE_GAP).into()
+        };
         rows.push(
             button(docs_band(row![
                 // Its arrow where the Imports view has its own: centred
                 // in the column a tree row keeps for one.
                 container(glyph::icon(arrow, theme::dim(), 10.0))
                     .center_x(super::sidebar::CHEVRON_W),
-                text(cut(&shown, room))
-                    .size(ts::BASE)
-                    .color(theme::fg_muted())
-                    .wrapping(Wrapping::None),
+                named,
             ]))
             .style(theme::list_row(false))
             .width(Fill)
@@ -450,12 +460,10 @@ pub(crate) fn docs_tab(app: &App) -> Element<'_, Message> {
                         // Its kind under its group's name, past the room
                         // the group's arrow takes.
                         space().width(super::sidebar::CHEVRON_W),
-                        // In its kind's colour, as the Notes outline's.
-                        text(kind_badge(&item.kind))
-                            .size(ts::CAPTION)
-                            .color(theme::kind_color(&item.kind))
-                            .font(crate::fonts::CODE)
-                            .width(DOCS_BADGE_W),
+                        // On its kind's chip, as the Outline's rows.
+                        container(super::chrome::kind_chip(kind_badge(&item.kind), &item.kind))
+                            .width(DOCS_BADGE_W)
+                            .clip(true),
                         text(cut(&item.name, item_room))
                             .size(ts::BASE)
                             .wrapping(Wrapping::None),
@@ -516,9 +524,11 @@ const DOCS_HEAD_GAP: f32 = 6.0;
 /// between its parts, as the Imports view's tree rows have (`tree_band`).
 const DOCS_ROW_PAD: f32 = 4.0;
 const DOCS_GAP: f32 = 4.0;
+/// Between a file's icon, its name and its folder, in its row.
+const DOCS_FILE_GAP: f32 = 6.0;
 /// The column an item's kind ("fn", "struct", "variant") takes before its
-/// name.
-const DOCS_BADGE_W: f32 = 42.0;
+/// name: with the row's own gap, what the Outline keeps for it.
+const DOCS_BADGE_W: f32 = super::chrome::KIND_COLUMN + super::chrome::KIND_COLUMN_GAP - DOCS_GAP;
 
 /// Group the documented items that pass the filters, by file or by module, in
 /// label order. Each group lists its items as `(file index, item index)` into
@@ -598,16 +608,15 @@ pub(crate) fn docs_page<'a>(app: &'a App, page: &'a crate::DocPage) -> Element<'
     let mut blocks: Vec<Element<'a, Message>> = Vec::new();
     for (idx, e) in page.entries.iter().enumerate() {
         let title_size = if idx == 0 { ts::DISPLAY } else { ts::SUBTITLE };
-        // Its kind in the kind's colour, as the API docs list and the
-        // Notes outline draw it: the accent here said a link.
+        // Its kind after its name, on the chip the Glossary and Go to
+        // Symbol say a kind on: in the kind's colour, where the accent
+        // said a link. It stood before the name, a small word in the
+        // code's letters, the one place a name was not first.
         let title = row![
-            text(kind_badge(&e.kind))
-                .size(ts::SMALL)
-                .color(theme::kind_color(&e.kind))
-                .font(crate::fonts::CODE),
             text(e.name.clone()).size(title_size).color(theme::fg()),
+            super::chrome::kind_chip(kind_badge(&e.kind), &e.kind),
         ]
-        .spacing(8)
+        .spacing(10)
         .align_y(iced::Center);
 
         // On the page's left edge, as its title and its doc are: inside a
@@ -1117,12 +1126,22 @@ pub(crate) fn bar_portions(langs: &[crate::stats::LangStat]) -> Vec<u16> {
         .collect()
 }
 
+/// How high the languages' bar is, the room between two of its stretches,
+/// and the least a stretch takes of [`bar_portions`]' budget: a language
+/// with a thousandth of the code was a stretch too thin to be drawn, there
+/// in the table and nowhere in the bar.
+const LANG_BAR_H: f32 = 8.0;
+const LANG_BAR_GAP: f32 = 2.0;
+const LANG_BAR_LEAST: u16 = 24;
+
 /// A GitHub-style proportion bar: one colored segment per language, its width
-/// proportional to that language's code lines.
+/// proportional to that language's code lines. Its ends are round and its
+/// stretches stand apart: one flat band, two languages of near colours
+/// read as one.
 pub(crate) fn language_bar(report: &crate::stats::StatsReport) -> Element<'_, Message> {
     let portions = bar_portions(&report.langs);
     if portions.is_empty() {
-        return space().height(12).into();
+        return space().height(LANG_BAR_H).into();
     }
     // The languages past the colours' series, one grey stretch together.
     let colored = theme::series_distinct().len();
@@ -1136,30 +1155,35 @@ pub(crate) fn language_bar(report: &crate::stats::StatsReport) -> Element<'_, Me
     if rest > 0 {
         stretches.push((rest, lang_color(colored)));
     }
-    let mut bar = Row::new();
-    for (portion, color) in stretches {
+    let last = stretches.len().saturating_sub(1);
+    let (end, inner) = (LANG_BAR_H / 2.0, 1.0);
+    let mut bar = Row::new().spacing(LANG_BAR_GAP);
+    for (i, (portion, color)) in stretches.into_iter().enumerate() {
+        let (left, right) = (
+            if i == 0 { end } else { inner },
+            if i == last { end } else { inner },
+        );
+        let radius = iced::border::Radius {
+            top_left: left,
+            bottom_left: left,
+            top_right: right,
+            bottom_right: right,
+        };
         bar = bar.push(
             container(space())
-                .width(Length::FillPortion(portion))
+                .width(Length::FillPortion(portion.max(LANG_BAR_LEAST)))
                 .height(Fill)
                 .style(move |_t| container::Style {
                     background: Some(color.into()),
+                    border: iced::Border {
+                        radius,
+                        ..Default::default()
+                    },
                     ..container::Style::default()
                 }),
         );
     }
-    container(bar)
-        .width(Fill)
-        .height(12)
-        .style(|_t| container::Style {
-            background: Some(theme::bg_panel().into()),
-            border: iced::Border {
-                radius: 3.0.into(),
-                ..Default::default()
-            },
-            ..container::Style::default()
-        })
-        .into()
+    container(bar).width(Fill).height(LANG_BAR_H).into()
 }
 
 /// One headline number in the summary strip (a big value over a muted label).

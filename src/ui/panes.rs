@@ -220,7 +220,7 @@ pub(crate) fn time_travel_view<'a>(
     let clear = time_travel_bar_clear(app);
     let reading = time_travel_reading(app, tt, clear).unwrap_or_else(slot);
     column![
-        time_travel_banner(commit),
+        time_travel_banner(&app.proj.faces, commit),
         container(code).width(Fill).height(Fill),
         reading,
         time_travel_bar(tt, clear, pane_width(app) - clear),
@@ -245,10 +245,12 @@ pub(crate) fn settings_fix_button<'a>(field: crate::app::state::LlmField) -> Ele
         .into()
 }
 
-/// The commit banner: its sha, who made it and when, and its subject. As
-/// tall at every commit: "What & why?" stood under the subject, and its
-/// answer there (`time_travel_reading` has it now).
+/// The commit banner: its sha, who made it — their face before their name
+/// — and when, and its subject. As tall at every commit: "What & why?"
+/// stood under the subject, and its answer there (`time_travel_reading`
+/// has it now).
 pub(crate) fn time_travel_banner<'a>(
+    faces: &crate::app::faces::Faces,
     commit: Option<&'a crate::git::HistCommit>,
 ) -> Element<'a, Message> {
     // No Exit of its own: the Time Travel button over the file, lit while
@@ -278,7 +280,13 @@ pub(crate) fn time_travel_banner<'a>(
             .size(ts::BODY)
             .color(theme::accent())
             .font(crate::fonts::CODE),
-        text(format!("{}, {}", c.author, crate::i18n::ago(c.time, now)))
+        row![
+            super::face::face(faces, &c.author, super::face::FACE),
+            text(c.author.clone()).size(ts::SMALL).color(theme::dim()),
+        ]
+        .spacing(super::face::FACE_GAP)
+        .align_y(iced::Center),
+        text(crate::i18n::ago(c.time, now))
             .size(ts::SMALL)
             .color(theme::dim()),
     ]
@@ -1416,9 +1424,10 @@ const MARK_SVG: &[u8] = include_bytes!("../../assets/icon/mark.svg");
 
 /// Render a markdown file (`doc`) as a document — readmes, changelogs —
 /// as GitHub shows it ([`super::document`]), instead of raw source. Links
-/// open via the normal `OpenLink` path; the `PaneFocused` mouse area keeps
-/// click-to-focus working like the code view, and the reader's scroll
-/// counts as it does there (`reader_scroll_report`).
+/// open via the normal `OpenLink` path; the mouse area keeps click-to-focus
+/// working like the code view (`PageBeside`, which also lets go of the wash
+/// on what a jump landed on), and the reader's scroll counts as it does
+/// there (`reader_scroll_report`).
 pub(crate) fn markdown_pane<'a>(
     app: &'a App,
     pane: usize,
@@ -1454,7 +1463,7 @@ pub(crate) fn markdown_pane<'a>(
         report,
         super::outline::asks_where(app, pane),
     ))
-    .on_press(Message::Editor(EditorMsg::PaneFocused(pane)))
+    .on_press(Message::Editor(EditorMsg::PageBeside(pane)))
     .into()
 }
 
@@ -3806,8 +3815,17 @@ fn margin_history(app: &App) -> Element<'_, Message> {
     rows = rows.push(super::explain_view::section_header(tr!(
         "Commits to This File"
     )));
+    // Under each commit's subject who made it, their face before their
+    // name, and when at the row's end: the History view's row. As one
+    // sentence ("dd5d208 by Ruta Tang, 17 minutes ago") it began with an id
+    // nobody reads a list by; the commit pressed says its own, over its
+    // code.
+    let room = margin_w(app)
+        - MARGIN_PAD.left
+        - MARGIN_PAD.right
+        - 2.0 * super::explain_view::SECTION_INSET
+        - 2.0;
     for c in commits {
-        let short = short_sha(&c.sha);
         rows = rows.push(
             button(
                 column![
@@ -3815,17 +3833,14 @@ fn margin_history(app: &App) -> Element<'_, Message> {
                         .size(ts::BODY)
                         .color(theme::fg())
                         .wrapping(Wrapping::WordOrGlyph),
-                    text(tr!(
-                        "{sha} by {author}, {ago}",
-                        sha = short,
-                        author = c.author,
-                        ago = crate::i18n::ago(c.time, now)
-                    ))
-                    .size(ts::SMALL)
-                    .color(theme::dim())
-                    .wrapping(Wrapping::WordOrGlyph),
+                    super::face::who_when(
+                        &app.proj.faces,
+                        &c.author,
+                        crate::i18n::ago(c.time, now),
+                        room,
+                    ),
                 ]
-                .spacing(2),
+                .spacing(4),
             )
             .style(theme::menu_row)
             .width(Fill)
@@ -3982,10 +3997,8 @@ pub(crate) fn outline_symbol_row<'a>(of: OutlineRow<'a, '_>) -> Element<'a, Mess
         shown.into()
     };
     let label = row![
-        text(short_kind(kind))
-            .size(ts::CAPTION)
-            .color(theme::kind_color(kind))
-            .width(OUTLINE_KIND_W),
+        // Its kind on the chip a kind is said on, in the tree's column.
+        super::chrome::kind_column(super::chrome::kind_chip(short_kind(kind), kind)),
         shown,
     ]
     .spacing(OUTLINE_KIND_GAP)
@@ -4294,8 +4307,8 @@ const OUTLINE_TOGGLE_W: f32 = 21.0;
 const OUTLINE_ROW_GAP: f32 = 2.0;
 /// The room an outline row's kind takes ("fn"), and the gap before the
 /// name after it.
-pub(crate) const OUTLINE_KIND_W: f32 = 34.0;
-pub(crate) const OUTLINE_KIND_GAP: f32 = 4.0;
+pub(crate) const OUTLINE_KIND_W: f32 = super::chrome::KIND_COLUMN;
+pub(crate) const OUTLINE_KIND_GAP: f32 = super::chrome::KIND_COLUMN_GAP;
 /// The room an outline row keeps after its words, inside its band.
 pub(crate) const OUTLINE_ROW_END: f32 = 8.0;
 /// The room over and under an outline row's name and what is said under
@@ -4372,14 +4385,11 @@ fn outline_group_row<'a>(
     let label = row![
         // An empty one stays, quieter: it says what the type implements,
         // with nothing under it to read.
-        text(short_kind(group.kind))
-            .size(ts::CAPTION)
-            .color(if empty {
-                theme::dim()
-            } else {
-                theme::kind_color(group.kind)
-            })
-            .width(OUTLINE_KIND_W),
+        super::chrome::kind_column(if empty {
+            super::chrome::kind_chip_faint(short_kind(group.kind))
+        } else {
+            super::chrome::kind_chip(short_kind(group.kind), group.kind)
+        }),
         text(shown)
             .size(ts::BASE)
             .color(if empty {

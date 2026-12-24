@@ -922,3 +922,60 @@ fn pages_of_a_real_folder_in_the_window() {
     }
     println!("{} pages", told.len());
 }
+
+/// The wash on what a jump landed on goes at a press anywhere on the page:
+/// on a block, and beside the blocks too — in the page's margin, between
+/// two of them. It stayed through every press but one on a block, and read
+/// as a thing chosen ("when I click the other space, this highlighted bg
+/// should disappear").
+#[test]
+fn a_press_beside_the_blocks_lets_go_of_what_was_jumped_to() {
+    let mut window = Window::reading(&hundred_parts());
+    let jump = Message::Editor(EditorMsg::OutlineJump(10 * 30 + 1));
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let on_block = |m: &Message| matches!(m, Message::Editor(EditorMsg::PagePressed { .. }));
+    let beside = |m: &Message| matches!(m, Message::Editor(EditorMsg::PageBeside(_)));
+    // Down the middle of the view, jumped there and washed each time: the
+    // first press that is on the page and on no block of it, between two.
+    let mut pressed_beside = false;
+    for y in (300..700).step_by(10) {
+        window.told(jump.clone());
+        let v = window.viewer();
+        assert!(
+            v.target_line.and(v.page.gone_to).is_some(),
+            "a block washed"
+        );
+        window.app.code_focused = false;
+        let at = mouse::Cursor::Available(Point::new(600.0, y as f32));
+        window.turn(iced::Task::none(), std::slice::from_ref(&press), at);
+        assert!(window.published.iter().any(beside), "{y}: off the page");
+        assert_eq!(window.viewer().target_line, None, "{y}: still washed");
+        assert!(window.app.code_focused, "{y}: the pane has the keys");
+        if !window.published.iter().any(on_block) {
+            pressed_beside = true;
+            break;
+        }
+    }
+    assert!(pressed_beside, "every press was on a block");
+}
+
+/// By hand, a Markdown file read as its page, its formulas typeset, drawn to
+/// a picture: `PAGE_FILE=<file> PAGE_SHOT=<picture, .png put after it>`
+/// (light with `PROBE_LIGHT`). `cargo test --offline --locked -p clew --bin
+/// clew -- --ignored --nocapture by_hand_a_markdown_file_drawn_as_its_page`.
+#[test]
+#[ignore = "reads the file PAGE_FILE names"]
+fn by_hand_a_markdown_file_drawn_as_its_page() {
+    let (Ok(file), Ok(shot)) = (std::env::var("PAGE_FILE"), std::env::var("PAGE_SHOT")) else {
+        return;
+    };
+    let source = std::fs::read_to_string(&file).expect("the file");
+    let mut window = Window::reading(&source);
+    window.told(Message::Tick);
+    window.app.settle_formulas();
+    // (The theme is set once the app is made: making it sets the dark one.)
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    window.told(Message::Noop);
+    window.draw_to(std::path::Path::new(&shot));
+    crate::theme::set_light(false);
+}

@@ -285,6 +285,7 @@ fn heading<'a>(
         color: None,
         wrapping: Wrapping::default(),
         centered: false,
+        apart: None,
     };
     container(mathtext::paragraph(formulas, spans.to_vec(), setting, open))
         .padding(iced::padding::top(if index > 0 {
@@ -533,6 +534,9 @@ impl Prose {
             color: None,
             wrapping: Wrapping::WordOrGlyph,
             centered: false,
+            // Known in a list, whose items and their parts are set this
+            // far apart; what a paragraph outside one is in sets it.
+            apart: (self.depth > 0).then_some(super::document::LIST_SPACING),
         }
     }
 
@@ -894,10 +898,15 @@ pub(crate) fn call_flow_rows<'a>(
     } else {
         (tr!("Called By"), tr!("Calls"))
     };
-    for (label, arrow, items, to_call, name_color) in [
-        (tr!("Tests"), "←", tests, false, green),
-        (called_by, "←", callers, true, theme::accent()),
-        (calls, "→", callees, false, theme::accent()),
+    // Each row its mark, its name, where it is: a flask for a test, an
+    // arrow in for a caller and out for what is called, drawn as the
+    // app's icons are. They were the font's "←" and "→" before names in
+    // the accent and in green, a column of links.
+    let name_color = theme::fg();
+    for (label, mark, items, to_call, mark_color) in [
+        (tr!("Tests"), Glyph::Flask, tests, false, green),
+        (called_by, Glyph::ArrowLeft, callers, true, theme::dim()),
+        (calls, Glyph::ArrowRight, callees, false, theme::dim()),
     ] {
         let top_calls: &[usize] = if to_call { &top_calls } else { &[] };
         if items.is_empty() && top_calls.is_empty() {
@@ -953,23 +962,24 @@ pub(crate) fn call_flow_rows<'a>(
                 super::steady::cut(&n.name, call_name_room(app), ts::BODY, crate::fonts::UI);
             let name_cut = shown_name != n.name;
             let name_line = iced::widget::text::LineHeight::default().to_absolute(ts::BODY.into());
+            // On one centre line, the name and what is said after it:
+            // set from their tops, the smaller words of the place rode
+            // high beside the name.
             let mut said = row![
                 text(shown_name)
                     .size(ts::BODY)
                     .color(name_color)
                     .wrapping(iced::widget::text::Wrapping::None),
             ]
-            .spacing(6);
+            .spacing(6)
+            .align_y(iced::Center);
             if !place.is_empty() {
                 said = said.push(text(place).size(ts::CAPTION).color(theme::dim()));
             }
             if is_live {
                 said = said.push(text(tr!("● live")).size(ts::CAPTION).color(live));
             }
-            let arrow =
-                text(arrow)
-                    .size(ts::SMALL)
-                    .color(if is_live { live } else { theme::dim() });
+            let arrow = glyph::icon(mark, if is_live { live } else { mark_color }, CALL_MARK);
             // What is said of it under its name, in the name's own column:
             // under the whole line, it began under the arrow, a step left
             // of the name it was about.
@@ -1016,7 +1026,7 @@ pub(crate) fn call_flow_rows<'a>(
             out.push(
                 button(
                     row![
-                        container(text("←").size(ts::SMALL).color(theme::dim()))
+                        container(glyph::icon(Glyph::ArrowLeft, theme::dim(), CALL_MARK))
                             .height(Length::Fixed(name_line.0))
                             .align_y(iced::Center),
                         row![
@@ -1028,7 +1038,8 @@ pub(crate) fn call_flow_rows<'a>(
                                 .size(ts::CAPTION)
                                 .color(theme::dim()),
                         ]
-                        .spacing(6),
+                        .spacing(6)
+                        .align_y(iced::Center),
                     ]
                     .spacing(6),
                 )
@@ -1073,6 +1084,10 @@ pub(crate) fn top_level_calls(v: &Viewer, name: &str) -> Vec<usize> {
         .map(|l| l + 1)
         .collect()
 }
+
+/// The mark before a call-flow row's name: as wide as the arrow the font
+/// drew there was, so the name has the room it had.
+const CALL_MARK: f32 = 12.0;
 
 /// The room a call-flow row's name has: the margin, less its padding, the
 /// row's own, the arrow and the gap after it, and the scroller's lane.
@@ -1123,7 +1138,7 @@ fn reached_from_rows<'a>(
                         kind = crate::i18n::lookup(kind.label())
                     ))
                     .size(ts::SMALL)
-                    .color(theme::success()),
+                    .color(theme::fg()),
                 ]
                 .spacing(6),
             )
@@ -1187,12 +1202,18 @@ fn reached_from_rows<'a>(
             if i == last {
                 // Named, as the steps before it are: "› this" said which
                 // function only to one who remembered it.
+                // As tall as a step before it, whose button has a point
+                // over and under its words: set bare, its words stood a
+                // point above theirs on the line.
                 steps.push(
-                    text(crate::app::explain::called_said(&n.file, &n.name))
-                        .size(ts::SMALL)
-                        .font(crate::fonts::UI_MEDIUM)
-                        .color(theme::fg())
-                        .into(),
+                    container(
+                        text(crate::app::explain::called_said(&n.file, &n.name))
+                            .size(ts::SMALL)
+                            .font(crate::fonts::UI_MEDIUM)
+                            .color(theme::fg()),
+                    )
+                    .padding([1, 0])
+                    .into(),
                 );
                 break;
             }
@@ -1237,10 +1258,11 @@ fn reached_from_rows<'a>(
                     super::toolbar::tip_at(entry, whole, None, tooltip::Position::Top)
                 }
             } else {
-                // A function, said as one, as the last step is.
+                // A function, said as one, as the last step is: in the
+                // grey a breadcrumb's earlier steps are.
                 text(crate::app::explain::called_said(&n.file, &n.name))
                     .size(ts::SMALL)
-                    .color(theme::accent())
+                    .color(theme::fg_muted())
                     .into()
             };
             // A step and the arrow after it, one piece: wrapped apart, a

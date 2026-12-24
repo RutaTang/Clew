@@ -723,6 +723,9 @@ pub enum EditorMsg {
         pane: usize,
         item: usize,
     },
+    /// A press on `pane`'s page beside its blocks: in its margins, between
+    /// two of them, under its end.
+    PageBeside(usize),
     /// A link pressed in `pane`'s page.
     PageLink {
         pane: usize,
@@ -1128,6 +1131,23 @@ pub enum HistoryMsg {
     TipRead {
         stamp: Stamp,
         result: Result<Option<String>, String>,
+    },
+    /// The project's repository on its host, read from its checkout: where
+    /// its authors' pictures are asked for (`app::faces`).
+    FacesHome {
+        stamp: Stamp,
+        home: Option<crate::app::faces::Home>,
+    },
+    /// What the host said of the authors it was asked about.
+    FacesLooked {
+        stamp: Stamp,
+        looked: crate::app::faces::Looked,
+    },
+    /// An author's picture, downloaded or not.
+    FaceCame {
+        stamp: Stamp,
+        author: String,
+        picture: Option<iced::widget::image::Handle>,
     },
 }
 
@@ -3117,6 +3137,7 @@ impl EditorMsg {
             | EditorMsg::PageMade { .. }
             | EditorMsg::PageRead(..)
             | EditorMsg::PagePressed { .. }
+            | EditorMsg::PageBeside(..)
             | EditorMsg::PageLink { .. } => None,
         }
     }
@@ -3238,7 +3259,10 @@ impl HistoryMsg {
         match self {
             HistoryMsg::Loaded { stamp, .. }
             | HistoryMsg::DetailRead { stamp, .. }
-            | HistoryMsg::TipRead { stamp, .. } => Some(Origin::Stamped(stamp)),
+            | HistoryMsg::TipRead { stamp, .. }
+            | HistoryMsg::FacesHome { stamp, .. }
+            | HistoryMsg::FacesLooked { stamp, .. }
+            | HistoryMsg::FaceCame { stamp, .. } => Some(Origin::Stamped(stamp)),
             HistoryMsg::Show { .. }
             | HistoryMsg::Query(_)
             | HistoryMsg::QuerySettled(_)

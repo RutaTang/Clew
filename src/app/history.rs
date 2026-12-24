@@ -544,6 +544,14 @@ impl App {
                 self.status = tr!("Copied the commit id").into();
                 iced::clipboard::write(sha)
             }
+            HistoryMsg::FacesHome { home, .. } => {
+                self.on_faces_home(home);
+                Task::none()
+            }
+            HistoryMsg::FacesLooked { looked, .. } => self.on_faces_looked(looked),
+            HistoryMsg::FaceCame {
+                author, picture, ..
+            } => self.on_face_came(author, picture),
         }
     }
 

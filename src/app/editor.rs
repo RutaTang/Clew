@@ -2944,6 +2944,18 @@ impl App {
             // (What shows where it is read is drawn again.)
             EditorMsg::PageRead(_) => Task::none(),
             EditorMsg::PagePressed { pane, item } => self.on_page_pressed(pane, item),
+            EditorMsg::PageBeside(pane) => {
+                // The wash on what a jump landed on goes at a press
+                // anywhere on the page, as it does at one on a block: it
+                // stayed through every press in the page's margins and
+                // between its blocks, and read as a thing chosen.
+                if let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut)
+                    && v.shows_page().is_some()
+                {
+                    v.target_line = None;
+                }
+                self.update(Message::Editor(EditorMsg::PaneFocused(pane)))
+            }
             EditorMsg::PageLink { pane, url } => self.on_page_link(pane, url),
             EditorMsg::ToggleMarkdownSource(pane) => {
                 let line_height = self.line_height();

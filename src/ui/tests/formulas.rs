@@ -93,6 +93,7 @@ fn setting(size: f32, line: f32) -> Setting {
         color: None,
         wrapping: Wrapping::WordOrGlyph,
         centered: false,
+        apart: None,
     }
 }
 
@@ -874,5 +875,87 @@ fn lines_with_code_are_as_far_apart_as_the_rest() {
     for words in ["some `words` of it ", "`some` words `of` it ", "`it` "] {
         let height = height(&words.repeat(20));
         assert_eq!(height % 24.0, 0.0, "{words:?}: {height} tall");
+    }
+}
+
+/// The rows of `ink` with ink in them, as runs one under another: each line
+/// of words, each formula on its own.
+fn runs_of(ink: &(Vec<u8>, usize)) -> Vec<(usize, usize)> {
+    // (In whichever colour the page is drawn: half its darkest and more.)
+    let (ink, wide) = ink;
+    let most = ink.iter().copied().max().unwrap_or(0).max(2);
+    let inked = |row: usize| {
+        let row = &ink[row * wide..(row + 1) * wide];
+        row.iter().any(|p| *p >= most / 2)
+    };
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut began = None;
+    for row in 0..=ink.len() / wide {
+        match (began, row < ink.len() / wide && inked(row)) {
+            (None, true) => began = Some(row),
+            (Some(first), false) => {
+                runs.push((first, row - 1));
+                began = None;
+            }
+            _ => {}
+        }
+    }
+    runs
+}
+
+/// A formula on a line of its own has as much room under it as over it,
+/// from letter to letter: from the descenders of the line over it as from
+/// the capitals of the line under it, and from that line's baseline as from
+/// the small letters of this. So it is wherever it stands: a paragraph of
+/// its own, the end of one, the middle of one, the end of a list's item.
+///
+/// It was set midway between the two lines' boxes, and a line keeps more
+/// room over its capitals than under its descenders: it stood 4 nearer the
+/// words over it. And one that ended a paragraph had the paragraph's gap
+/// under it, 16 on a page and 4 in a list, and 10 over it.
+#[test]
+fn a_formula_on_its_own_line_is_midway_between_the_letters_round_it() {
+    let rule = "$$ \\rule{4em}{1em} $$";
+    let letters = [("pp", "HH"), ("HH", "xx")];
+    let places = |over: &str, under: &str| {
+        [
+            ("alone", format!("{over}\n\n{rule}\n\n{under}\n")),
+            ("ends", format!("{over}\n{rule}\n\n{under}\n")),
+            ("within", format!("{over}\n{rule}\n{under}\n")),
+            // (A dot before each item: a number would stand taller than
+            // the small letters beside it.)
+            ("item", format!("- {over}\n  {rule}\n- {under}\n")),
+        ]
+    };
+    let mut files: Vec<(String, String)> = Vec::new();
+    for (over, under) in letters {
+        for (place, source) in places(over, under) {
+            files.push((format!("{place}-{over}-{under}.md"), source));
+        }
+    }
+    let named: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, source)| (name.as_str(), source.as_str()))
+        .collect();
+    let mut app = crate::app::tests::scanned_app_with("formula-rooms", &named);
+    let mut renderer = drawing_with("tiny-skia").expect("a renderer in software");
+    for (name, _) in &files {
+        crate::app::tests::open_synchronously(&mut app, name, None);
+        app.settle_formulas();
+        let doc = app
+            .active_viewer()
+            .and_then(|viewer| viewer.md.clone())
+            .expect("a document");
+        let page = super::super::document::document(&app, &doc);
+        let drawn = ink(page, Size::new(600.0, 260.0), 1.0, &mut renderer);
+        let runs = runs_of(&drawn);
+        let [words, formula, more] = runs.as_slice() else {
+            panic!("{name}: {runs:?}");
+        };
+        let (over, under) = (formula.0 - words.1 - 1, more.0 - formula.1 - 1);
+        assert!(
+            over.abs_diff(under) <= 1,
+            "{name}: {over} over it, {under} under it ({runs:?})"
+        );
     }
 }

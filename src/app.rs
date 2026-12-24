@@ -113,6 +113,7 @@ mod remote_state;
 mod runtime;
 pub use runtime::note_window_system;
 pub(crate) mod choices;
+pub(crate) mod faces;
 pub(crate) mod onscreen;
 pub(crate) mod pages;
 pub(crate) mod pickers;

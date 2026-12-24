@@ -6,6 +6,72 @@ use super::*;
 // iced's column!/row! from the prelude macros of the same name.
 use iced::widget::column;
 
+/// What kind of thing a row names, on a small chip: `word` as the row
+/// says it ("struct", "fn"), in the colour the code has for `kind` (the
+/// kind by its whole name, as the index gives it) on a faint wash of the
+/// same — a type told from a function down a list as in the code. A kind
+/// the code has no colour for is grey on grey, as a row's other plain
+/// facts are. One look wherever a kind is said: after a name in the
+/// Glossary, Go to Symbol and on a Docs page, before it in the trees
+/// ([`kind_column`]).
+///
+/// It was a bare word in that colour, loose beside every name; then grey
+/// on every row, which lost what the colour told.
+pub(crate) fn kind_chip<'a>(word: &str, kind: &str) -> Element<'a, Message> {
+    chip_of(word, theme::kind_hue(kind), theme::fg_muted())
+}
+
+/// [`kind_chip`] of a row drawn faint, one with nothing in it: grey,
+/// whatever its kind.
+pub(crate) fn kind_chip_faint<'a>(word: &str) -> Element<'a, Message> {
+    chip_of(word, None, theme::dim())
+}
+
+/// A chip saying `word`: in `hue` on a wash of it, or with none, in
+/// `plain` on a chip's own grey.
+fn chip_of<'a>(word: &str, hue: Option<iced::Color>, plain: iced::Color) -> Element<'a, Message> {
+    container(
+        text(word.to_string())
+            .size(ts::CAPTION)
+            .color(hue.unwrap_or(plain))
+            .wrapping(Wrapping::None),
+    )
+    .padding(theme::chip_pad(KIND_CHIP_PAD))
+    .style(move |app: &iced::Theme| {
+        let chip = theme::chip(app);
+        match hue {
+            Some(hue) => container::Style {
+                background: Some(theme::with_alpha(hue, KIND_CHIP_TINT).into()),
+                ..chip
+            },
+            None => chip,
+        }
+    })
+    .into()
+}
+
+/// A kind's `chip` before a name in a tree — the Outline, Progress, the
+/// Docs list: in a column [`KIND_COLUMN`] wide, so that the names under
+/// one another begin on one line whatever their kinds.
+pub(crate) fn kind_column<'a>(chip: Element<'a, Message>) -> Element<'a, Message> {
+    container(chip).width(KIND_COLUMN).clip(true).into()
+}
+
+/// The column a kind's chip has before a name: the widest chip's width
+/// ("variant", "struct"). And the room between it and the name.
+pub(crate) const KIND_COLUMN: f32 = 44.0;
+pub(crate) const KIND_COLUMN_GAP: f32 = 6.0;
+
+/// How wide [`kind_chip`] of `word` stands.
+pub(crate) fn kind_chip_width(word: &str) -> f32 {
+    super::steady::width_of(word, ts::CAPTION, crate::fonts::UI).ceil() + 2.0 * KIND_CHIP_PAD
+}
+
+/// A kind's chip, beside its word.
+const KIND_CHIP_PAD: f32 = 5.0;
+/// How much of its kind's colour a chip's ground is.
+const KIND_CHIP_TINT: f32 = 0.14;
+
 /// Thickness of every scrollbar (always paired with `theme::overlay_scrollbar`).
 pub(crate) const SCROLLBAR_W: f32 = 6.0;
 /// Thickness of the horizontal bar under code blocks and notebook outputs.

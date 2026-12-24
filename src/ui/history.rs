@@ -17,7 +17,7 @@ pub(crate) const ROW_H: f32 = 44.0;
 /// commit it is under that — and the room between them: set heights, for
 /// its dot to be drawn on the subject's line.
 const SUBJECT_LINE_H: f32 = 18.0;
-const META_LINE_H: f32 = 15.0;
+const META_LINE_H: f32 = 16.0;
 const LINES_GAP: f32 = 3.0;
 /// Where a commit's dot sits down its row: on its subject's line, the two
 /// lines centred in the row. In the row's middle, it stood between the
@@ -153,7 +153,7 @@ fn commit_list<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
         vec![changes_rows(app, h, lanes_w), by_id_row(app, h, lanes_w)];
     for (c, g) in h.commits.iter().zip(&h.graph) {
         let open = h.open.as_deref() == Some(c.sha.as_str());
-        rows.push(commit_row(c, g, lanes_w, room, open, now));
+        rows.push(commit_row(&app.proj.faces, c, g, lanes_w, room, open, now));
         // Opened once it has been read: it opened on a line saying so
         // and then a moment later on the whole detail, everything below
         // moving twice. (A commit is read in well under a second.)
@@ -224,8 +224,9 @@ fn commit_list<'a>(app: &'a App, h: &'a HistoryView) -> Element<'a, Message> {
 }
 
 /// One commit's row: its lane, its names, its subject; under them who made
-/// it and, at the row's end, when.
+/// it, their face before their name, and, at the row's end, when.
 fn commit_row<'a>(
+    faces: &crate::app::faces::Faces,
     c: &LogCommit,
     g: &GraphRow,
     lanes_w: f32,
@@ -233,7 +234,7 @@ fn commit_row<'a>(
     open: bool,
     now: i64,
 ) -> Element<'a, Message> {
-    use super::steady::{cut, width_of};
+    use super::steady::cut;
     let mut first = row![].spacing(GAP).align_y(iced::Center);
     // The names on it, while they leave the subject most of the row; the
     // rest counted in one more ("+2"), which names them when pointed at.
@@ -267,25 +268,13 @@ fn commit_row<'a>(
     // said when. The name gives way first. (Its id is in the commit opened,
     // beside what copies it.)
     let when = crate::i18n::ago(c.time, now);
-    let who_room = room - width_of(&when, ts::SMALL, crate::fonts::UI) - META_GAP;
-    let who = if who_room < WHO_MIN {
-        String::new()
-    } else {
-        cut(&c.author, who_room, ts::SMALL, crate::fonts::UI)
-    };
-    let meta = |s: String| {
-        text(s)
-            .size(ts::SMALL)
-            .color(theme::dim())
-            .wrapping(Wrapping::None)
-    };
     let words = column![
         container(first)
             .clip(true)
             .width(Fill)
             .height(SUBJECT_LINE_H)
             .align_y(iced::Center),
-        container(row![meta(who), space().width(Fill), meta(when)].align_y(iced::Center))
+        container(super::face::who_when(faces, &c.author, when, room))
             .clip(true)
             .width(Fill)
             .height(META_LINE_H)
@@ -321,10 +310,6 @@ fn commit_row<'a>(
 
 /// The gap between a row's badges and its subject.
 const GAP: f32 = 4.0;
-/// The least room between who made a commit and when, and the least room a
-/// name is said in: in less, the row says when alone.
-const META_GAP: f32 = 8.0;
-const WHO_MIN: f32 = 28.0;
 
 /// The least room a row keeps its subject: its names give way to it — the
 /// count of the rest first, then the first name's own letters. In a
@@ -908,7 +893,15 @@ fn by_id_row<'a>(app: &'a App, h: &'a HistoryView, lanes_w: f32) -> Element<'a, 
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |t| t.as_secs() as i64);
     let room = (list_w(app) - lanes_w - ROW_PAD_R - 2.0).max(0.0);
-    let head = commit_row(&found, &GraphRow::default(), lanes_w, room, open, now);
+    let head = commit_row(
+        &app.proj.faces,
+        &found,
+        &GraphRow::default(),
+        lanes_w,
+        room,
+        open,
+        now,
+    );
     if !open {
         return head;
     }

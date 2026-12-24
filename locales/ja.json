@@ -3518,7 +3518,6 @@
  "{server} is still starting. Ask again once it's ready.": "{server} はまだ起動中です。準備ができたら、もう一度お試しください",
  "{server} isn't running. Start it from the language servers panel.": "{server} は起動していません。言語サーバーパネルから起動してください",
  "{server}: {needs}": "{server}: {needs}",
- "{sha} by {author}, {ago}": "{sha}、{author}、{ago}",
  "{sha} is not a commit id": "{sha} は有効なコミット ID ではありません",
  "{size} B": "{size} B",
  "{size} KB": "{size} KB",

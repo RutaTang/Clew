@@ -1468,10 +1468,6 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     let header: Element<'_, Message> = space().into();
 
     let mut convo: Vec<Element<'_, Message>> = Vec::new();
-    // Which of them reach out into the card's padding: rows of buttons
-    // whose words line up with the text over them, the room their wash
-    // has before the words out to the left.
-    let mut reach_out: Vec<usize> = Vec::new();
     if app.proj.ask_turns.is_empty() && !app.proj.asking {
         // An empty conversation shows what to ask, not a paragraph about
         // asking: the box below says what it is for, and "Add to Ask" is in
@@ -1528,8 +1524,8 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                 .map(|q| {
                     super::toolbar::tip_at(
                         button(question_text(&q))
-                            .style(theme::list_row(false))
-                            .padding([3.0, CONVO_REACH])
+                            .style(theme::question_pill)
+                            .padding([QUESTION_PAD_Y, QUESTION_PAD_X])
                             .on_press(super::heard::said_with(
                                 || strip_backticks(&q),
                                 Message::Ask(AskMsg::Suggested(q.clone())),
@@ -1543,10 +1539,10 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
                 })
                 .collect();
             let offered = chips.len();
-            // Their words under "Try Asking", not a button's padding in from
-            // it: the wash out in the card's padding.
+            // Each a pill, the first under "Try Asking" from its edge: as
+            // bare words in the accent, run on one after another, they
+            // were a ragged paragraph of links.
             if !chips.is_empty() {
-                reach_out.push(convo.len());
                 convo.push(
                     Row::with_children(chips)
                         .spacing(QUESTION_GAP)
@@ -1833,16 +1829,12 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     if app.proj.asking && !app.proj.ask_turns.last().is_some_and(|t| t.streaming) {
         convo.push(answer_coming());
     }
-    // Laid out from the card's padding less [`CONVO_REACH`]: everything set
-    // in by that, but what reaches out into it.
-    let convo = convo.into_iter().enumerate().map(|(i, part)| {
-        if reach_out.contains(&i) {
-            part
-        } else {
-            container(part)
-                .padding(iced::padding::left(CONVO_REACH))
-                .into()
-        }
+    // Laid out from the card's padding less [`CONVO_REACH`]: everything
+    // set in by that.
+    let convo = convo.into_iter().map(|part| -> Element<'_, Message> {
+        container(part)
+            .padding(iced::padding::left(CONVO_REACH))
+            .into()
     });
     // To the card's own edge, its bar there, the card's room between the
     // bar and what is said: in line with the answers' end, the bar lay
@@ -2282,8 +2274,8 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     container(column![
         // No spacing of the column's own: the header and the pinned card
         // are empty places most of the time, and would each add a gap.
-        // The conversation from [`CONVO_REACH`] inside the card's 16, for
-        // what reaches out into it; the rest set in by as much.
+        // The conversation from [`CONVO_REACH`] inside the card's 16, its
+        // parts set in by as much.
         column![container(header).padding(iced::padding::right(ASK_CARD_PAD))]
             .push(conversation)
             .push(container(pinned).padding(Padding {
@@ -2305,9 +2297,9 @@ fn ask_panel_in(app: &App, height: f32, fit: bool) -> Element<'_, Message> {
     .into()
 }
 
-/// How far a suggested question's button reaches out into the Ask card's
-/// padding: its own padding either side, so that its words line up with
-/// the text over it.
+/// How far inside the Ask card's padding its conversation is laid out,
+/// each part of it set in by as much again. (A question to try reached
+/// out into this room while it was bare words under a wash.)
 const CONVO_REACH: f32 = 8.0;
 /// The room the Ask card keeps round its conversation.
 const ASK_CARD_PAD: f32 = 16.0;
@@ -4134,16 +4126,19 @@ fn answer_coming<'a>() -> Element<'a, Message> {
 const QUESTION_WAIT: [f32; crate::app::suggest::SHOWN] = [296.0, 248.0, 322.0, 268.0];
 /// How tall each is: the bar that keeps a line on the setup sheet.
 const QUESTION_WAIT_H: f32 = 8.0;
-/// Between the lines questions to try wrap onto.
-const QUESTION_GAP: f32 = 4.0;
+/// Between two questions to try, side by side or one under another.
+const QUESTION_GAP: f32 = 6.0;
+/// A question's pill round its words.
+const QUESTION_PAD_Y: f32 = 4.0;
+const QUESTION_PAD_X: f32 = 10.0;
 
-/// The height of a question to try: its words' line and the 3 over and
-/// under them.
+/// The height of a question to try: its words' line and its pill's room
+/// over and under them.
 fn question_line() -> f32 {
     iced::widget::text::LineHeight::default()
         .to_absolute(ts::SMALL.into())
         .0
-        + 6.0
+        + 2.0 * QUESTION_PAD_Y
 }
 
 /// The room `count` questions to try will stand in, the column `width`
@@ -4172,7 +4167,7 @@ fn question_text<'a>(q: &str) -> Element<'a, Message> {
     let spans: Vec<iced::widget::text::Span<'a, Message>> = question_pieces(q)
         .into_iter()
         .map(|(piece, code)| {
-            let span = iced::widget::span(piece).color(theme::accent());
+            let span = iced::widget::span(piece).color(theme::fg());
             if code {
                 span.font(crate::fonts::CODE)
             } else {

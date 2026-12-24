@@ -93,6 +93,7 @@ mod document;
 pub(crate) use data::{data_on_screen, table_on_screen};
 pub(crate) use schema::card_beside;
 // A picture that plays, where it is a GIF.
+mod face;
 mod film;
 mod glossary;
 pub(crate) use glossary::glossary_home;

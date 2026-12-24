@@ -1093,3 +1093,557 @@ fn tour_the_app() {
         eprintln!("  {name}.png: {what}");
     }
 }
+
+/// The lists that name who made a commit — the margin's History, the
+/// History view, Time Travel's banner — of the project `FACES_PROBE` names
+/// (read, never written to), as PNGs in `FACES_SHOT`, in both themes: with
+/// initials, then with pictures. The pictures are made up here; with
+/// `FACES_LIVE=1` they are GitHub's own, asked for as the app asks.
+/// `FACES_FILE` names the file read. Not a test: run by hand.
+#[test]
+#[ignore = "needs FACES_PROBE and FACES_SHOT"]
+fn by_hand_the_commit_lists_drawn_to_pictures() {
+    use crate::app::faces;
+    let (Some(root), Some(shots)) = (
+        std::env::var_os("FACES_PROBE").map(PathBuf::from),
+        std::env::var_os("FACES_SHOT").map(PathBuf::from),
+    ) else {
+        eprintln!("skipped: FACES_PROBE or FACES_SHOT is not set");
+        return;
+    };
+    let root = root.canonicalize().expect("FACES_PROBE is a folder");
+    let _no_keys = EnvVars::new()
+        .remove("ANTHROPIC_API_KEY")
+        .remove("OPENAI_API_KEY")
+        .remove("DEEPSEEK_API_KEY");
+    let mut cam = Camera::new(shots);
+    let resize = Message::Window(WindowMsg::Resized(SIZE));
+    let mut app = blank_app();
+    send(&mut app, resize.clone());
+    scan_synchronously(&mut app, root.clone());
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let files = app.proj.project.as_ref().unwrap().files.clone();
+    let indexed = app.update(Message::Watch(WatchMsg::SymbolIndexDone {
+        stamp: app.stamp(),
+        indexed: index::build_indexed(&root, files),
+    }));
+    drive_long(&mut app, indexed, |m| {
+        matches!(m, Message::Watch(WatchMsg::StructureBuilt { .. }))
+    });
+    app.proj.derived_dir = None;
+    app.proj.servers_not_now = true;
+    if app.proj.overview.showing {
+        send(&mut app, Message::Overview(OverviewMsg::Close));
+    }
+    let rel = std::env::var("FACES_FILE")
+        .ok()
+        .or_else(|| file_to_read(&app))
+        .expect("a file to read");
+    open_at_a_function(&mut app, &rel);
+    send(&mut app, resize.clone());
+    if !app.show_right_panel {
+        send(&mut app, Message::Window(WindowMsg::ToggleRightPanel));
+    }
+    // Git run for both lists, and what its answers send in turn: the
+    // repository's origin read. No host is asked (a test build asks none).
+    let lists = |m: &Message| {
+        matches!(
+            m,
+            Message::History(_) | Message::TimeTravel(TimeTravelMsg::MarginHistory { .. })
+        )
+    };
+    let task = app.update(Message::Window(WindowMsg::MarginTabPicked(
+        MarginTab::History,
+    )));
+    drive_long(&mut app, task, lists);
+    let task = app.update(Message::Window(WindowMsg::SidebarTabPicked(
+        SidebarTab::History,
+    )));
+    drive_long(&mut app, task, lists);
+    let commits: Vec<(String, String)> = app
+        .proj
+        .git_log
+        .commits
+        .iter()
+        .map(|c| (c.author.clone(), c.sha.clone()))
+        .collect();
+    assert!(!commits.is_empty(), "no commit was read");
+    let both = |cam: &mut Camera, app: &App, name: &str, what: &str| {
+        for light in [false, true] {
+            crate::theme::set_light(light);
+            let theme = if light { "light" } else { "dark" };
+            cam.shoot(app, &format!("{name}-{theme}"), what);
+        }
+        crate::theme::set_light(false);
+    };
+    both(
+        &mut cam,
+        &app,
+        "initials",
+        "the margin's History and the History view, no picture come: initials",
+    );
+
+    // Each author once, with the newest of their commits listed.
+    let mut authors: Vec<(String, String)> = Vec::new();
+    for (author, sha) in commits.iter() {
+        if !authors.iter().any(|(known, _)| known == author) {
+            authors.push((author.clone(), sha.clone()));
+        }
+    }
+    if std::env::var_os("FACES_LIVE").is_some() {
+        let origin = clew_core::git::origin_url(&root)
+            .expect("git answers")
+            .expect("an origin");
+        let home = faces::home_of(&origin).expect("an origin on GitHub");
+        authors.truncate(40);
+        let looked = faces::look_with(&home, &authors, true, &mut faces::ask_github);
+        eprintln!(
+            "asked GitHub about {} authors: {:?}",
+            authors.len(),
+            looked.verdict
+        );
+        for (author, answer) in looked.answers {
+            let said = match &answer {
+                faces::Answer::At(_) => "a picture",
+                faces::Answer::Nobody => "no one known",
+                faces::Answer::Unknown => "commit not there",
+                faces::Answer::Unanswered => "not answered",
+            };
+            eprintln!("  {author}: {said}");
+            if let faces::Answer::At(address) = answer {
+                match faces::get_picture(&address) {
+                    Ok(bytes) => {
+                        eprintln!("    {} bytes", bytes.len());
+                        match faces::picture_of(&bytes) {
+                            Some(picture) => app.proj.faces.show(&author, picture),
+                            None => eprintln!("    no picture"),
+                        }
+                    }
+                    Err(e) => eprintln!("    not downloaded: {e}"),
+                }
+            }
+        }
+    } else {
+        // A made-up picture for three authors in four: a head and
+        // shoulders on a colour of its own.
+        const GROUNDS: [[u8; 3]; 5] = [
+            [214, 122, 82],
+            [92, 142, 214],
+            [108, 176, 128],
+            [176, 120, 196],
+            [245, 245, 245],
+        ];
+        for (n, (author, _)) in authors.iter().enumerate() {
+            if n % 4 == 3 {
+                continue;
+            }
+            let ground = GROUNDS[n % GROUNDS.len()];
+            let drawn = image::RgbaImage::from_fn(64, 64, |x, y| {
+                let (x, y) = (x as i32, y as i32);
+                let head = (x - 32).pow(2) + (y - 24).pow(2) < 12 * 12;
+                let shoulders = (x - 32).pow(2) + (y - 66).pow(2) < 26 * 26;
+                let rgb = if head || shoulders {
+                    [ground[0] / 3, ground[1] / 3, ground[2] / 3]
+                } else {
+                    ground
+                };
+                image::Rgba([rgb[0], rgb[1], rgb[2], 255])
+            });
+            let mut png = Vec::new();
+            drawn
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            app.proj
+                .faces
+                .show(author, faces::picture_of(&png).expect("a picture"));
+        }
+    }
+    both(
+        &mut cam,
+        &app,
+        "pictures",
+        "the same, pictures come for most authors",
+    );
+
+    // Time Travel at the file's newest commit: its banner.
+    let task = app.update(Message::TimeTravel(TimeTravelMsg::Start { symbol: false }));
+    drive_long(&mut app, task, |m| {
+        matches!(m, Message::TimeTravel(_) | Message::History(_))
+    });
+    if app.proj.time_travel.is_some() {
+        both(
+            &mut cam,
+            &app,
+            "time-travel",
+            "Time Travel (TimeTravelMsg::Start): the commit's banner over its code",
+        );
+    } else {
+        eprintln!("Time Travel did not start: {}", app.status);
+    }
+
+    eprintln!("\n{} shots in {}:", cam.taken.len(), cam.dir.display());
+    for (name, what) in &cam.taken {
+        eprintln!("  {name}.png: {what}");
+    }
+}
+
+/// `name` drawn in the dark theme and in the light one.
+fn in_both_themes(cam: &mut Camera, app: &App, name: &str, what: &str) {
+    for light in [false, true] {
+        crate::theme::set_light(light);
+        let theme = if light { "light" } else { "dark" };
+        cam.shoot(app, &format!("{name}-{theme}"), what);
+    }
+    crate::theme::set_light(false);
+}
+
+/// The welcome screen with folders opened before, Code Statistics (wide
+/// and narrow), the Search view's results, the Docs list, the margin's
+/// Calls tab and the Ask card's questions to try — of the project
+/// `LOOK_PROBE` names (read, never written to), as PNGs in `LOOK_SHOT`, in
+/// both themes. `LOOK_WORD` is what is searched for ("main" when not set);
+/// `LOOK_FILE` the file opened at its first function (the tour's choice
+/// when not set); `LOOK_RECENT` the folders offered again, `:` between
+/// them (the project and the folders beside it when not set). No model is
+/// asked and no program run. Not a test: run by hand.
+#[test]
+#[ignore = "needs LOOK_PROBE and LOOK_SHOT"]
+fn by_hand_welcome_statistics_and_search_drawn_to_pictures() {
+    let (Some(root), Some(shots)) = (
+        std::env::var_os("LOOK_PROBE").map(PathBuf::from),
+        std::env::var_os("LOOK_SHOT").map(PathBuf::from),
+    ) else {
+        eprintln!("skipped: LOOK_PROBE or LOOK_SHOT is not set");
+        return;
+    };
+    let root = root.canonicalize().expect("LOOK_PROBE is a folder");
+    let _no_keys = EnvVars::new()
+        .remove("ANTHROPIC_API_KEY")
+        .remove("OPENAI_API_KEY")
+        .remove("DEEPSEEK_API_KEY");
+    let mut cam = Camera::new(shots);
+    let resize = Message::Window(WindowMsg::Resized(SIZE));
+
+    // ------------------------------------------------- the welcome screen
+    let mut app = blank_app();
+    send(&mut app, resize.clone());
+    app.recent_folders = match std::env::var("LOOK_RECENT") {
+        Ok(named) => named.split(':').map(PathBuf::from).collect(),
+        Err(_) => {
+            let mut beside: Vec<PathBuf> = root
+                .parent()
+                .and_then(|parent| std::fs::read_dir(parent).ok())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir() && *path != root)
+                .collect();
+            beside.sort();
+            std::iter::once(root.clone())
+                .chain(beside)
+                .take(crate::app::recent::KEPT)
+                .collect()
+        }
+    };
+    in_both_themes(
+        &mut cam,
+        &app,
+        "welcome-recent",
+        "the welcome screen, folders opened before under its buttons",
+    );
+    app.recent_folders.truncate(1);
+    cam.shoot(&app, "welcome-one-recent", "the same, one folder");
+    app.recent_folders.clear();
+    cam.shoot(&app, "welcome-no-recent", "the same, none");
+
+    // ------------------------------------------------- the project open
+    scan_synchronously(&mut app, root.clone());
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let files = app.proj.project.as_ref().unwrap().files.clone();
+    let indexed = app.update(Message::Watch(WatchMsg::SymbolIndexDone {
+        stamp: app.stamp(),
+        indexed: index::build_indexed(&root, files),
+    }));
+    drive_long(&mut app, indexed, |m| {
+        matches!(m, Message::Watch(WatchMsg::StructureBuilt { .. }))
+    });
+    app.proj.derived_dir = None;
+    app.proj.servers_not_now = true;
+    if app.proj.overview.showing {
+        send(&mut app, Message::Overview(OverviewMsg::Close));
+    }
+    // The API docs, as the server would have answered `BuildDocs`.
+    let files = app.proj.project.as_ref().unwrap().files.clone();
+    let _ = app.apply_docs(api_docs(&root, &files));
+    app.proj.docs.rev = app.proj.registry.revision();
+    let rel = std::env::var("LOOK_FILE")
+        .ok()
+        .or_else(|| file_to_read(&app));
+    if let Some(rel) = rel {
+        open_at_a_function(&mut app, &rel);
+    }
+    send(&mut app, resize.clone());
+    // The call graph the margin's Calls tab reads.
+    let build = app.build_project_calls();
+    drive_long(&mut app, build, |m| {
+        matches!(m, Message::Graph(GraphMsg::ProjectCallsBuilt { .. }))
+    });
+    app.status.clear();
+
+    // ------------------------------------------------- Code Statistics
+    send_keeping(&mut app, Message::Overview(OverviewMsg::ShowStats), |m| {
+        matches!(m, Message::Overview(OverviewMsg::StatsDone { .. }))
+    });
+    app.status.clear();
+    in_both_themes(
+        &mut cam,
+        &app,
+        "code-statistics",
+        "Code Statistics (OverviewMsg::ShowStats), counted",
+    );
+    let narrow = iced::Size {
+        width: 860.0,
+        height: 900.0,
+    };
+    send(&mut app, Message::Window(WindowMsg::Resized(narrow)));
+    cam.size = narrow;
+    in_both_themes(
+        &mut cam,
+        &app,
+        "code-statistics-narrow",
+        "the same, in a window 860 wide",
+    );
+    cam.size = SIZE;
+    send(&mut app, resize.clone());
+    send(&mut app, Message::Overview(OverviewMsg::Close));
+
+    // ------------------------------------------------- the Search view
+    send(
+        &mut app,
+        Message::Window(WindowMsg::SidebarTabPicked(SidebarTab::Search)),
+    );
+    let word = std::env::var("LOOK_WORD").unwrap_or_else(|_| "main".to_string());
+    send(
+        &mut app,
+        Message::Nav(NavMsg::SearchQueryChanged(word.clone())),
+    );
+    send_keeping(&mut app, Message::Nav(NavMsg::SearchSubmitted), |m| {
+        matches!(m, Message::Nav(NavMsg::SearchDone { .. }))
+    });
+    app.status.clear();
+    in_both_themes(
+        &mut cam,
+        &app,
+        "search-results",
+        &format!("sidebar: Search for \"{word}\" (NavMsg::SearchSubmitted)"),
+    );
+
+    // ------------------------------------------------- the Docs list
+    send(
+        &mut app,
+        Message::Window(WindowMsg::SidebarTabPicked(SidebarTab::Docs)),
+    );
+    // Its Rust files opened, as a press on each opens it (those with
+    // nothing public are not listed, opened or not).
+    let rust: Vec<String> = app
+        .proj
+        .docs
+        .files
+        .iter()
+        .filter(|file| file.rel.ends_with(".rs"))
+        .map(|file| file.rel.clone())
+        .collect();
+    for rel in rust {
+        send(&mut app, Message::Docs(DocsMsg::ToggleFile(rel)));
+    }
+    in_both_themes(
+        &mut cam,
+        &app,
+        "docs-list",
+        "sidebar: Docs, by file, its Rust files opened",
+    );
+    send(&mut app, Message::Docs(DocsMsg::ToggleGrouping));
+    cam.shoot(&app, "docs-list-modules", "the same, by module");
+    send(&mut app, Message::Docs(DocsMsg::ToggleGrouping));
+
+    // ------------------------------------------------- the margin's Calls
+    send(
+        &mut app,
+        Message::Window(WindowMsg::SidebarTabPicked(SidebarTab::Files)),
+    );
+    if !app.show_right_panel {
+        send(&mut app, Message::Window(WindowMsg::ToggleRightPanel));
+    }
+    send(
+        &mut app,
+        Message::Window(WindowMsg::MarginTabPicked(MarginTab::Calls)),
+    );
+    in_both_themes(
+        &mut cam,
+        &app,
+        "margin-calls",
+        "the margin on Calls (WindowMsg::MarginTabPicked), from the name-based call graph",
+    );
+
+    // ------------------------------------------------- Ask's questions
+    send(&mut app, Message::Ask(AskMsg::Toggle));
+    in_both_themes(
+        &mut cam,
+        &app,
+        "ask-card",
+        "Ask (AskMsg::Toggle): the card in the corner, its questions to try",
+    );
+    send(&mut app, Message::Ask(AskMsg::Expand));
+    cam.shoot(&app, "ask-large", "Ask, large (AskMsg::Expand)");
+    send(&mut app, Message::Ask(AskMsg::Hide));
+
+    eprintln!("\n{} shots in {}:", cam.taken.len(), cam.dir.display());
+    for (name, what) in &cam.taken {
+        eprintln!("  {name}.png: {what}");
+    }
+}
+
+/// The Weak Spots page, the Glossary, Go to Symbol, and a file's parts by
+/// kind in the sidebar (the Outline, Progress, the Docs list) beside an
+/// item's Docs page — of the project `MARKS_PROBE` names (read, never
+/// written to), as PNGs in `MARKS_SHOT`, in both themes. `MARKS_WORD` is
+/// what Go to Symbol is asked for ("new" when not set), `MARKS_FILE` the
+/// file opened. No model is asked and no program run. Not a test: run by
+/// hand.
+#[test]
+#[ignore = "needs MARKS_PROBE and MARKS_SHOT"]
+fn by_hand_weak_spots_glossary_and_symbols_drawn_to_pictures() {
+    let (Some(root), Some(shots)) = (
+        std::env::var_os("MARKS_PROBE").map(PathBuf::from),
+        std::env::var_os("MARKS_SHOT").map(PathBuf::from),
+    ) else {
+        eprintln!("skipped: MARKS_PROBE or MARKS_SHOT is not set");
+        return;
+    };
+    let root = root.canonicalize().expect("MARKS_PROBE is a folder");
+    let _no_keys = EnvVars::new()
+        .remove("ANTHROPIC_API_KEY")
+        .remove("OPENAI_API_KEY")
+        .remove("DEEPSEEK_API_KEY");
+    let mut cam = Camera::new(shots);
+    let mut app = blank_app();
+    send(&mut app, Message::Window(WindowMsg::Resized(SIZE)));
+    scan_synchronously(&mut app, root);
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let files = app.proj.project.as_ref().unwrap().files.clone();
+    let indexed = app.update(Message::Watch(WatchMsg::SymbolIndexDone {
+        stamp: app.stamp(),
+        indexed: index::build_indexed(&root, files.clone()),
+    }));
+    drive_long(&mut app, indexed, |m| {
+        matches!(m, Message::Watch(WatchMsg::StructureBuilt { .. }))
+    });
+    app.proj.derived_dir = None;
+    app.proj.servers_not_now = true;
+    if app.proj.overview.showing {
+        send(&mut app, Message::Overview(OverviewMsg::Close));
+    }
+    // The API docs, as the server would have answered `BuildDocs`: what
+    // the Glossary is made of.
+    let _ = app.apply_docs(api_docs(&root, &files));
+    app.proj.docs.rev = app.proj.registry.revision();
+    let rel = std::env::var("MARKS_FILE")
+        .ok()
+        .or_else(|| file_to_read(&app));
+    if let Some(rel) = &rel {
+        open_at_a_function(&mut app, rel);
+    }
+    app.status.clear();
+
+    send_keeping(&mut app, Message::Weak(WeakMsg::Show), |m| {
+        matches!(m, Message::Weak(WeakMsg::Built { .. }))
+    });
+    app.status.clear();
+    in_both_themes(&mut cam, &app, "weak-spots", "Weak Spots, measured");
+    send(&mut app, Message::Weak(WeakMsg::Close));
+
+    send(&mut app, Message::Glossary(GlossaryMsg::Open));
+    in_both_themes(
+        &mut cam,
+        &app,
+        "glossary",
+        "the Glossary, from the API docs",
+    );
+    send(&mut app, Message::Glossary(GlossaryMsg::Close));
+
+    let word = std::env::var("MARKS_WORD").unwrap_or_else(|_| "new".into());
+    send(
+        &mut app,
+        Message::Nav(NavMsg::FinderOpened(FinderMode::Symbols)),
+    );
+    send(
+        &mut app,
+        Message::Nav(NavMsg::FinderQueryChanged(word.clone())),
+    );
+    in_both_themes(
+        &mut cam,
+        &app,
+        "go-to-symbol",
+        &format!("Go to Symbol, {word:?} typed"),
+    );
+    send(&mut app, Message::Nav(NavMsg::FinderClosed));
+
+    // The open file's parts by kind, in the sidebar.
+    for (tab, name, what) in [
+        (
+            SidebarTab::Outline,
+            "outline",
+            "sidebar: the Outline of the open file",
+        ),
+        (
+            SidebarTab::Progress,
+            "progress",
+            "sidebar: Progress, the open file's parts",
+        ),
+    ] {
+        send(&mut app, Message::Window(WindowMsg::SidebarTabPicked(tab)));
+        in_both_themes(&mut cam, &app, name, what);
+    }
+    // The Docs list with the file's items shown, and the page of the
+    // first of them that is documented.
+    send(
+        &mut app,
+        Message::Window(WindowMsg::SidebarTabPicked(SidebarTab::Docs)),
+    );
+    if let Some(rel) = &rel {
+        send(&mut app, Message::Docs(DocsMsg::ToggleFile(rel.clone())));
+        let files = &app.proj.docs.files;
+        let item = files
+            .iter()
+            .find(|f| &f.rel == rel)
+            .and_then(|f| f.items.iter().position(|i| !i.doc.is_empty()));
+        if let Some(item) = item {
+            send(
+                &mut app,
+                Message::Docs(DocsMsg::Select {
+                    rel: rel.clone(),
+                    item,
+                }),
+            );
+        }
+    }
+    // (Every symbol named as Go to Symbol was asked, so that the list
+    // has items in view whichever file is open.)
+    send(&mut app, Message::Docs(DocsMsg::ToggleShowAll));
+    send(
+        &mut app,
+        Message::Docs(DocsMsg::FilterChanged(word.clone())),
+    );
+    in_both_themes(
+        &mut cam,
+        &app,
+        "docs",
+        "sidebar: Docs, the items found; an item's page beside it",
+    );
+
+    eprintln!("\n{} shots in {}:", cam.taken.len(), cam.dir.display());
+    for (name, what) in &cam.taken {
+        eprintln!("  {name}.png: {what}");
+    }
+}

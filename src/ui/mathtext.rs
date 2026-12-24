@@ -44,6 +44,13 @@ const MATH_EM: f32 = 1.15;
 /// ems of the words.
 const ROUND_FORMULA: f32 = 0.625;
 
+/// How far over its baseline the interface's face reaches with its capitals
+/// and tall letters, and how far under it with its descenders, in ems (`p`
+/// and `q` 0.205, `g` 0.216): much less than the ascent a line of it is
+/// set by, and about its descent.
+const CAPITALS: f32 = 0.728;
+const DESCENDERS: f32 = 0.21;
+
 /// How much smaller than its size a formula is drawn at the least, to fit
 /// where it is read. One in a line runs out of its paragraph past that, and
 /// one on its own is scrolled sideways: smaller, neither could be read.
@@ -86,6 +93,11 @@ pub(crate) struct Setting {
     pub(crate) wrapping: text::Wrapping,
     /// Each line in the middle, as a README's title is.
     pub(crate) centered: bool,
+    /// How far the paragraph is set from what is over it and under it,
+    /// where that is known: a formula on its own line that begins the
+    /// paragraph or ends it has then as much room on that side as on its
+    /// other ([`paragraph`]).
+    pub(crate) apart: Option<f32>,
 }
 
 impl Setting {
@@ -115,13 +127,30 @@ impl Setting {
     /// A formula is kept inside its line: a fraction reaching into the line
     /// under it met the fraction there.
     fn over(&self, above: f32, below: f32) -> f32 {
-        let line = self.line_px();
-        let (ascent, descent) = ts::INTER.rounded(self.size);
-        let baseline = ((line - (ascent + descent)) / 2.0).floor() + ascent;
+        let (line, baseline) = (self.line_px(), self.baseline());
         (above - baseline)
             .max(below - (line - baseline))
             .max(0.0)
             .ceil()
+    }
+
+    /// How far under the top of a line of them their baseline lies.
+    fn baseline(&self) -> f32 {
+        let (ascent, descent) = ts::INTER.rounded(self.size);
+        ((self.line_px() - (ascent + descent)) / 2.0).floor() + ascent
+    }
+
+    /// How much lower than midway between the lines over it and under it a
+    /// formula on a line of its own is set, in whole pixels. A line of words
+    /// keeps more room over its capitals than under its descenders — the
+    /// face's ascent is far taller than any letter of it — so a formula
+    /// midway between the two lines stood nearer the letters over it than
+    /// the letters under it, by this much.
+    fn lower(&self) -> f32 {
+        let (line, baseline) = (self.line_px(), self.baseline());
+        let over = baseline - CAPITALS * self.size;
+        let under = line - baseline - DESCENDERS * self.size;
+        (over - under).max(0.0).round()
     }
 
     /// The span that keeps a formula's room among the words: letters `width`
@@ -189,6 +218,14 @@ fn formula_in(span: &Span<'static, String>) -> Option<(Formula, bool)> {
 /// A paragraph of `spans`: its words, the formulas in their lines, and each
 /// formula on its own (`$$…$$`) on a line of its own between them. A link
 /// pressed sends what `on_link` makes of it.
+///
+/// A formula on its own has as much room under it as over it. Between the
+/// paragraph's own words that is [`ROUND_FORMULA`] on both sides; one that
+/// begins the paragraph or ends it has on that side what the paragraph is
+/// set apart by ([`Setting::apart`]), and is given what that leaves it short
+/// of on its narrower side: a formula that ended a list's item stood 10 under
+/// its words and 4 over the next item's, one that ended a paragraph 10 and
+/// 16.
 pub(crate) fn paragraph<'a, Message: 'a>(
     formulas: &Formulas,
     spans: Vec<Span<'static, String>>,
@@ -199,28 +236,57 @@ pub(crate) fn paragraph<'a, Message: 'a>(
     if !has_formulas(&spans) {
         return set(spans, Vec::new(), setting, on_link);
     }
-    let mut parts: Vec<Element<'a, Message>> = Vec::new();
+    // Its parts in their order: words, or a formula on its own.
+    enum Part<'a, Message> {
+        Words(Element<'a, Message>),
+        Own(Formula),
+    }
+    let mut parts: Vec<Part<'a, Message>> = Vec::new();
     let mut run: Vec<Span<'static, String>> = Vec::new();
     let end_run = |run: &mut Vec<Span<'static, String>>| {
         let (spans, in_line) = with_rooms(formulas, std::mem::take(run), setting);
         let blank = spans.iter().all(|span| span.text.trim().is_empty());
-        (!blank).then(|| set(spans, in_line, setting, on_link))
+        (!blank).then(|| Part::Words(set(spans, in_line, setting, on_link)))
     };
     for span in parted(spans) {
         match formula_in(&span) {
             Some((formula, true)) => {
                 parts.extend(end_run(&mut run));
-                parts.push(on_its_own(formulas, &formula, setting));
+                parts.push(Part::Own(formula));
             }
             _ => run.push(span),
         }
     }
     parts.extend(end_run(&mut run));
+    let round = setting.size * ROUND_FORMULA;
+    let last = parts.len().saturating_sub(1);
+    let mut parts: Vec<Element<'a, Message>> = parts
+        .into_iter()
+        .enumerate()
+        .map(|(at, part)| match part {
+            Part::Words(words) => words,
+            Part::Own(formula) => {
+                // What it has over it and under it as it is, and what
+                // either side is short of the other by.
+                let over = if at == 0 { setting.apart } else { Some(round) };
+                let under = if at == last {
+                    setting.apart
+                } else {
+                    Some(round)
+                };
+                let short = match over.zip(under) {
+                    Some((over, under)) => ((under - over).max(0.0), (over - under).max(0.0)),
+                    None => (0.0, 0.0),
+                };
+                on_its_own(formulas, &formula, setting, short)
+            }
+        })
+        .collect();
     if parts.len() == 1 {
         return parts.remove(0);
     }
     Column::with_children(parts)
-        .spacing(setting.size * ROUND_FORMULA)
+        .spacing(round)
         .width(Fill)
         .into()
 }
@@ -421,11 +487,13 @@ pub(crate) fn width_alone(
 /// A formula on a line of its own, in the middle of it, and its number at
 /// the line's end: no wider than there is room for — a long one is drawn
 /// smaller to fit, down to [`LEAST_OWN`], and past that scrolled sideways, as
-/// a block of code is, beside its number.
+/// a block of code is, beside its number. `more`: the room it is given over
+/// it and under it, besides what it is set lower by ([`Setting::lower`]).
 fn on_its_own<'a, Message: 'a>(
     formulas: &Formulas,
     formula: &Formula,
     setting: Setting,
+    more: (f32, f32),
 ) -> Element<'a, Message> {
     let written = |color: Color| -> Element<'a, Message> {
         container(
@@ -445,7 +513,7 @@ fn on_its_own<'a, Message: 'a>(
         Known::Unread => return written(theme::fg_muted()),
     };
     let em = setting.em();
-    responsive(move |room| {
+    let own = responsive(move |room| {
         let own = |shows: Shows, scale: f32| Own {
             typeset: typeset.clone(),
             em,
@@ -472,8 +540,14 @@ fn on_its_own<'a, Message: 'a>(
         }
     })
     .width(Fill)
-    .height(Length::Shrink)
-    .into()
+    .height(Length::Shrink);
+    container(own)
+        .padding(iced::Padding {
+            top: setting.lower() + more.0,
+            bottom: more.1,
+            ..iced::Padding::ZERO
+        })
+        .into()
 }
 
 /// Draw `picture`, the formula in it beginning at `at`, on its baseline,
@@ -1010,6 +1084,7 @@ mod tests {
             color: None,
             wrapping: text::Wrapping::WordOrGlyph,
             centered: false,
+            apart: None,
         }
     }
 

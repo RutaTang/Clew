@@ -145,6 +145,7 @@ pub(crate) fn document_in<'a>(
         centered: false,
         muted: false,
         depth: 0,
+        apart: GAP,
         root,
         pane,
     };
@@ -198,6 +199,9 @@ struct Reader<'a> {
     centered: bool,
     muted: bool,
     depth: usize,
+    /// How far apart its items are set: a formula on its own line that
+    /// begins or ends a paragraph has as much room on its other side.
+    apart: f32,
     /// The project's folder on this computer, for its pictures.
     root: Option<&'a Path>,
     /// The pane it is read in.
@@ -289,6 +293,7 @@ impl<'a> Reader<'a> {
             Setting {
                 color: Some(if self.muted { theme::fg_muted() } else { color }),
                 centered: self.centered,
+                apart: Some(self.apart),
                 ..prose.setting()
             },
             move |url| open_link(dir, pane, url),
@@ -412,6 +417,7 @@ impl<'a> Reader<'a> {
         let inner = Reader {
             centered: false,
             depth: self.depth + 1,
+            apart: LIST_SPACING,
             ..*self
         };
         let marker_w = marker_width(TEXT, start.map(|s| s + bullets.len() as u64));
@@ -634,6 +640,7 @@ impl<'a> markdown::Viewer<'a, Message> for Reader<'a> {
         let inner = Reader {
             muted: true,
             centered: false,
+            apart: GAP,
             ..*self
         };
         row![
