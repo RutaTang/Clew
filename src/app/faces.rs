@@ -54,15 +54,42 @@ pub enum Face {
 }
 
 /// What the lists that name authors hold, as far as it says whether they
-/// changed: the authors are gathered again only when it does.
+/// changed: the authors are gathered again only when it does. A number
+/// made of every commit listed, in its order ([`fold_in`]). How many
+/// there are, with when the list was asked for, said the same of a page
+/// read anew from its top — another search's hundred, the hundred after a
+/// pull — as of the page it took the place of, and its authors were never
+/// met: their initials stood where their pictures should.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Listed {
-    log_generation: u64,
-    log: usize,
-    margin: usize,
-    margin_first: i64,
-    margin_last: i64,
-    travel: usize,
+    /// Whether any commit is listed.
+    any: bool,
+    commits: u64,
+}
+
+/// The commits `shas` names, a list of them, folded into `listed` in their
+/// order: another number when any of them is another, or in another place.
+fn fold_in<'a>(listed: &mut Listed, shas: impl Iterator<Item = &'a str>) {
+    // (Between two lists: a commit gone from one to the next tells.)
+    let mut n = listed.commits.rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15;
+    for sha in shas {
+        for letters in sha.as_bytes().chunks(8) {
+            let mut part = [0u8; 8];
+            part[..letters.len()].copy_from_slice(letters);
+            n = (n.rotate_left(5) ^ u64::from_le_bytes(part)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        listed.any = true;
+    }
+    listed.commits = n;
+}
+
+/// The commit the History view's search names by its id, read: listed over
+/// what the words find, where it is not among them.
+fn found_by_id(log: &crate::app::history::HistoryView) -> Option<&clew_protocol::CommitDetail> {
+    match &log.by_id {
+        Some((_, Ok(Some(found)))) => Some(found),
+        _ => None,
+    }
 }
 
 /// The pictures of a project's authors, by the name their commits give.
@@ -75,6 +102,13 @@ pub struct Faces {
     /// hundred before it — the ones a list shows under it, so one question
     /// answers for most of a page.
     commit_of: HashMap<String, String>,
+    /// The oldest commit of each author's listed, and the authors it is
+    /// asked about in the place of their newest: the host did not have
+    /// that one — a commit not pushed — and an older one of theirs it
+    /// may. One's own picture was no one's on a branch with work not
+    /// pushed.
+    older_of: HashMap<String, String>,
+    by_older: HashSet<String>,
     /// The authors to ask the host about, in the order they were met.
     to_ask: VecDeque<String>,
     /// Authors whose kept picture is old: it is drawn, and asked for again
@@ -88,6 +122,10 @@ pub struct Faces {
     closed: bool,
     /// The host refused, or was not reached: not asked before this.
     quiet_until: Option<Instant>,
+    /// When the hour being counted began, and the questions put in it
+    /// ([`QUESTIONS_AN_HOUR`]).
+    hour_began: Option<Instant>,
+    asked_this_hour: usize,
     /// Pictures to download, `(author, address)`, and how many are on
     /// their way.
     waiting: VecDeque<(String, String)>,
@@ -138,6 +176,14 @@ const QUESTIONS: usize = 3;
 const FLYING: usize = 4;
 /// How long the host is left alone after it refused or was not reached.
 const QUIET_FOR: Duration = Duration::from_secs(10 * 60);
+/// The most questions put to the host in an hour. It answers sixty an
+/// hour to one address with no key, a question about a repository that
+/// has moved is two ([`ask_where_moved`]), and Clew's own look for a new
+/// version asks the same host: a history of many authors, each asked
+/// about by a commit of their own, used all sixty, and was refused with
+/// everything else from this address until the hour was over.
+const QUESTIONS_AN_HOUR: usize = 24;
+const HOUR: Duration = Duration::from_secs(60 * 60);
 /// How long a kept picture is drawn before it is asked for again, and how
 /// long one no history asked for is kept.
 const FRESH_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -186,6 +232,9 @@ pub enum Verdict {
     Refused,
 }
 
+/// What the host said to one question: its answer's status, and its body.
+pub(crate) type Said = (u16, Vec<u8>);
+
 /// Why a question to the host had no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -233,14 +282,32 @@ impl App {
             self.meet_authors(&home);
         }
         let faces = &mut self.proj.faces;
-        if faces.looking || faces.to_ask.is_empty() || !faces.may_ask(Instant::now()) {
+        let now = Instant::now();
+        if faces.looking || faces.to_ask.is_empty() || !faces.may_ask(now) {
+            return None;
+        }
+        // As many questions as this asking may put, counted before it
+        // does: past the hour's, the rest wait for the next.
+        if faces
+            .hour_began
+            .is_none_or(|began| now.duration_since(began) >= HOUR)
+        {
+            faces.hour_began = Some(now);
+            faces.asked_this_hour = 0;
+        }
+        let questions = QUESTIONS + usize::from(!faces.newest_asked);
+        if faces.asked_this_hour + questions > QUESTIONS_AN_HOUR {
             return None;
         }
         let mut about = Vec::new();
         while about.len() < ASKED_AT_ONCE
             && let Some(author) = faces.to_ask.pop_front()
         {
-            let Some(commit) = faces.commit_of.get(&author).cloned() else {
+            let of = match faces.by_older.contains(&author) {
+                true => &faces.older_of,
+                false => &faces.commit_of,
+            };
+            let Some(commit) = of.get(&author).cloned() else {
                 continue;
             };
             if let Some(face @ Face::Wanted) = faces.known.get_mut(&author) {
@@ -252,6 +319,7 @@ impl App {
             return None;
         }
         faces.looking = true;
+        faces.asked_this_hour += questions;
         let newest = !faces.newest_asked;
         let stamp = self.stamp();
         Some(Task::perform(
@@ -272,21 +340,23 @@ impl App {
             Some((_, Some(Ok(commits)))) => commits.as_slice(),
             _ => &[],
         };
-        Listed {
-            log_generation: if log.commits.is_empty() {
-                0
-            } else {
-                log.generation
-            },
-            log: log.commits.len(),
-            margin: margin.len(),
-            margin_first: margin.first().map_or(0, |c| c.time),
-            margin_last: margin.last().map_or(0, |c| c.time),
-            travel: self
-                .proj
-                .time_travel
-                .as_ref()
-                .map_or(0, |travel| travel.commits.len()),
+        let travel = self
+            .proj
+            .time_travel
+            .as_ref()
+            .map_or(&[][..], |travel| travel.commits.as_slice());
+        let mut listed = Listed::default();
+        fold_in(&mut listed, log.commits.iter().map(|c| c.sha.as_str()));
+        fold_in(
+            &mut listed,
+            found_by_id(log).into_iter().map(|c| c.sha.as_str()),
+        );
+        fold_in(&mut listed, margin.iter().map(|c| c.sha.as_str()));
+        fold_in(&mut listed, travel.iter().map(|c| c.sha.as_str()));
+        // (Nothing listed is nothing, whatever the lists fold to.)
+        match listed.any {
+            true => listed,
+            false => Listed::default(),
         }
     }
 
@@ -303,11 +373,19 @@ impl App {
             .time_travel
             .as_ref()
             .map_or(&[][..], |travel| travel.commits.as_slice());
+        // (With the commit a search found by its id: its row is drawn as
+        // the others are, and its author had an initial alone.)
+        let found = found_by_id(&proj.git_log);
         let named = proj
             .git_log
             .commits
             .iter()
             .map(|c| (c.author.as_str(), c.sha.as_str(), c.time))
+            .chain(
+                found
+                    .into_iter()
+                    .map(|c| (c.author.as_str(), c.sha.as_str(), c.time)),
+            )
             .chain(
                 margin
                     .iter()
@@ -316,6 +394,7 @@ impl App {
             );
         let faces = &mut proj.faces;
         let mut newest: HashMap<&str, i64> = HashMap::new();
+        let mut oldest: HashMap<&str, i64> = HashMap::new();
         for (author, sha, time) in named {
             if author.is_empty() || !clew_core::git::is_hex_sha(sha) {
                 continue;
@@ -324,6 +403,11 @@ impl App {
             if newer {
                 newest.insert(author, time);
                 faces.commit_of.insert(author.to_string(), sha.to_string());
+            }
+            let older = oldest.get(author).is_none_or(|&known| time < known);
+            if older {
+                oldest.insert(author, time);
+                faces.older_of.insert(author.to_string(), sha.to_string());
             }
             if faces.known.contains_key(author) {
                 continue;
@@ -368,8 +452,27 @@ impl App {
             let renewing = faces.renewing.remove(&author);
             match answer {
                 Answer::At(address) => faces.waiting.push_back((author, address)),
-                Answer::Nobody | Answer::Unknown => {
+                Answer::Nobody => {
                     faces.known.insert(author, Face::Nobody);
+                }
+                // The host does not have the commit asked about — one not
+                // pushed: an older one of theirs is asked about, once,
+                // where the lists have one. Past that they are no one's
+                // this run — but an old picture stays as it is: it went
+                // for an initial, and was old again the next run.
+                Answer::Unknown => {
+                    let older = faces.older_of.get(&author);
+                    let another = older.is_some() && older != faces.commit_of.get(&author);
+                    if another && faces.by_older.insert(author.clone()) {
+                        if renewing {
+                            faces.renewing.insert(author.clone());
+                        } else {
+                            faces.known.insert(author.clone(), Face::Wanted);
+                        }
+                        faces.to_ask.push_back(author);
+                    } else if !renewing {
+                        faces.known.insert(author, Face::Nobody);
+                    }
                 }
                 // An old picture stays as it is; one never had is asked
                 // for again when the host may be, and is no one's where
@@ -676,6 +779,46 @@ fn ask_host(address: &str) -> Result<Vec<u8>, Refusal> {
 /// Ask GitHub at `address`, with no name and no key: its answer's body, or
 /// why there was none.
 pub(crate) fn ask_github(address: &str) -> Result<Vec<u8>, Refusal> {
+    ask_where_moved(address, &mut ask_once)
+}
+
+/// Ask through `once` (an address: its answer's status and body), and once
+/// more where the answer is that the repository has moved. A repository
+/// renamed, or given to another owner, is still fetched by the name its
+/// checkout has for it; GitHub's API answers that name with where the
+/// repository is now, and follows nothing itself. Taken for a refusal, it
+/// was asked again every ten minutes and no picture ever came.
+pub(crate) fn ask_where_moved(
+    address: &str,
+    once: &mut dyn FnMut(&str) -> Result<Said, Refusal>,
+) -> Result<Vec<u8>, Refusal> {
+    let (status, body) = once(address)?;
+    let moved = match status {
+        200 => return Ok(body),
+        301 | 302 | 307 | 308 => moved_to(&body),
+        _ => None,
+    };
+    let Some(moved) = moved else {
+        return Err(Refusal::Status(status));
+    };
+    match once(&moved)? {
+        (200, body) => Ok(body),
+        (status, _) => Err(Refusal::Status(status)),
+    }
+}
+
+/// Where GitHub's answer `body` says the repository asked about is now —
+/// and `None` for anywhere that is not a repository on its own API: the
+/// answer is the host's, and no question goes wherever it says.
+fn moved_to(body: &[u8]) -> Option<String> {
+    let said: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let address = said.get("url")?.as_str()?;
+    let (host, path) = clew_core::net::https_host_path(address)?;
+    (host == "api.github.com" && path.starts_with("/repositories/")).then(|| address.to_string())
+}
+
+/// One question to GitHub at `address`: its answer's status and body.
+fn ask_once(address: &str) -> Result<Said, Refusal> {
     let reply = clew_core::net::ask(
         address,
         &[
@@ -690,10 +833,7 @@ pub(crate) fn ask_github(address: &str) -> Result<Vec<u8>, Refusal> {
         &|| false,
     )
     .map_err(|_| Refusal::Unreached)?;
-    match reply.status {
-        200 => Ok(reply.body),
-        status => Err(Refusal::Status(status)),
-    }
+    Ok((reply.status, reply.body))
 }
 
 /// No host is asked while testing, but by a test run by hand
@@ -1055,6 +1195,59 @@ pub(crate) mod tests {
                 newest_asked: true,
             }
         );
+    }
+
+    /// A repository that has moved is asked about where GitHub says it is
+    /// now, once, and nowhere else: a second move is a refusal, and so is
+    /// an answer that names another host or no repository.
+    #[test]
+    fn a_repository_that_has_moved_is_asked_about_where_it_is() {
+        let old = "https://api.github.com/repos/ada/engine/commits?per_page=100";
+        let now = "https://api.github.com/repositories/42/commits?per_page=100";
+        let moved = |to: &str| {
+            serde_json::json!({ "message": "Moved Permanently", "url": to })
+                .to_string()
+                .into_bytes()
+        };
+        let mut asked = Vec::new();
+        let answer = ask_where_moved(old, &mut |address| {
+            asked.push(address.to_string());
+            Ok(match address == old {
+                true => (301, moved(now)),
+                false => (200, b"[]".to_vec()),
+            })
+        });
+        assert_eq!(answer, Ok(b"[]".to_vec()));
+        assert_eq!(asked, [old, now]);
+
+        // Moved again where it was said to be: not followed further.
+        let mut asked = 0;
+        let answer = ask_where_moved(old, &mut |_| {
+            asked += 1;
+            Ok((301, moved(now)))
+        });
+        assert_eq!((answer, asked), (Err(Refusal::Status(301)), 2));
+
+        // Anywhere else, and what names no repository: not asked at all.
+        for to in [
+            "https://example.com/repositories/42/commits",
+            "http://api.github.com/repositories/42/commits",
+            "https://api.github.com.example.com/repositories/42/commits",
+            "https://api.github.com/user",
+            "",
+        ] {
+            let mut asked = 0;
+            let answer = ask_where_moved(old, &mut |_| {
+                asked += 1;
+                Ok((301, moved(to)))
+            });
+            assert_eq!((answer, asked), (Err(Refusal::Status(301)), 1), "{to}");
+        }
+        // Any other answer is what it was; a host not reached is that.
+        let answer = ask_where_moved(old, &mut |_| Ok((403, Vec::new())));
+        assert_eq!(answer, Err(Refusal::Status(403)));
+        let answer = ask_where_moved(old, &mut |_| Err(Refusal::Unreached));
+        assert_eq!(answer, Err(Refusal::Unreached));
     }
 
     /// A picture is downloaded only from GitHub's own pictures, over
