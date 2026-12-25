@@ -6352,8 +6352,10 @@ mod tests {
     type Answer = Box<dyn Fn(&str) -> Vec<u8> + Send>;
 
     /// A loopback server answering one connection after another, each with
-    /// what its `answer` makes of the request's head; the heads come back,
-    /// in order, as they are answered.
+    /// what its `answer` makes of the request's head; the heads come back
+    /// in order. Each is recorded before its answer is written, so whoever
+    /// holds the answers holds every head too: recorded after, the last one
+    /// could still be on its way when the caller counted them.
     fn serve_each(answers: Vec<Answer>) -> (String, std::sync::mpsc::Receiver<String>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -6364,8 +6366,9 @@ mod tests {
                     return;
                 };
                 let request = crate::testutil::read_http(&mut stream);
-                let _ = stream.write_all(&answer(&request.head));
+                let bytes = answer(&request.head);
                 let _ = tx.send(request.head);
+                let _ = stream.write_all(&bytes);
             }
         });
         (format!("http://{addr}/model"), rx)

@@ -308,6 +308,9 @@ mod tests {
                 };
                 let request = read_http(&mut stream);
                 let (status, body) = answer(&request.head, &request.body);
+                // Told before it is answered: whoever holds the answer can
+                // count the requests on the spot.
+                let _ = tx.send(request.head);
                 let _ = stream.write_all(
                     format!(
                         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -315,7 +318,6 @@ mod tests {
                     )
                     .as_bytes(),
                 );
-                let _ = tx.send(request.head);
             }
         });
         rx
