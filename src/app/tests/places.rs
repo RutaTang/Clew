@@ -122,3 +122,96 @@ fn a_place_is_kept_in_lines_not_points() {
         "{down}"
     );
 }
+
+/// The caret is kept by its column on screen, where a tab is four: in a line
+/// indented with tabs it is on the letter it was on — it was moved left, to
+/// as many columns as the line has letters.
+#[test]
+fn a_caret_past_tabs_is_on_the_letter_it_was_on() {
+    let code: String = (0..400)
+        .map(|i| format!("\t\treturn total_of_{i};\n"))
+        .collect();
+    let files = [("long_a.go", code.as_str()), ("long_b.go", code.as_str())];
+    let mut app = scanned_app_with("places-tabs", &files);
+    open_synchronously(&mut app, "long_a.go", None);
+    let v = app.active_viewer().unwrap();
+    let letters = v.source_line(77).unwrap().chars().count();
+    let columns = v.line_len(77);
+    assert!(columns > letters, "{columns} {letters}");
+    // On the line's last letter.
+    read_to(&mut app, 500.0, 0.0, (77, columns - 1));
+    open_synchronously(&mut app, "long_b.go", None);
+    open_synchronously(&mut app, "long_a.go", None);
+    assert_eq!(read_at(&app), (500.0, 0.0, Some((77, columns - 1))));
+}
+
+/// A load no open of the reader's started — a file read again, an open held
+/// back and carried out since — says nothing of the trail: what the last
+/// open said of it (Back, to another file) is not taken for its own, and
+/// its file, asked for with no line, is where it was left.
+#[test]
+fn a_load_no_open_started_says_nothing_of_the_trail() {
+    let code = long_code();
+    let files = [
+        ("long_a.rs", code.as_str()),
+        ("long_b.rs", code.as_str()),
+        ("long_c.rs", code.as_str()),
+    ];
+    let mut app = scanned_app_with("places-own-load", &files);
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    // Left at the stop of its line 300, read further down.
+    open_synchronously(&mut app, "long_a.rs", Some(300));
+    read_to(&mut app, 1_234.0, 0.0, (299, 0));
+    open_synchronously(&mut app, "long_b.rs", None);
+    open_synchronously(&mut app, "long_c.rs", None);
+    // Back, to the second: the trail's own.
+    let _ = app.update(Message::Reading(crate::ReadingMsg::GoBack));
+    land_active_load(&mut app, root.join("long_b.rs"), None);
+    assert_eq!(app.active_viewer().unwrap().rel, "long_b.rs");
+
+    let pane = app.proj.active;
+    let _ = app.load_into(pane, root.join("long_a.rs"), None);
+    land_active_load(&mut app, root.join("long_a.rs"), None);
+    assert_eq!(read_at(&app), (1_234.0, 0.0, Some((299, 0))));
+}
+
+/// Each pane's load answers to the open that started it: Back in one pane,
+/// its file still on its way as a file is asked for in the other, shows that
+/// file as it was left at the stop gone back to — it took the other open's
+/// word of the trail, and jumped to the stop's line.
+#[test]
+fn two_panes_loads_each_answer_to_their_own_open() {
+    let code = long_code();
+    let files = [
+        ("long_a.rs", code.as_str()),
+        ("long_b.rs", code.as_str()),
+        ("long_c.rs", code.as_str()),
+    ];
+    let mut app = scanned_app_with("places-two-panes", &files);
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    open_synchronously(&mut app, "long_a.rs", Some(300));
+    read_to(&mut app, 1_234.0, 0.0, (299, 0));
+    open_synchronously(&mut app, "long_b.rs", None);
+    // A second pane, the one read from now on.
+    let _ = app.update(Message::Editor(EditorMsg::ToggleSplit));
+    assert_eq!(app.proj.active, 1);
+    // Back there: the first file is on its way to it.
+    let _ = app.update(Message::Reading(crate::ReadingMsg::GoBack));
+    assert!(app.proj.link.pane_pending[1].is_some());
+    // Meanwhile, in the first pane, another file is asked for by its row.
+    app.proj.active = 0;
+    let _ = app.update(Message::Editor(EditorMsg::OpenRel {
+        rel: "long_c.rs".into(),
+        line: None,
+    }));
+    assert!(app.proj.link.pane_pending[0].is_some());
+
+    app.proj.active = 1;
+    land_active_load(&mut app, root.join("long_a.rs"), Some(300));
+    let v = app.proj.panes[1].as_ref().unwrap();
+    assert_eq!(v.rel, "long_a.rs");
+    assert_eq!((v.scroll_y, v.caret), (1_234.0, Some((299, 0))));
+    app.proj.active = 0;
+    land_active_load(&mut app, root.join("long_c.rs"), None);
+    assert_eq!(app.proj.panes[0].as_ref().unwrap().rel, "long_c.rs");
+}

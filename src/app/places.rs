@@ -41,8 +41,9 @@ pub struct Left {
     read: Option<usize>,
 }
 
-/// What an open says of the trail (`App::open_file`), kept until its file
-/// is shown.
+/// What an open says of the trail (`App::open_file`), kept for its pane
+/// until its file is shown there. A load that no open started
+/// (`App::load_into`) says that the trail did not ask.
 #[derive(Debug, Clone, Default)]
 pub struct Leaving {
     /// The trail's stop the reader was at as the open was asked for.
@@ -95,7 +96,9 @@ impl Left {
         let last = v.line_count().saturating_sub(1);
         let within = |(line, col): (usize, usize)| {
             let line = line.min(last);
-            let most = v.source_line(line).map_or(0, |text| text.chars().count());
+            // (A column is one on screen, where a tab is four: limited to
+            // the letters the line has, a caret past tabs moved left.)
+            let most = v.line_len(line);
             (line, col.min(most))
         };
         v.caret = self.caret.map(within);
@@ -162,7 +165,11 @@ impl App {
     /// [`Self::keep_place`] as an open's file takes the pane: the stop is
     /// the one that open left ([`Leaving`]).
     pub(crate) fn keep_place_for(&mut self, pane: usize, incoming: &Path) {
-        let stop = self.proj.leaving.stop.clone();
+        let stop = self
+            .proj
+            .leaving
+            .get(pane)
+            .and_then(|open| open.stop.clone());
         self.keep_place(pane, Some(incoming), stop.as_ref());
     }
 
@@ -179,7 +186,11 @@ impl App {
         // A heading of it (`named`), a name on the line, or the view's
         // middle, is asked for.
         let placed = named || self.proj.landing.is_some() || self.proj.centred.is_some();
-        let by_trail = self.proj.leaving.by_trail;
+        let by_trail = self
+            .proj
+            .leaving
+            .get(pane)
+            .is_some_and(|open| open.by_trail);
         let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) else {
             return false;
         };

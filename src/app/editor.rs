@@ -157,10 +157,10 @@ impl App {
             // returns to the line jumped from, not to where the file opened.
             self.settle_visit();
         }
-        // What this open says of the trail, for when its file is shown: the
-        // stop the reader leaves, and whether the trail itself goes from it
-        // (`app::places`).
-        self.proj.leaving = match by_trail {
+        // What this open says of the trail, for when its file is shown in
+        // its pane: the stop the reader leaves, and whether the trail itself
+        // goes from it (`app::places`).
+        self.proj.leaving[pane] = match by_trail {
             Some(stop) => crate::app::places::Leaving {
                 stop,
                 by_trail: true,
@@ -427,17 +427,33 @@ impl App {
             return self.follow_caret(scroll);
         }
         self.proj.heading_next = heading;
-        self.load_into(pane, abs, line)
+        self.load_for_open(pane, abs, line)
     }
 
     /// Load `abs` into `pane`, to show it at `line`: the pane's one pending
-    /// open from now on, superseding any earlier one.
+    /// open from now on, superseding any earlier one. For a load that no
+    /// open of the reader's starts — an open held back and carried out, a
+    /// file read again, a run's document: the trail did not ask for it,
+    /// whatever the last open in this pane said of the trail
+    /// (`app::places`).
     pub(crate) fn load_into(
         &mut self,
         pane: usize,
         abs: PathBuf,
         line: Option<usize>,
     ) -> Task<Message> {
+        if let Some(open) = self.proj.leaving.get_mut(pane) {
+            *open = crate::app::places::Leaving {
+                stop: self.proj.history.current_loc().cloned(),
+                by_trail: false,
+            };
+        }
+        self.load_for_open(pane, abs, line)
+    }
+
+    /// [`Self::load_into`] for the open that `open_file` has just told the
+    /// pane of.
+    fn load_for_open(&mut self, pane: usize, abs: PathBuf, line: Option<usize>) -> Task<Message> {
         let rel = self.rel_of(&abs);
         // A go-to-def target outside the project (a dependency or stdlib source
         // the LSP resolved) would be refused by the server, whose ReadFile
