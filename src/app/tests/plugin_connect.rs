@@ -40,10 +40,12 @@ fn serve_here() -> (std::sync::mpsc::Receiver<String>, String) {
             };
             let long = body.len();
             let answer = format!("HTTP/1.1 {status}\r\nContent-Length: {long}\r\n\r\n{body}");
-            let _ = conn.write_all(answer.as_bytes());
+            // Told before it is answered: whoever holds the answer can count
+            // the requests on the spot.
             if asked.send(head).is_err() {
                 return;
             }
+            let _ = conn.write_all(answer.as_bytes());
         }
     });
     (heads, here)
