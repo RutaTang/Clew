@@ -2089,7 +2089,8 @@ mod tests {
         assert_eq!(out.stdout, b"out\n");
         assert_eq!(out.stderr, b"err\n");
 
-        let mut cmd = std::process::Command::new("/bin/sh");
+        // (Its `sleep` found whatever `PATH` another test has in place.)
+        let mut cmd = crate::testutil::command("sh");
         cmd.args(["-c", "sleep 30"]);
         let started = Instant::now();
         let err = run_bounded(cmd, Duration::from_millis(200)).unwrap_err();

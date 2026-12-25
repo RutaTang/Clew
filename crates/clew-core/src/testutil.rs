@@ -170,9 +170,16 @@ pub struct EnvVars {
 impl EnvVars {
     /// Take the env lock; change nothing yet.
     pub fn new() -> EnvVars {
+        let env = crate::env_lock();
+        // The `PATH` Clew gives its children is worked out once for the
+        // process, at the first that asks (`linerpc::spawn_path`): here,
+        // before anything is changed, and not under some test's folder
+        // of stand-ins — where every git the tests after it ran through
+        // Clew's own runner would have been looked for.
+        let _ = crate::linerpc::spawn_path();
         EnvVars {
             saved: Vec::new(),
-            _env: crate::env_lock(),
+            _env: env,
         }
     }
 
@@ -280,6 +287,27 @@ pub fn tool(name: &str) -> PathBuf {
     original_path()
         .and_then(|path| crate::lsp::store::find_in_unresolved(path, name))
         .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// The `PATH` this process was started with ([`original_path`]): what a
+/// test gives a child whose own children are to be found on it.
+pub fn started_path() -> OsString {
+    original_path().cloned().unwrap_or_default()
+}
+
+/// The machine's own program `name`, for a test to start: found as [`tool`]
+/// finds it, and given the `PATH` this process was started with. What it
+/// starts by name in its turn — a script's `sleep`, git's own programs, a
+/// filter a repository names — is looked up on the `PATH` it inherits, and a
+/// test running beside one that had swapped `PATH` for a folder of its own
+/// stand-ins ([`EnvVars`]) had "sleep: command not found" from a shell it
+/// had started by its full path.
+pub fn command(name: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(tool(name));
+    if let Some(path) = original_path() {
+        cmd.env("PATH", path);
+    }
+    cmd
 }
 
 impl Drop for EnvVars {

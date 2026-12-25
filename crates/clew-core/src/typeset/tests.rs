@@ -576,7 +576,10 @@ exit 12"#,
 
 /// With no latexmk, the compiler runs again for its references, and the
 /// bibliography's program between — the reader's own arguments before the
-/// file, which is the last TeX reads.
+/// file, which is the last TeX reads. (The stand-in counts its runs with
+/// the shell alone: a `grep` is looked up on the `PATH` in place, which
+/// is another test's folder at times, and a count that came out empty
+/// asked for one run fewer.)
 #[cfg(unix)]
 #[test]
 fn with_no_latexmk_the_compiler_runs_as_often_as_it_must() {
@@ -603,7 +606,9 @@ main) printf '%s\n' '\bibdata{refs}' > main.aux ;;
 esac
 echo "LaTeX Warning: Citation 'a' on page 1 undefined on input line 2."
 echo run >> "$stem.runs"
-if [ "$(grep -c run "$stem.runs")" -lt 4 ] && [ "$stem" = main ]; then
+runs=0
+while read -r _; do runs=$((runs + 1)); done < "$stem.runs"
+if [ "$runs" -lt 4 ] && [ "$stem" = main ]; then
   echo "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right."
 fi
 echo pdf > "$stem.pdf"
