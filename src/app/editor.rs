@@ -59,6 +59,11 @@ impl App {
         // file: neither is a file. Looked up whatever the name: a namespace's
         // node (`namespace Acme.Core`) reads as though it had an extension.
         let abs = self.proj.import_graph.package_file(&abs).unwrap_or(abs);
+        // The stop the trail goes from, where this open is its own.
+        let by_trail = self.proj.trail_from_next.take();
+        // Whether a page stands over the code (the Overview, a docs page):
+        // a file under it, asked for with no line, is where it was.
+        let covered = ui::pane_cover(self).is_some();
         // A jump to a file of this machine's deleted since it was listed (a
         // tree row, a result, a citation) is said so before anything is left
         // for it: the trail took it as the place read, and the page over the
@@ -147,10 +152,25 @@ impl App {
         } else {
             Task::none()
         };
-        let saved = if push {
+        if push {
             // The visit being left is made where the reader is in it: Back
             // returns to the line jumped from, not to where the file opened.
             self.settle_visit();
+        }
+        // What this open says of the trail, for when its file is shown: the
+        // stop the reader leaves, and whether the trail itself goes from it
+        // (`app::places`).
+        self.proj.leaving = match by_trail {
+            Some(stop) => crate::app::places::Leaving {
+                stop,
+                by_trail: true,
+            },
+            None => crate::app::places::Leaving {
+                stop: self.proj.history.current_loc().cloned(),
+                by_trail: false,
+            },
+        };
+        let saved = if push {
             // Remember the symbol at the target so the trail can re-anchor to it
             // after edits shift its line (see `reanchor` in FilesRehashed).
             let label = line.and_then(|l| self.symbol_name_at(&abs, l));
@@ -169,7 +189,7 @@ impl App {
         } else {
             Task::none()
         };
-        let opened = self.open_file_at(abs.clone(), line);
+        let opened = self.open_file_at(abs.clone(), line, covered);
         // A jump into the step's own file, in its pane, supersedes the load
         // the step started with one of its own: the step waits for that one
         // instead, to record its note. Still bound to its superseded load, it
@@ -343,7 +363,7 @@ impl App {
             .map_or(0, |v| (v.viewport_h / lh) as usize)
     }
 
-    fn open_file_at(&mut self, abs: PathBuf, line: Option<usize>) -> Task<Message> {
+    fn open_file_at(&mut self, abs: PathBuf, line: Option<usize>, covered: bool) -> Task<Message> {
         // A jump lands the reader in the code view.
         self.code_focused = true;
         let landing = self.proj.landing.clone();
@@ -359,6 +379,13 @@ impl App {
             // reply would otherwise land and replace the A the user is
             // looking at). The token is what makes it a no-op on arrival.
             self.cancel_pane_load(pane);
+            // Back from under a page that covered it, with no place asked
+            // for: where it was. The panes are scrolled back there as the
+            // page goes (`sync_panes_uncovered`); it was sent to its top.
+            let named = heading.as_ref().is_some_and(|(file, _)| *file == abs);
+            if covered && line.is_none() && !named && landing.is_none() && centred.is_none() {
+                return self.follow_caret(Task::none());
+            }
             let Some(v) = self.active_viewer_mut() else {
                 return Task::none();
             };
@@ -648,6 +675,7 @@ impl App {
         // count — unless the language's highlighting is broken, which reads
         // as uncolored text and is said instead.
         self.status = open_status(&v.rel, lang_key);
+        self.keep_place_for(pane, &abs);
         self.proj.panes[pane] = Some(v);
         // The peek open over the file it replaces is of that file's symbol
         // (and an answer still on its way for it is too), as on every other
@@ -710,6 +738,18 @@ impl App {
             return self.read_data_apart();
         }
         let heading = self.proj.heading_next.take();
+        // Left for another file and back, with no place asked for: where it
+        // was read (`app::places`).
+        let shown = self.proj.panes[pane].as_ref().map(|v| v.abs.clone());
+        let named = heading
+            .as_ref()
+            .is_some_and(|(file, _)| Some(file) == shown.as_ref());
+        if self.back_where_left(pane, target, named) {
+            let (x, y) = self.proj.panes[pane]
+                .as_ref()
+                .map_or((0.0, 0.0), |v| (v.scroll_x, v.scroll_y));
+            return operation::scroll_to(ui::code_scroll_id(pane), AbsoluteOffset { x, y });
+        }
         if let Some(v) = self.proj.panes[pane].as_mut() {
             if let Some(line) = target {
                 v.make_way_for_line(line.saturating_sub(1));
@@ -1061,6 +1101,7 @@ impl App {
         // about the file that was there.
         self.invalidate_hover();
         self.forget_gutter_tip(Some(pane));
+        self.keep_place_for(pane, &abs);
         self.proj.panes[pane] = Some(v);
         // Seed the content hash so the watcher can tell real edits from noise.
         // Local projects only: a remote project's versions come from the index
@@ -1328,6 +1369,7 @@ impl App {
                     .unwrap_or(0.0)
             };
             v.scroll_y = y;
+            self.keep_place_for(pane, &abs);
             self.proj.panes[pane] = Some(v);
             let gone_to = target.filter(|_| !refresh);
             tasks.push(self.scroll_to_line(pane, AbsoluteOffset { x: 0.0, y }, gone_to));
@@ -1851,6 +1893,9 @@ impl App {
     fn close_split(&mut self, kept: usize) -> Task<Message> {
         let closed = 1 - kept;
         self.proj.split = false;
+        // Where its file was read, for when that is opened again.
+        let stop = self.proj.history.current_loc().cloned();
+        self.keep_place(closed, None, stop.as_ref());
         self.proj.panes[closed] = None;
         // A load still in flight for the closed pane must not resurrect
         // it as an invisible viewer — nor one a time-travel start there

@@ -9,6 +9,7 @@ mod outline;
 mod pages;
 #[cfg(target_os = "macos")]
 mod pdfsync;
+mod places;
 mod problems;
 mod rows;
 mod statusline;
