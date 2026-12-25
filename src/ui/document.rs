@@ -596,12 +596,19 @@ impl<'a> markdown::Viewer<'a, Message> for Reader<'a> {
         .direction(sideways_scroll())
         .style(theme::overlay_scrollbar)
         .width(Fill);
+        // (In a pane's page it is a press on the page too, which lets go
+        // of the wash on what a jump landed on.)
+        let copied = code.trim_end_matches('\n').to_string();
         let copy = super::toolbar::icon_action(
             Glyph::Copy,
             tr!("Copy"),
-            Some(Message::Content(ContentMsg::Copy(
-                code.trim_end_matches('\n').to_string(),
-            ))),
+            Some(match self.pane {
+                Some(read_in) => Message::Editor(EditorMsg::PageCopy {
+                    pane: read_in.pane,
+                    code: copied,
+                }),
+                None => Message::Content(ContentMsg::Copy(copied)),
+            }),
         );
         container(row![body, container(copy).padding(8)])
             .width(Fill)

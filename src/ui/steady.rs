@@ -18,10 +18,45 @@ thread_local! {
     static MEASURED: RefCell<HashMap<(String, u32, Font), f32>> = RefCell::new(HashMap::new());
 }
 
+/// A text cut to fit, by text, size, font and room.
+type Fitted = RefCell<HashMap<(String, u32, Font, u32), String>>;
+
 thread_local! {
     /// Texts cut to fit, by text, size, font and room: a list redrawn each
     /// frame cuts the same few paths.
-    static ELIDED: RefCell<HashMap<(String, u32, Font, u32), String>> = RefCell::new(HashMap::new());
+    static ELIDED: Fitted = RefCell::new(HashMap::new());
+    /// Texts cut at their end ([`elide_end`]) and in their middle
+    /// ([`cut_middle`]), kept the same way. Cut anew at every drawing,
+    /// a long list of files — a search's, the Docs list — measured a
+    /// trial for every letter it let go, more of them than the widths
+    /// kept hold ([`MEASURED_CAP`]): each frame set them all again.
+    static ELIDED_END: Fitted = RefCell::new(HashMap::new());
+    static CUT_MIDDLE: Fitted = RefCell::new(HashMap::new());
+}
+
+/// What `kept` has for `content` at `size` in `font` in `room`, or what
+/// `cut` makes of it, kept for the next time.
+fn kept_or(
+    kept: &'static std::thread::LocalKey<Fitted>,
+    content: &str,
+    size: f32,
+    font: Font,
+    room: f32,
+    cut: impl FnOnce() -> String,
+) -> String {
+    let key = (content.to_string(), size.to_bits(), font, room.to_bits());
+    if let Some(cut) = kept.with(|m| m.borrow().get(&key).cloned()) {
+        return cut;
+    }
+    let cut = cut();
+    kept.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= MEASURED_CAP {
+            m.clear();
+        }
+        m.insert(key, cut.clone());
+    });
+    cut
 }
 
 /// `content` cut from its start to fit `room` wide at `size` in `font`: an
@@ -63,12 +98,14 @@ pub(crate) fn elide_end(content: &str, size: f32, font: Font, room: f32) -> Stri
     if width_of(content, size, font) <= room {
         return content.to_string();
     }
-    let mut cut: Vec<usize> = content.char_indices().map(|(i, _)| i).collect();
-    cut.reverse();
-    cut.into_iter()
-        .map(|at| format!("{}…", content[..at].trim_end()))
-        .find(|s| width_of(s, size, font) <= room)
-        .unwrap_or_else(|| "…".to_string())
+    kept_or(&ELIDED_END, content, size, font, room, || {
+        let mut cut: Vec<usize> = content.char_indices().map(|(i, _)| i).collect();
+        cut.reverse();
+        cut.into_iter()
+            .map(|at| format!("{}…", content[..at].trim_end()))
+            .find(|s| width_of(s, size, font) <= room)
+            .unwrap_or_else(|| "…".to_string())
+    })
 }
 
 /// How many widths [`width_of`] keeps before it forgets them all: more
@@ -151,6 +188,8 @@ pub(crate) fn width_of(content: &str, size: f32, font: Font) -> f32 {
         wrapping: core_text::Wrapping::None,
     });
     let width = paragraph.min_bounds().width.ceil();
+    #[cfg(test)]
+    SET.with(|set| set.set(set.get() + 1));
     MEASURED.with(|m| {
         let mut m = m.borrow_mut();
         if m.len() >= MEASURED_CAP {
@@ -159,6 +198,13 @@ pub(crate) fn width_of(content: &str, size: f32, font: Font) -> f32 {
         m.insert(key, width);
     });
     width
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many texts [`width_of`] has set to measure them, on this
+    /// thread.
+    static SET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The widest of `contents` at `size` in `font`.
@@ -195,26 +241,28 @@ pub(crate) fn cut_middle(content: &str, room: f32, size: f32) -> String {
     if width_of(content, size, font) <= room {
         return content.to_string();
     }
-    let chars: Vec<char> = content.chars().collect();
-    let with = |n: usize| {
-        let head = n.div_ceil(2);
-        let tail = n / 2;
-        let mut cut: String = chars[..head].iter().collect();
-        cut.push('…');
-        cut.extend(&chars[chars.len() - tail..]);
-        cut
-    };
-    // The most characters that, with the ellipsis, still fit.
-    let (mut lo, mut hi) = (0usize, chars.len().saturating_sub(1));
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if width_of(&with(mid), size, font) <= room {
-            lo = mid;
-        } else {
-            hi = mid - 1;
+    kept_or(&CUT_MIDDLE, content, size, font, room, || {
+        let chars: Vec<char> = content.chars().collect();
+        let with = |n: usize| {
+            let head = n.div_ceil(2);
+            let tail = n / 2;
+            let mut cut: String = chars[..head].iter().collect();
+            cut.push('…');
+            cut.extend(&chars[chars.len() - tail..]);
+            cut
+        };
+        // The most characters that, with the ellipsis, still fit.
+        let (mut lo, mut hi) = (0usize, chars.len().saturating_sub(1));
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if width_of(&with(mid), size, font) <= room {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
         }
-    }
-    with(lo)
+        with(lo)
+    })
 }
 
 /// `content` as it fits in `room` at `size` in `font`: whole, or cut short
@@ -399,5 +447,37 @@ mod tests {
         assert!(width_of(&cut_short, 12.0, ui) <= room, "{cut_short}");
         assert!(long.starts_with(cut_short.trim_end_matches('…')));
         assert_eq!(cut("ready", room, 12.0, ui), "ready");
+    }
+
+    /// A name cut at its end and a folder cut in its middle are cut
+    /// once: asked for again — the next frame's drawing of the same row
+    /// — nothing is measured but the whole text, even with every width
+    /// forgotten in between, as a long list makes them be.
+    #[test]
+    fn a_text_cut_to_fit_is_cut_once() {
+        let ui = crate::fonts::UI;
+        crate::fonts::load();
+        let name = "a_rather_long_file_name_that_does_not_fit_its_row.rs";
+        let folder = "crates/somewhere/deep/inside/the/project/and/deeper/still";
+        let room = width_of("a_rather_long_file", 13.0, ui);
+        let set_by = |cut: &dyn Fn() -> String| {
+            MEASURED.with(|m| m.borrow_mut().clear());
+            let before = SET.with(|set| set.get());
+            let cut = cut();
+            (cut, SET.with(|set| set.get()) - before)
+        };
+        let at_end = || elide_end(name, 13.0, ui, room);
+        let (first, _) = set_by(&at_end);
+        assert!(first.ends_with('…') && width_of(&first, 13.0, ui) <= room);
+        assert!(name.starts_with(first.trim_end_matches('…')), "{first}");
+        let (again, set) = set_by(&at_end);
+        assert_eq!((again, set), (first, 1), "cut at its end again");
+
+        let in_middle = || cut_middle(folder, room, 11.0);
+        let (first, _) = set_by(&in_middle);
+        assert!(first.contains('…') && width_of(&first, 11.0, ui) <= room);
+        assert!(first.starts_with("crates/") && first.ends_with("still"));
+        let (again, set) = set_by(&in_middle);
+        assert_eq!((again, set), (first, 1), "cut in its middle again");
     }
 }

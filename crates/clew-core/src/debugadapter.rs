@@ -744,10 +744,20 @@ const COMMAND_LINE_TOOLS_LLDB_DAP: &str = "/Library/Developer/CommandLineTools/u
 /// environment that names its developer directory (`DEVELOPER_DIR`) has
 /// chosen: that one's alone is taken, as Apple's own tools take it.
 fn apples_debuggers() -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = xcrun_find("lldb-dap").into_iter().collect();
-    let chosen = std::env::var_os("DEVELOPER_DIR").is_some_and(|dir| !dir.is_empty());
+    apples_debuggers_in(std::env::var_os("DEVELOPER_DIR"))
+}
+
+/// [`apples_debuggers`], the environment's developer directory given: a
+/// test names one without setting it for the whole process, where git,
+/// python3 and the linker — Apple's stand-ins, each asking `xcrun` — of
+/// every test running beside it had it too, and failed.
+fn apples_debuggers_in(developer_dir: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let chosen = developer_dir.filter(|dir| !dir.is_empty());
+    let mut found: Vec<PathBuf> = xcrun_find("lldb-dap", chosen.as_deref())
+        .into_iter()
+        .collect();
     let tools = PathBuf::from(COMMAND_LINE_TOOLS_LLDB_DAP);
-    if cfg!(target_os = "macos") && !chosen && tools.is_file() && !found.contains(&tools) {
+    if cfg!(target_os = "macos") && chosen.is_none() && tools.is_file() && !found.contains(&tools) {
         found.push(tools);
     }
     found
@@ -2686,14 +2696,18 @@ fn install_js_debug(cancel: &AtomicBool) -> Result<PathBuf, String> {
 }
 
 /// Locate a tool in the active Xcode toolchain via `xcrun -f`, by absolute
-/// path: a bare `xcrun` was looked up on the inherited PATH.
-fn xcrun_find(tool: &str) -> Option<PathBuf> {
+/// path: a bare `xcrun` was looked up on the inherited PATH. In
+/// `developer_dir` where one is given, as the environment's is taken.
+fn xcrun_find(tool: &str, developer_dir: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     const XCRUN: &str = "/usr/bin/xcrun";
     if !cfg!(target_os = "macos") || !Path::new(XCRUN).is_file() {
         return None;
     }
     let mut cmd = crate::spawn::command(XCRUN);
     cmd.args(["-f", tool]).current_dir("/");
+    if let Some(dir) = developer_dir {
+        cmd.env("DEVELOPER_DIR", dir);
+    }
     let out = store::run_bounded(cmd, XCRUN_TIMEOUT).ok()?;
     if !out.status.success() {
         return None;
@@ -5012,8 +5026,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn a_named_developer_directory_is_the_only_one_asked() {
         let dir = TempDir::new("debug-developer-dir");
-        let _env = EnvVars::new().set("DEVELOPER_DIR", dir.path().as_os_str());
-        assert_eq!(apples_debuggers(), Vec::<PathBuf>::new());
+        let named = Some(dir.path().as_os_str().to_os_string());
+        assert_eq!(apples_debuggers_in(named), Vec::<PathBuf>::new());
     }
 
     /// On a Mac with Apple's debuggers, the one a native program is debugged

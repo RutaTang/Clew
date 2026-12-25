@@ -2306,7 +2306,9 @@ pub(crate) fn file_named<'a>(rel: &str, room: f32, gap: f32) -> iced::widget::Ro
 /// [`file_named`] names one, with how many matches it has at its end, a
 /// bare number. It opens the file at its first match. The file was its
 /// whole path in small grey print, dimmer than the lines under it and cut
-/// off at the panel's edge before its name.
+/// off at the panel's edge before its name. Said by its name, and not one
+/// of the results counted under it: counted, "the second result" was the
+/// first, and every one after a file one further off.
 fn search_file_row(app: &App, first: usize, count: usize, row_w: f32) -> Element<'_, Message> {
     let hit = &app.proj.search.hits[first];
     let matches = super::docs_stats::fmt_thousands(count);
@@ -2336,7 +2338,7 @@ fn search_file_row(app: &App, first: usize, count: usize, row_w: f32) -> Element
         bottom: 4.0,
         left: SIDE_TEXT_X - SIDE_PAD,
     })
-    .on_press(super::heard::row(
+    .on_press(super::heard::said_with(
         || hit.rel.to_string(),
         Message::Editor(EditorMsg::OpenHit {
             abs: hit.abs.clone(),

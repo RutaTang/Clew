@@ -611,13 +611,22 @@ pub(crate) fn docs_page<'a>(app: &'a App, page: &'a crate::DocPage) -> Element<'
         // Its kind after its name, on the chip the Glossary and Go to
         // Symbol say a kind on: in the kind's colour, where the accent
         // said a link. It stood before the name, a small word in the
-        // code's letters, the one place a name was not first.
+        // code's letters, the one place a name was not first. Under a
+        // name that fills its line: there it had no room left, and was
+        // drawn past the page's edge — as the name was, one of no words
+        // to break at (a theorem's, with what it is in before it), which
+        // now goes on to the next line.
         let title = row![
-            text(e.name.clone()).size(title_size).color(theme::fg()),
+            text(e.name.clone())
+                .size(title_size)
+                .color(theme::fg())
+                .wrapping(Wrapping::WordOrGlyph),
             super::chrome::kind_chip(kind_badge(&e.kind), &e.kind),
         ]
         .spacing(10)
-        .align_y(iced::Center);
+        .align_y(iced::Center)
+        .wrap()
+        .vertical_spacing(4);
 
         // On the page's left edge, as its title and its doc are: inside a
         // box of the editor's colour — the page's own, so no box was seen —

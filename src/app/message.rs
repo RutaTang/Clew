@@ -731,6 +731,12 @@ pub enum EditorMsg {
         pane: usize,
         url: String,
     },
+    /// The Copy of a code block pressed in `pane`'s page: `code` is
+    /// copied, as `ContentMsg::Copy` copies it.
+    PageCopy {
+        pane: usize,
+        code: String,
+    },
 }
 
 /// The Cmd-hover peek and the right-click context menu.
@@ -3138,7 +3144,8 @@ impl EditorMsg {
             | EditorMsg::PageRead(..)
             | EditorMsg::PagePressed { .. }
             | EditorMsg::PageBeside(..)
-            | EditorMsg::PageLink { .. } => None,
+            | EditorMsg::PageLink { .. }
+            | EditorMsg::PageCopy { .. } => None,
         }
     }
 }

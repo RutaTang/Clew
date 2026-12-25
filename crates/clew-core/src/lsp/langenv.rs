@@ -2520,11 +2520,15 @@ mod tests {
         } else {
             &["python3"]
         };
+        // (On the `PATH` the tests were started with: read now, it is at
+        // times another test's folder of stand-ins, with no python3.)
+        let started = crate::testutil::started_path();
         let python3 = names
             .iter()
-            .find_map(|name| crate::lsp::store::find_on_path_unresolved(name))
+            .find_map(|name| crate::lsp::store::find_in_unresolved(&started, name))
             .expect("this test needs python3 on PATH");
         let built = std::process::Command::new(python3)
+            .env("PATH", &started)
             .args(["-m", "venv", "--without-pip", ".venv"])
             .current_dir(&root)
             .output()

@@ -1187,7 +1187,10 @@ mod tests {
                 &format!("{profile}\nPATH=/login/bin:/usr/bin\nexport PATH\n/bin/sh -c \"$3\""),
             )
         };
-        let leaves = login("leaves", "sleep 30 &");
+        // (Programs by their full paths: by name they are looked up on
+        // the `PATH` in place, another test's folder at times, and a
+        // shell whose `sleep` was not found did not hang.)
+        let leaves = login("leaves", "/bin/sleep 30 &");
         let started = std::time::Instant::now();
         assert_eq!(
             super::shell_path(leaves.as_os_str(), std::time::Duration::from_secs(20)),
@@ -1198,7 +1201,7 @@ mod tests {
             "waited for the job: {:?}",
             started.elapsed()
         );
-        let hangs = shell("hangs", "printf '%s' /a:/b\nsleep 30");
+        let hangs = shell("hangs", "printf '%s' /a:/b\n/bin/sleep 30");
         let started = std::time::Instant::now();
         assert_eq!(
             super::shell_path(hangs.as_os_str(), std::time::Duration::from_millis(300)),
@@ -1208,7 +1211,7 @@ mod tests {
         // One printing without end is read no further than a PATH could be.
         let endless = shell(
             "endless",
-            "yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "/usr/bin/yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         );
         // Left to it, the shell is done long before the deadline.
         let started = std::time::Instant::now();
@@ -1225,8 +1228,8 @@ mod tests {
         // it — however much of it, a job's left printing included.
         let chatty = login(
             "chatty",
-            "echo 'Welcome!'\nhead -c 200000 /dev/zero | tr '\\0' x\n\
-             printf 'no line end'\n(sleep 0.2; echo late) &\ntrap 'echo bye' EXIT",
+            "echo 'Welcome!'\n/usr/bin/head -c 200000 /dev/zero | /usr/bin/tr '\\0' x\n\
+             printf 'no line end'\n(/bin/sleep 0.2; echo late) &\ntrap 'echo bye' EXIT",
         );
         assert_eq!(
             super::shell_path(chatty.as_os_str(), std::time::Duration::from_secs(20)),

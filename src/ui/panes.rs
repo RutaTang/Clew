@@ -288,10 +288,15 @@ pub(crate) fn time_travel_banner<'a>(
         .align_y(iced::Center),
         text(crate::i18n::ago(c.time, now))
             .size(ts::SMALL)
-            .color(theme::dim()),
+            .color(theme::dim())
+            .wrapping(Wrapping::None),
     ]
     .spacing(10)
-    .align_y(iced::Center);
+    .align_y(iced::Center)
+    // (Under a name that fills the line of a narrow pane: beside it, the
+    // time had no room, and was set a letter to a line.)
+    .wrap()
+    .vertical_spacing(2);
 
     let subject = text(c.subject.clone())
         .size(ts::BODY)

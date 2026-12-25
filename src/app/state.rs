@@ -3129,9 +3129,11 @@ pub struct ProjectSession {
     /// Where each file was being read as it left its pane, for when it is
     /// shown again (`app::places`).
     pub left: HashMap<PathBuf, crate::app::places::Left>,
-    /// What the open being made says of the trail, for when its file is
-    /// shown ([`crate::app::places::Leaving`]).
-    pub leaving: crate::app::places::Leaving,
+    /// What the open each pane's load answers to says of the trail, for
+    /// when its file is shown there ([`crate::app::places::Leaving`]). One
+    /// to a pane: two loads can be on their way at once, and each took
+    /// the word of whichever open was made last.
+    pub leaving: [crate::app::places::Leaving; 2],
     /// The stop that Back, Forward or a row of the trail goes from, taken
     /// by the open it makes next (`open_file`): `Some` marks that open as
     /// the trail's own.
