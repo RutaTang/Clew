@@ -195,11 +195,14 @@ impl App {
     /// is and says so.
     fn step_trail(&mut self, step: fn(&mut History, usize) -> Option<Loc>) -> Task<Message> {
         let before = self.proj.history.clone();
+        // The stop gone from: back at it, its file is as it was left there.
+        let from = self.proj.history.current_loc().cloned();
         let rows = self.first_rows();
         let mut gone: Option<std::path::PathBuf> = None;
         while let Some(loc) = step(&mut self.proj.history, rows) {
             if !self.is_gone(&loc.path) {
                 let saved = self.save_history();
+                self.proj.trail_from_next = Some(from);
                 let opened = self.open_file(loc.path, loc.line, false);
                 // Passed over on the way: said so — the reader expected it,
                 // and landed on another file with no reason given.
@@ -1103,9 +1106,11 @@ impl App {
                     self.say_gone(&loc.path);
                     return Task::none();
                 }
+                let from = self.proj.history.current_loc().cloned();
                 match self.proj.history.goto(id) {
                     Some(loc) => {
                         let saved = self.save_history();
+                        self.proj.trail_from_next = Some(from);
                         Task::batch([saved, self.open_file(loc.path, loc.line, false)])
                     }
                     None => Task::none(),

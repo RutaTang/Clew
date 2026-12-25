@@ -29,6 +29,7 @@ mod overview_walks;
 mod palette;
 #[cfg(target_os = "macos")]
 pub(crate) mod pdfsync;
+mod places;
 // A service run here in place of a plugin's is for debug builds alone.
 #[cfg(debug_assertions)]
 mod plugin_connect;

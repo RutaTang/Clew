@@ -117,6 +117,7 @@ pub(crate) mod faces;
 pub(crate) mod onscreen;
 pub(crate) mod pages;
 pub(crate) mod pickers;
+pub(crate) mod places;
 mod semantic;
 pub(crate) mod server;
 mod settings;

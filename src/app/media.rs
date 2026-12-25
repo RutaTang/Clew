@@ -167,6 +167,7 @@ impl App {
         // about the file that was there.
         self.invalidate_hover();
         self.forget_gutter_tip(Some(pane));
+        self.keep_place_for(pane, &abs);
         self.proj.panes[pane] = Some(v);
         let scroll = self.opened_at(pane, None, 0.0);
         // What the History view waited for this file to open for — its

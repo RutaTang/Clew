@@ -422,7 +422,8 @@ impl App {
                 // Nothing in it to read: its source.
                 v.page.wanted = false;
                 v.show_source = true;
-            } else if waited {
+            } else if waited && v.page.goal.is_none() {
+                // (One left and back is to be where it was: `app::places`.)
                 v.page_to(v.target_line);
             }
             if waited && v.show_source {

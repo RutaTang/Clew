@@ -3126,6 +3126,16 @@ pub struct ProjectSession {
     /// What the next jump (`open_file`, a line gone to) takes for
     /// [`Self::centred`].
     pub centred_next: Option<usize>,
+    /// Where each file was being read as it left its pane, for when it is
+    /// shown again (`app::places`).
+    pub left: HashMap<PathBuf, crate::app::places::Left>,
+    /// What the open being made says of the trail, for when its file is
+    /// shown ([`crate::app::places::Leaving`]).
+    pub leaving: crate::app::places::Leaving,
+    /// The stop that Back, Forward or a row of the trail goes from, taken
+    /// by the open it makes next (`open_file`): `Some` marks that open as
+    /// the trail's own.
+    pub trail_from_next: Option<Option<Loc>>,
     /// The call hierarchy shown in the Calls sidebar tab, if any.
     pub call_graph: Option<callgraph::CallTree>,
     /// The token of the `CallsMsg::Prepared` currently awaited, if any.
@@ -3640,6 +3650,9 @@ impl Default for ProjectSession {
             heading_next: None,
             centred: None,
             centred_next: None,
+            left: HashMap::new(),
+            leaving: Default::default(),
+            trail_from_next: None,
             call_graph: Default::default(),
             call_pending: Default::default(),
             call_follow: Default::default(),
