@@ -3010,14 +3010,14 @@ impl App {
                 // anywhere on the page, as it does at one on a block: it
                 // stayed through every press in the page's margins and
                 // between its blocks, and read as a thing chosen.
-                if let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut)
-                    && v.shows_page().is_some()
-                {
-                    v.target_line = None;
-                }
+                self.page_pressed_at(pane);
                 self.update(Message::Editor(EditorMsg::PaneFocused(pane)))
             }
             EditorMsg::PageLink { pane, url } => self.on_page_link(pane, url),
+            EditorMsg::PageCopy { pane, code } => {
+                self.page_pressed_at(pane);
+                self.update(Message::Content(ContentMsg::Copy(code)))
+            }
             EditorMsg::ToggleMarkdownSource(pane) => {
                 let line_height = self.line_height();
                 let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut) else {

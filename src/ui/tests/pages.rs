@@ -979,3 +979,56 @@ fn by_hand_a_markdown_file_drawn_as_its_page() {
     window.draw_to(std::path::Path::new(&shot));
     crate::theme::set_light(false);
 }
+
+/// The wash on what a jump landed on goes at a press on a link of the page
+/// and on a code block's Copy, as at any other press on it: a link to the
+/// web, or to nothing the project has, left it lit, and so did a copy. A
+/// link to a place of the page washes that place.
+#[test]
+fn a_press_on_a_link_or_a_copy_lets_go_of_what_was_jumped_to() {
+    let mut window = Window::reading(&hundred_parts());
+    let jump = Message::Editor(EditorMsg::OutlineJump(10 * 30 + 1));
+    let washed = |window: &Window| {
+        let v = window.viewer();
+        v.target_line.and(v.page.gone_to).is_some()
+    };
+    window.told(jump.clone());
+    assert!(washed(&window), "a block washed");
+    let _ = window.app.update(Message::Editor(EditorMsg::PageLink {
+        pane: 0,
+        url: "no/such/page.md".into(),
+    }));
+    assert_eq!(window.viewer().target_line, None, "after a link");
+
+    window.told(jump);
+    assert!(washed(&window), "a block washed");
+    // (Its task, which writes to the clipboard, is not run.)
+    let _ = window.app.update(Message::Editor(EditorMsg::PageCopy {
+        pane: 0,
+        code: "cargo build".into(),
+    }));
+    assert_eq!(window.viewer().target_line, None, "after a copy");
+    assert_eq!(window.app.status, "Copied 1 line");
+
+    window.told(Message::Editor(EditorMsg::PageLink {
+        pane: 0,
+        url: "#part-42".into(),
+    }));
+    assert_eq!(window.viewer().target_line, Some(10 * 42 + 1));
+
+    // A pane's page says which pane its Copy was pressed in.
+    let window = Window::reading("# Build\n\n```sh\ncargo build\n```\n");
+    let offered = crate::ui::heard::gather_of(|| crate::ui::view(&window.app));
+    let copies: Vec<&Message> = offered
+        .iter()
+        .filter(|t| t.title == "Copy")
+        .map(|t| &t.message)
+        .collect();
+    assert!(
+        matches!(
+            copies.as_slice(),
+            [Message::Editor(EditorMsg::PageCopy { pane: 0, code })] if code == "cargo build"
+        ),
+        "{copies:?}"
+    );
+}

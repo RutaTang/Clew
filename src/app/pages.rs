@@ -537,6 +537,10 @@ impl App {
         if pane == 0 || self.proj.split {
             self.proj.active = pane;
         }
+        // The wash on what a jump landed on goes at this press as at any
+        // on the page: a link to the web, or to nowhere, left it lit. (One
+        // to a place of the page washes that place.)
+        self.page_pressed_at(pane);
         let shown = self
             .active_viewer()
             .and_then(|v| Some((v, v.shows_page()?)));
@@ -552,6 +556,16 @@ impl App {
         match item {
             Some(item) => self.go_in_page(item),
             None => self.on_open_link(url),
+        }
+    }
+
+    /// A press somewhere on `pane`'s page: the wash on what a jump landed
+    /// on goes, as it does at a press on a block or beside one.
+    pub(crate) fn page_pressed_at(&mut self, pane: usize) {
+        if let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut)
+            && v.shows_page().is_some()
+        {
+            v.target_line = None;
         }
     }
 

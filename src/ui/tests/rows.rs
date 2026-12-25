@@ -661,3 +661,135 @@ fn a_trees_kinds_are_chips_in_one_column() {
         "after its name: {title:?} {chip:?}"
     );
 }
+
+/// The Search view's results are counted for the voice as the reader
+/// counts them, each file's matches after the last file's: a file's own
+/// row over them is said by its name and is no result. Counted with them,
+/// "open the second result" opened the first, and every result after a
+/// file was one further off.
+#[test]
+fn a_searchs_results_are_counted_without_their_files() {
+    crate::fonts::load();
+    let mut app = reader_app();
+    app.proj.search.ran = true;
+    let hit = |rel: &str, line: usize| crate::search::SearchHit {
+        abs: PathBuf::from("/nonexistent/clew-ui-test").join(rel),
+        rel: rel.into(),
+        line,
+        preview: "rate();".into(),
+    };
+    app.proj.search.hits = vec![
+        hit("src/shop/tax.rs", 3),
+        hit("src/shop/tax.rs", 1204),
+        hit("lib.rs", 7),
+    ];
+    let offered = crate::ui::heard::gather_of(|| crate::ui::sidebar::search_tab(&app));
+    let opens = |t: &crate::ui::heard::Target| match &t.message {
+        Message::Editor(EditorMsg::OpenHit { line, .. }) => Some(*line),
+        _ => None,
+    };
+    let counted: Vec<(usize, usize)> = offered
+        .iter()
+        .filter_map(|t| Some((t.row?.1, opens(t)?)))
+        .collect();
+    assert_eq!(counted, [(1, 3), (2, 1204), (3, 7)]);
+    let named: Vec<&str> = offered
+        .iter()
+        .filter(|t| t.row.is_none() && opens(t).is_some())
+        .map(|t| t.title.as_str())
+        .collect();
+    assert_eq!(named, ["src/shop/tax.rs", "lib.rs"]);
+}
+
+/// A Docs page's kind goes under a name that fills its line, whole and
+/// inside the page: beside it there was no room left, and the chip was
+/// drawn past the page's edge — with the end of the name, which goes on
+/// to a line more. Beside a short name the chip stays where it was.
+#[test]
+fn a_docs_pages_kind_goes_under_a_name_that_fills_its_line() {
+    crate::fonts::load();
+    let app = reader_app();
+    let page = |name: &str| crate::DocPage {
+        rel: "Mathlib/MeasureTheory/Integral.lean".into(),
+        entries: vec![crate::DocEntryView {
+            name: name.into(),
+            kind: "theorem".into(),
+            signature: String::new(),
+            line: 1,
+            depth: 0,
+            doc_items: Vec::new(),
+            doc_rich: Default::default(),
+            doc_math: None,
+        }],
+    };
+    let width = 420.0;
+    let placed = |page: &crate::DocPage, name: &str| {
+        let mut sim = iced_test::Simulator::with_size(
+            Default::default(),
+            Size::new(width, 600.0),
+            crate::ui::docs_page(&app, page),
+        );
+        let name_at = text_at(&mut sim, |t| t == name, 0).expect("the name");
+        let word = text_at(&mut sim, |t| t == "thm", 0).expect("the kind");
+        let chip = box_round(&mut sim, word).expect("its chip");
+        (name_at, chip)
+    };
+    let long = "MeasureTheory.integral_add_measure_of_aestronglyMeasurable_and_integrable";
+    let (name, chip) = placed(&page(long), long);
+    let kept = crate::ui::chrome::kind_chip_width("thm");
+    assert!(
+        chip.x >= 0.0 && chip.x + chip.width <= width && kept - chip.width < 2.5,
+        "whole and on the page: {chip:?}, room for {kept}"
+    );
+    assert!(
+        chip.y >= name.y + name.height,
+        "under its name: {name:?} {chip:?}"
+    );
+    assert!(
+        name.x + name.width <= width && name.height > 50.0,
+        "the name whole, on two lines or more: {name:?}"
+    );
+    let (name, chip) = placed(&page("integral_add"), "integral_add");
+    assert!(
+        chip.x >= name.x + name.width && (chip.center_y() - name.center_y()).abs() < 1.5,
+        "beside a short name: {name:?} {chip:?}"
+    );
+}
+
+/// Time Travel's banner sets a commit's time under an author's name that
+/// fills the line of a narrow pane: beside it the time had no room, and was
+/// set a few letters to a line down the banner. In a pane with room they
+/// are on one line, as they were.
+#[test]
+fn time_travels_banner_sets_its_time_under_a_name_that_fills_the_line() {
+    crate::fonts::load();
+    let faces = crate::app::faces::Faces::default();
+    let commit = crate::git::HistCommit {
+        sha: format!("{:040x}", 77),
+        author: "Bartholomew Maximilian Featherstonehaugh".into(),
+        time: 1_700_000_000,
+        subject: "Change".into(),
+        path: "src/lib.rs".into(),
+    };
+    let placed = |width: f32| {
+        let mut sim = iced_test::Simulator::with_size(
+            Default::default(),
+            Size::new(width, 300.0),
+            crate::ui::panes::time_travel_banner(&faces, Some(&commit)),
+        );
+        let name = text_at(&mut sim, |t| t.starts_with("Bartholomew"), 0).expect("the author");
+        let time = text_at(&mut sim, |t| t.ends_with("ago"), 0).expect("the time");
+        (name, time)
+    };
+    let (name, time) = placed(250.0);
+    assert!(
+        time.height < 24.0 && time.width > 40.0 && time.x + time.width <= 250.0,
+        "on one line, inside the pane: {time:?}"
+    );
+    assert!(time.y >= name.y, "after the name: {name:?} {time:?}");
+    let (name, time) = placed(900.0);
+    assert!(
+        time.x >= name.x + name.width && (time.center_y() - name.center_y()).abs() < 2.0,
+        "on the name's line: {name:?} {time:?}"
+    );
+}
