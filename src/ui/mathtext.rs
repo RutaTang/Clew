@@ -21,7 +21,7 @@ use iced::advanced::text::{self, Paragraph as _, Renderer as _, Span};
 use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Renderer as _, Shell, Widget, mouse, renderer};
 use iced::widget::text::Rich;
-use iced::widget::{Column, container, responsive, rich_text, row, scrollable};
+use iced::widget::{Column, container, markdown, responsive, rich_text, row, scrollable};
 use iced::{Color, Element, Event, Fill, Length, Point, Radians, Rectangle, Size};
 
 use super::ts;
@@ -314,9 +314,16 @@ pub(crate) fn outside_marked(spans: Vec<Span<'static, String>>) -> Vec<Span<'sta
     while let Some(span) = spans.next() {
         let ends = leaves(&span) && spans.peek().is_none_or(|next| next.link != span.link);
         let mark = ends.then(|| {
-            Span::new(OUT_MARK)
+            let mut mark = Span::new(OUT_MARK)
                 .color_maybe(span.color)
-                .link(span.link.clone().unwrap_or_default())
+                .link(span.link.clone().unwrap_or_default());
+            // After words set small, over their line or under it (`<sup>`,
+            // `<sub>`), it is set as they are.
+            let stretch = span.font.map(|font| font.stretch);
+            if stretch == Some(markdown::HIGH_STRETCH) || stretch == Some(markdown::LOW_STRETCH) {
+                (mark.size, mark.font) = (span.size, span.font);
+            }
+            mark
         });
         marked.push(span);
         marked.extend(mark);

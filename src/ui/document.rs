@@ -7,7 +7,12 @@
 //! the file centres centred, in a column a page wide. Its formulas are
 //! typeset (`app::formulas`): one in a line of text on that line's
 //! baseline, one on its own centred on a line of its own (`ui::mathtext`).
+//! What folds in it folds (`mddoc::Fold`, [`super::foldmark`]): a
+//! `<details>` under its summary, a section under its heading. A note of a
+//! kind (`> [!NOTE]`) is named in its kind's colour, and a block fenced as
+//! `mermaid` is the diagram Mermaid draws of it.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use iced::alignment::Horizontal;
@@ -141,6 +146,8 @@ pub(crate) fn document_in<'a>(
         doc,
         web: &app.web_pictures,
         formulas: &app.formulas,
+        drawn: &app.proj.explain.svgs,
+        drawing: &app.proj.explain.svg_drawing,
         settings: settings(),
         centered: false,
         muted: false,
@@ -149,15 +156,30 @@ pub(crate) fn document_in<'a>(
         root,
         pane,
     };
+    // What is folded away is not drawn: as the file has it, or as the
+    // reader turned it.
+    let as_written = HashSet::new();
+    let flipped = pane.and_then(|read_in| read_in.flipped);
+    let flipped = flipped.unwrap_or(&as_written);
+    let hidden = doc.hidden(flipped);
+    let folded = Folded {
+        last: hidden.iter().rposition(|hidden| !hidden).unwrap_or(0),
+        hidden: &hidden,
+        flipped,
+    };
     let mut page = Column::new().spacing(GAP).width(Fill);
     let mut lead = 0;
     for block in &doc.blocks {
-        let reader = Reader {
-            centered: block.centered,
-            ..reader
-        };
-        page = page.push(reader.items_in(&block.items, GAP, lead, pane));
-        lead += block.items.len();
+        let many = block.items.len();
+        let shown = hidden.get(lead..lead + many);
+        if shown.is_none_or(|of| of.iter().any(|hidden| !hidden)) {
+            let reader = Reader {
+                centered: block.centered,
+                ..reader
+            };
+            page = page.push(reader.items_in(&block.items, GAP, lead, pane, Some(&folded)));
+        }
+        lead += many;
     }
     container(container(page).max_width(PAGE_W).padding(MARGIN))
         .center_x(Fill)
@@ -187,14 +209,41 @@ fn open_link(dir: &str, pane: Option<usize>, url: String) -> Message {
     }
 }
 
+/// What of a page is folded away, as it is drawn.
+struct Folded<'f> {
+    /// Which of its items are.
+    hidden: &'f [bool],
+    /// The last of its items that is not.
+    last: usize,
+    /// The folds the reader turned from how the file has them.
+    flipped: &'f HashSet<u64>,
+}
+
+/// The bar beside a quote, or beside a note in its kind's colour.
+fn bar<'a>(color: iced::Color) -> Element<'a, Message> {
+    container(space())
+        .width(4)
+        .height(Fill)
+        .style(move |_: &iced::Theme| iced::widget::container::Style {
+            background: Some(color.into()),
+            border: iced::border::rounded(2),
+            ..Default::default()
+        })
+        .into()
+}
+
 /// How a part of the document is drawn: centred or not, muted (in a
 /// quote) or not, how deep in lists.
 #[derive(Clone, Copy)]
 struct Reader<'a> {
     doc: &'a Doc,
     /// The pictures on the web downloaded so far (`app::webpics`).
-    web: &'a std::collections::HashMap<String, crate::app::webpics::WebPicture>,
+    web: &'a HashMap<String, crate::app::webpics::WebPicture>,
     formulas: &'a Formulas,
+    /// The diagrams Mermaid has drawn, each by its key, and those it is
+    /// drawing (`App::draw_mermaid`).
+    drawn: &'a HashMap<u64, crate::ExplainSvg>,
+    drawing: &'a HashSet<u64>,
     settings: Settings,
     centered: bool,
     muted: bool,
@@ -217,22 +266,31 @@ impl<'a> Reader<'a> {
     /// `items` one under another, `spacing` apart; pictures in one line are
     /// one row of them, wrapped. `lead`: how many items came before.
     fn items(&self, items: &'a [Item], spacing: f32, lead: usize) -> Element<'a, Message> {
-        self.items_in(items, spacing, lead, None)
+        self.items_in(items, spacing, lead, None, None)
     }
 
     /// [`Reader::items`], each known by its number in the page read in
-    /// `pane`.
+    /// `pane`. `folded`, of the page's own items: those folded away are
+    /// left out, and what heads a fold has its arrow.
     fn items_in(
         &self,
         items: &'a [Item],
         spacing: f32,
         lead: usize,
         pane: Option<InPane<'a>>,
+        folded: Option<&Folded<'_>>,
     ) -> Element<'a, Message> {
+        let hidden = |i: usize| {
+            let of = folded.and_then(|folded| folded.hidden.get(lead + i));
+            of.is_some_and(|hidden| *hidden)
+        };
         let placed = |i: usize, many: usize, drawn: Element<'a, Message>| match pane {
             Some(pane) => {
                 let (item, at) = (lead + i, pane.pane);
-                let last = item + many == self.doc.items();
+                let last = match folded {
+                    Some(folded) => (item..item + many).contains(&folded.last),
+                    None => item + many == self.doc.items(),
+                };
                 let pressed = Message::Editor(EditorMsg::PagePressed { pane: at, item });
                 spot(item, last, pane, Some(pressed), drawn)
             }
@@ -241,8 +299,13 @@ impl<'a> Reader<'a> {
         let mut column = Column::new().spacing(spacing).width(Fill);
         let mut i = 0;
         while i < items.len() {
+            if hidden(i) {
+                i += 1;
+                continue;
+            }
             let mut run = usize::from(matches!(items[i], Item::Image { .. }));
             while run > 0
+                && !hidden(i + run)
                 && let Some(Item::Image {
                     begins_line: false, ..
                 }) = items.get(i + run)
@@ -254,11 +317,61 @@ impl<'a> Reader<'a> {
                 i += run;
             } else {
                 let item = markdown::item(self, self.settings, &items[i], lead + i);
+                let fold = folded.and_then(|folded| Some((folded, self.doc.fold_at(lead + i)?)));
+                let item = match fold {
+                    Some((folded, fold)) => {
+                        self.headed(item, &items[i], lead + i, fold, folded.flipped)
+                    }
+                    None => item,
+                };
                 column = column.push(placed(i, 1, item));
                 i += 1;
             }
         }
         column.into()
+    }
+
+    /// `drawn`, the item that heads `fold`, with the arrow that folds it: a
+    /// `<details>`' summary behind it, pressed as a whole, and a heading
+    /// with it in the margin.
+    fn headed(
+        &self,
+        drawn: Element<'a, Message>,
+        item: &Item,
+        index: usize,
+        fold: &mddoc::Fold,
+        flipped: &HashSet<u64>,
+    ) -> Element<'a, Message> {
+        let open = fold.is_open(flipped);
+        let pressed = self.pane.map(|read_in| {
+            Message::Editor(EditorMsg::PageFold {
+                pane: read_in.pane,
+                key: fold.key,
+            })
+        });
+        // How tall its first line is, and how far under its top that is.
+        let (line, over) = match item {
+            Item::Heading(level, _) => (
+                HEADINGS[(*level as usize).clamp(1, 6) - 1] * 1.25,
+                if index > 0 { OVER_HEADING } else { 0.0 },
+            ),
+            _ => (TEXT * LINE, 0.0),
+        };
+        match fold.details {
+            true => super::foldmark::summary(drawn, open, line, over, pressed),
+            false => super::foldmark::in_margin(drawn, open, over + line / 2.0, pressed),
+        }
+    }
+
+    /// A diagram Mermaid drew: as wide as it is, no wider than the page's
+    /// text, and in the middle of its line as a formula on its own is.
+    fn diagram(&self, drawn: &crate::ExplainSvg) -> Element<'a, Message> {
+        let picture = iced::widget::svg(drawn.handle.clone())
+            .width(Length::Shrink)
+            .height(Length::Shrink);
+        container(container(picture).max_width(drawn.full_width.min(MEASURE)))
+            .center_x(Fill)
+            .into()
     }
 
     /// Words, at `size`, their lines `line` of it apart: code in them a notch
@@ -569,10 +682,21 @@ impl<'a> markdown::Viewer<'a, Message> for Reader<'a> {
     fn code_block(
         &self,
         _settings: Settings,
-        _language: Option<&'a str>,
+        language: Option<&'a str>,
         code: &'a str,
         _lines: &'a [markdown::Text],
     ) -> Element<'a, Message> {
+        // What Mermaid draws of it, once it has: nothing in its place for
+        // the moment that takes, and its text where it cannot be drawn.
+        if language.is_some_and(mddoc::fence_is_mermaid) {
+            let key = crate::ai::richmd::mermaid_key(code);
+            if let Some(drawn) = self.drawn.get(&key) {
+                return self.diagram(drawn);
+            }
+            if self.drawing.contains(&key) {
+                return space().height(0).into();
+            }
+        }
         let lines: Vec<Element<'a, Message>> = match self.doc.code.get(code) {
             Some(lines) => lines.iter().map(code_line).collect(),
             None => code
@@ -650,20 +774,48 @@ impl<'a> markdown::Viewer<'a, Message> for Reader<'a> {
             apart: GAP,
             ..*self
         };
-        row![
-            container(space())
-                .width(4)
-                .height(Fill)
-                .style(|_: &iced::Theme| iced::widget::container::Style {
-                    background: Some(theme::border().into()),
-                    border: iced::border::rounded(2),
-                    ..Default::default()
-                }),
-            inner.items(contents, GAP, 1),
-        ]
-        .spacing(16)
-        .height(Length::Shrink)
-        .into()
+        row![bar(theme::border()), inner.items(contents, GAP, 1)]
+            .spacing(16)
+            .height(Length::Shrink)
+            .into()
+    }
+
+    /// A note of a kind, as GitHub sets one: the kind's name in its colour
+    /// over what it says, beside a bar of that colour. What it says is read
+    /// as the words round it are, not muted as a quote's.
+    fn alert(
+        &self,
+        _settings: Settings,
+        kind: markdown::BlockQuoteKind,
+        contents: &'a [Item],
+    ) -> Element<'a, Message> {
+        use markdown::BlockQuoteKind as Kind;
+        let color = theme::alert(kind);
+        let name = match kind {
+            Kind::Note => tr!("Note"),
+            Kind::Tip => tr!("Tip"),
+            Kind::Important => tr!("Important"),
+            Kind::Warning => tr!("Warning"),
+            Kind::Caution => tr!("Caution"),
+        };
+        let inner = Reader {
+            centered: false,
+            apart: GAP,
+            ..*self
+        };
+        let name = text(name)
+            .size(TEXT)
+            .line_height(LINE)
+            .font(crate::fonts::UI_SEMIBOLD)
+            .color(color);
+        let said = Column::new()
+            .push(name)
+            .push(inner.items(contents, GAP, 1))
+            .spacing(GAP / 4.0);
+        row![bar(color), said]
+            .spacing(16)
+            .height(Length::Shrink)
+            .into()
     }
 
     /// A band across the page, more room round it than between blocks.

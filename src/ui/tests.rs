@@ -30459,6 +30459,96 @@ fn a_word_in_two_faces_is_set_in_both() {
     assert_eq!(faces(&[code("ab"), words(".")]), [mono, mono, inter]);
 }
 
+/// Words asked for in italics are slanted where their face has no italic
+/// of its own: the words' face and the Chinese one come upright only, and
+/// what a page emphasises read as its plain words. The code's face has an
+/// italic, which is not slanted again.
+#[test]
+fn italics_are_slanted_where_the_face_has_none() {
+    use iced::advanced::graphics::text::Paragraph;
+    use iced::advanced::graphics::text::cosmic_text::CacheKeyFlags;
+    use iced::advanced::text::{self, Paragraph as _, Span};
+    crate::app::tests::isolated_data_dir();
+    crate::fonts::load();
+    let words = |text: &'static str| Span::<()>::new(text);
+    let italic = |text: &'static str, font: iced::Font| {
+        words(text).font(iced::Font {
+            style: iced::font::Style::Italic,
+            ..font
+        })
+    };
+    let slanted = |spans: &[Span<'_, ()>]| {
+        let paragraph = Paragraph::with_spans(text::Text {
+            content: spans,
+            bounds: Size::new(400.0, 100.0),
+            size: 16.0.into(),
+            line_height: text::LineHeight::default(),
+            font: crate::fonts::UI,
+            align_x: text::Alignment::Default,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::Word,
+        });
+        let runs = paragraph.buffer().layout_runs();
+        runs.flat_map(|run| run.glyphs.iter())
+            .map(|glyph| glyph.cache_key_flags.contains(CacheKeyFlags::FAKE_ITALIC))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(slanted(&[words("ab")]), [false, false]);
+    assert_eq!(slanted(&[italic("ab", crate::fonts::UI)]), [true, true]);
+    assert_eq!(
+        slanted(&[
+            words("a"),
+            italic("b", crate::fonts::UI_SEMIBOLD),
+            words("c")
+        ]),
+        [false, true, false]
+    );
+    assert_eq!(
+        slanted(&[italic("\u{659c}\u{4f53}", crate::fonts::UI)]),
+        [true, true]
+    );
+    assert_eq!(slanted(&[italic("ab", crate::fonts::CODE)]), [false, false]);
+}
+
+/// Words set over their line or under it (`<sup>`, `<sub>`, a footnote's
+/// number) are raised half an em and lowered a quarter of one, in the face
+/// of the words round them: they stood on the line, as written.
+#[test]
+fn words_set_high_and_low_are_raised_and_lowered() {
+    use iced::advanced::graphics::text::Paragraph;
+    use iced::advanced::text::{self, Paragraph as _, Span};
+    use iced::widget::markdown::{HIGH_STRETCH, LOW_STRETCH};
+    crate::app::tests::isolated_data_dir();
+    crate::fonts::load();
+    let words = |text: &'static str| Span::<()>::new(text);
+    let set = |text: &'static str, stretch: iced::font::Stretch| {
+        words(text).font(iced::Font {
+            stretch,
+            ..crate::fonts::UI
+        })
+    };
+    let spans = [words("x"), set("2", HIGH_STRETCH), set("2", LOW_STRETCH)];
+    let paragraph = Paragraph::with_spans(text::Text {
+        content: &spans[..],
+        bounds: Size::new(400.0, 100.0),
+        size: 16.0.into(),
+        line_height: text::LineHeight::default(),
+        font: crate::fonts::UI,
+        align_x: text::Alignment::Default,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: text::Wrapping::Word,
+    });
+    let runs = paragraph.buffer().layout_runs();
+    let glyphs: Vec<_> = runs
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| (glyph.font_id, glyph.y_offset))
+        .collect();
+    let face = glyphs[0].0;
+    assert_eq!(glyphs, [(face, 0.0), (face, 0.5), (face, -0.25)]);
+}
+
 /// A full-width comma is of the same face after a code as after Chinese: of
 /// no script of its own, it was set in any face that has one.
 #[test]

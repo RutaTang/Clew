@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
 use crate::imports::RawImport;
 
@@ -74,6 +74,111 @@ pub fn links(source: &str) -> Vec<RawImport> {
             _ => {}
         }
     }
+    found
+}
+
+/// What folds in the Markdown `source` as it is written, by its lines from
+/// 0: each the line that stays, and the last one it hides. A section folds
+/// under its heading, up to the next heading of its level or above, the
+/// blank lines after it left in view; a fenced block and a `<details>` fold
+/// under their first line, and the line that closes one stays, as a closing
+/// brace does. A heading inside a `<details>` folds no further than it, and
+/// one in a list or a quote heads nothing.
+pub fn folds(source: &str) -> Vec<(usize, usize)> {
+    let mut lines = Lines::new(source);
+    // Each heading that is no part of another block: its line, its level.
+    let mut headings: Vec<(usize, usize)> = Vec::new();
+    // The lines of each block of code, and whether it folds.
+    let mut code: Vec<(usize, usize, bool)> = Vec::new();
+    let mut depth = 0usize;
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) if depth == 0 => {
+                headings.push((lines.of(range.start) - 1, level as usize));
+                depth += 1;
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let written = source[range.clone()].trim_end();
+                let first = lines.of(range.start) - 1;
+                let last = lines.of(range.start + written.len()) - 1;
+                code.push((first, last, matches!(kind, CodeBlockKind::Fenced(_))));
+                depth += 1;
+            }
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let text: Vec<&str> = source.lines().collect();
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for &(first, last, fenced) in &code {
+        // (A fence left open runs to the end, with no line to close it.)
+        let closed = text.get(last).is_some_and(|line| {
+            let line = line.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
+            line.starts_with("```") || line.starts_with("~~~")
+        });
+        let last = last - usize::from(closed && last > first);
+        if fenced && last > first {
+            found.push((first, last));
+        }
+    }
+    // Each `<details>`: the line it opens on, and the one that closes it.
+    let mut details: Vec<(usize, usize)> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for (at, line) in text.iter().enumerate() {
+        if code
+            .iter()
+            .any(|&(first, last, _)| (first..=last).contains(&at))
+        {
+            continue;
+        }
+        let line = line.to_ascii_lowercase();
+        let opens = line.matches("<details").count();
+        let closes = line.matches("</details").count();
+        for _ in closes..opens {
+            open.push(at);
+        }
+        for _ in opens..closes {
+            if let Some(first) = open.pop() {
+                details.push((first, at));
+            }
+        }
+    }
+    for &(first, close) in &details {
+        if close > first + 1 {
+            found.push((first, close - 1));
+        }
+    }
+    for (nth, &(first, level)) in headings.iter().enumerate() {
+        // (A heading in a `<details>` this one is not in ends nothing of
+        // it.)
+        let inside = |line: usize, &(from, to): &(usize, usize)| from < line && line < to;
+        let beside = |line: usize| {
+            details
+                .iter()
+                .all(|of| !inside(line, of) || inside(first, of))
+        };
+        let next = headings[nth + 1..]
+            .iter()
+            .find(|&&(line, other)| other <= level && beside(line));
+        let mut last = next.map_or(text.len(), |&(line, _)| line).saturating_sub(1);
+        // No further than the `<details>` it is in, the innermost.
+        let within = details
+            .iter()
+            .filter(|&&(from, to)| from < first && first < to);
+        if let Some(&(_, close)) = within.min_by_key(|&&(from, to)| to - from) {
+            last = last.min(close.saturating_sub(1));
+        }
+        while last > first && text.get(last).is_none_or(|line| line.trim().is_empty()) {
+            last -= 1;
+        }
+        if last > first {
+            found.push((first, last));
+        }
+    }
+    // One for a line that heads two: the longest.
+    found.sort_unstable_by_key(|&(first, last)| (first, std::cmp::Reverse(last)));
+    found.dedup_by_key(|&mut (first, _)| first);
     found
 }
 
@@ -268,6 +373,74 @@ pub fn files_named(path: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folds of `source`, each as the line that stays and the last it
+    /// hides, in the file's own words.
+    fn folded(source: &str) -> Vec<String> {
+        let lines: Vec<&str> = source.lines().collect();
+        folds(source)
+            .into_iter()
+            .map(|(first, last)| format!("{} … {}", lines[first], lines[last]))
+            .collect()
+    }
+
+    /// A section folds under its heading up to the next of its level or
+    /// above, the blank lines after it left in view: a file of Markdown
+    /// folded nowhere in its text, whose headings are not indented.
+    #[test]
+    fn a_markdown_section_folds_under_its_heading() {
+        let source =
+            "# Title\n\nIntro.\n\n## One\n\nText.\n\n### Deep\n\nMore.\n\n## Two\n\nLast.\n";
+        assert_eq!(
+            folded(source),
+            [
+                "# Title … Last.",
+                "## One … More.",
+                "### Deep … More.",
+                "## Two … Last.",
+            ]
+        );
+        // One with nothing under it folds nothing, and neither does one
+        // that is part of a list or a quote.
+        assert_eq!(folded("# Alone\n\n# Next\n"), [] as [&str; 0]);
+        assert_eq!(
+            folded("- # In a list\n\n  text\n\n> # Quoted\n> text\n"),
+            [] as [&str; 0]
+        );
+        // A heading underlined is one too.
+        assert_eq!(folded("Title\n=====\n\ntext\n"), ["Title … text"]);
+    }
+
+    /// A fenced block folds under its first line, and so does a
+    /// `<details>`; the line that closes one stays. What is written in a
+    /// block of code is neither a heading nor a tag.
+    #[test]
+    fn a_fenced_block_and_a_details_fold_to_the_line_that_closes_them() {
+        let source = "```sh\n# no heading\n<details>\ncargo build\n```\n\ntext\n";
+        assert_eq!(folded(source), ["```sh … cargo build"]);
+        // One left open runs to the end.
+        assert_eq!(folded("~~~\na\nb\n"), ["~~~ … b"]);
+        // One of a single line has nothing to fold.
+        assert_eq!(folded("```\n```\n"), [] as [&str; 0]);
+
+        let source =
+            "<details>\n<summary>More</summary>\n\n## Inside\n\ntext\n\n</details>\n\nafter\n";
+        assert_eq!(
+            folded(source),
+            ["<details> … ", "## Inside … text"],
+            "the heading folds no further than its details"
+        );
+        // A heading in one ends no section begun before it.
+        let source = "## Out\n\ntext\n\n<details>\n\n# In\n\nbody\n\n</details>\n\nafter\n";
+        assert_eq!(
+            folded(source),
+            ["## Out … after", "<details> … ", "# In … body"]
+        );
+        // One in another, and one on a single line.
+        let source =
+            "<details>\na\n<details open>\nb\n</details>\nc\n</details>\n<details>x</details>\n";
+        assert_eq!(folded(source), ["<details> … c", "<details open> … b"]);
+    }
 
     fn linked(source: &str) -> Vec<(String, usize)> {
         links(source)

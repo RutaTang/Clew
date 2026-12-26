@@ -35,6 +35,9 @@ pub(crate) struct InPane<'a> {
     /// The block a jump landed on, washed as the line of code one lands on
     /// is.
     pub gone_to: Option<usize>,
+    /// The folds of the page the reader turned (`viewer::Page::flipped`):
+    /// none of what has none, a notebook's cells.
+    pub flipped: Option<&'a std::collections::HashSet<u64>>,
 }
 
 /// `content`, block `item` of the page in `pane`, or its `last`: `pressed` is
@@ -298,6 +301,25 @@ pub(crate) fn to_spot(page: Id, item: usize, into: f32) -> impl Operation {
         within: false,
         content_top: 0.0,
         top: None,
+    }
+}
+
+/// Each of a page's items that is drawn, with where it is: what a test
+/// asks of a page.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Drawn(pub Vec<(usize, Rectangle)>);
+
+#[cfg(test)]
+impl Operation for Drawn {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
+        if let Some(Number(item)) = state.downcast_ref() {
+            self.0.push((*item, bounds));
+        }
     }
 }
 

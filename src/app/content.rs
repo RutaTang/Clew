@@ -159,7 +159,8 @@ impl App {
         }
     }
 
-    /// Have the Mermaid files on screen drawn, those that are not.
+    /// Have the Mermaid files on screen drawn, those that are not; and the
+    /// diagrams of the pages on screen (`mddoc::Doc::diagrams`).
     pub(crate) fn draw_mermaid(&mut self) -> Task<Message> {
         use crate::editor::data::Drawing;
         let mut wanted: Vec<(u64, Arc<String>)> = Vec::new();
@@ -170,6 +171,14 @@ impl App {
                 && !wanted.iter().any(|(other, _)| other == key)
             {
                 wanted.push((*key, v.source.clone()));
+            }
+            let diagrams = v.shows_page().map_or(&[][..], |doc| &doc.diagrams);
+            for (key, text) in diagrams {
+                if !self.proj.explain.svgs.contains_key(key)
+                    && !wanted.iter().any(|(other, _)| other == key)
+                {
+                    wanted.push((*key, Arc::new(text.clone())));
+                }
             }
         }
         let store = self.proj.derived_dir.clone();

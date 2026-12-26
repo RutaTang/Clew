@@ -3014,6 +3014,7 @@ impl App {
                 self.update(Message::Editor(EditorMsg::PaneFocused(pane)))
             }
             EditorMsg::PageLink { pane, url } => self.on_page_link(pane, url),
+            EditorMsg::PageFold { pane, key } => self.on_page_fold(pane, key),
             EditorMsg::PageCopy { pane, code } => {
                 self.page_pressed_at(pane);
                 self.update(Message::Content(ContentMsg::Copy(code)))

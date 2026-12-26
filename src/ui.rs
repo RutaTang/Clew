@@ -28,6 +28,7 @@ mod anchored;
 mod baseline;
 mod clipped;
 // The blocks of a page, where they are in the view.
+mod foldmark;
 mod spots;
 pub(crate) use spots::{OVER, Scroll, scroll_page, scroll_page_to};
 mod mathflow;

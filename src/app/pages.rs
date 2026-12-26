@@ -89,8 +89,14 @@ impl Viewer {
     }
 
     /// Have its page go to its block `item`, and mark it; with none, to its
-    /// beginning.
+    /// beginning. What is folded over the block is opened: a jump lands on
+    /// what is shown.
     fn page_to_item(&mut self, item: Option<usize>) {
+        if let Some((item, doc)) = item.zip(self.md.clone()) {
+            for key in doc.closed_over(item, &self.page.flipped) {
+                self.page.flip(key);
+            }
+        }
         self.page.gone_to = item;
         self.page.turned = None;
         self.page.goal = Some(match item {
@@ -220,6 +226,16 @@ impl Viewer {
     }
 }
 
+impl crate::viewer::Page {
+    /// Turn the fold known by `key`: shut if it is open, opened if it is
+    /// shut.
+    pub(crate) fn flip(&mut self, key: u64) {
+        if !self.flipped.remove(&key) {
+            self.flipped.insert(key);
+        }
+    }
+}
+
 impl App {
     /// `v`, a file just opened, read as files of its language were last: as
     /// its page, or as its source.
@@ -336,7 +352,35 @@ impl App {
             self.show_wanted(pane);
             tasks.extend(self.reach_goal(pane));
         }
+        if self.pages_await_diagrams() {
+            tasks.push(self.draw_mermaid());
+        }
         (!tasks.is_empty()).then(|| Task::batch(tasks))
+    }
+
+    /// Whether a page on screen has a diagram nothing has been asked to
+    /// draw: one drawn, one being drawn and one that could not be are none.
+    fn pages_await_diagrams(&self) -> bool {
+        let explain = &self.proj.explain;
+        let asked = |key: &u64| {
+            explain.svgs.contains_key(key)
+                || explain.svg_failed.contains_key(key)
+                || explain.svg_drawing.contains(key)
+        };
+        let pages = self.proj.panes.iter().flatten();
+        let mut diagrams = pages
+            .filter_map(|v| v.shows_page())
+            .flat_map(|doc| &doc.diagrams);
+        diagrams.any(|(key, _)| !asked(key))
+    }
+
+    /// Whether every diagram of `doc` is drawn, or cannot be: it stands as
+    /// long as it will be.
+    fn diagrams_stand(&self, doc: &Doc) -> bool {
+        let explain = &self.proj.explain;
+        let stands =
+            |key: &u64| explain.svgs.contains_key(key) || explain.svg_failed.contains_key(key);
+        doc.diagrams.iter().all(|(key, _)| stands(key))
     }
 
     fn make_page(&mut self, pane: usize) -> Option<Task<Message>> {
@@ -459,14 +503,17 @@ impl App {
         if !self.page_is_drawn(pane) {
             return None;
         }
-        let v = self.proj.panes[pane].as_mut()?;
+        let v = self.proj.panes[pane].as_ref()?;
         let (item, into) = v.page.goal?;
         let doc = v.shows_page()?;
         if self.formulas.mostly_coming(doc) {
             return None;
         }
-        // (And once more when the last of them are in.)
-        if doc.math_done.get() {
+        // What is folded away is read at what it is folded under.
+        let item = doc.shown_for(item, &v.page.flipped);
+        // (And once more when the last of them are in, and its diagrams.)
+        let stands = doc.math_done.get() && self.diagrams_stand(doc);
+        if stands && let Some(v) = self.proj.panes[pane].as_mut() {
             v.page.goal = None;
         }
         Some(ui::scroll_page_to(ui::doc_scroll_id(pane), item, into))
@@ -557,6 +604,24 @@ impl App {
             Some(item) => self.go_in_page(item),
             None => self.on_open_link(url),
         }
+    }
+
+    /// A fold of `pane`'s page pressed, the one known by `key`: it is shut
+    /// if it was open, and opened if it was shut. The page stays where it
+    /// is read.
+    pub(crate) fn on_page_fold(&mut self, pane: usize, key: u64) -> Task<Message> {
+        if pane == 0 || self.proj.split {
+            self.proj.active = pane;
+        }
+        self.code_focused = true;
+        self.page_pressed_at(pane);
+        if let Some(v) = self.proj.panes.get_mut(pane).and_then(Option::as_mut)
+            && v.shows_page().is_some()
+        {
+            v.page.flip(key);
+            v.page_scrolled();
+        }
+        Task::none()
     }
 
     /// A press somewhere on `pane`'s page: the wash on what a jump landed

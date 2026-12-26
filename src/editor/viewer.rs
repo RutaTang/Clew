@@ -189,6 +189,9 @@ pub struct Page {
     /// The block of it a jump went to: marked, as the line is it went to
     /// ([`Viewer::target_line`]).
     pub gone_to: Option<usize>,
+    /// The folds of it the reader turned from how the file has them, each
+    /// by its key (`mddoc::Fold`): a `<details>` opened, a section folded.
+    pub flipped: std::collections::HashSet<u64>,
     /// Where the reader is in a file it takes in.
     pub within: Option<Within>,
     /// What of it was in view as it was last drawn.
@@ -425,14 +428,26 @@ fn parse_markdown(
 
 /// The folds of a file: its indented blocks, and — Lean's bodies are not
 /// indented — its `namespace`, `section` and `mutual` blocks too; a
-/// document's sections and environments, and those of them Skim folds.
-fn folds_of(lang_key: Option<&str>, source: &str, lines: &[HlLine]) -> Folds {
+/// document's sections and environments, and those of them Skim folds; a
+/// Markdown file's sections, fenced blocks and `<details>`.
+fn folds_of(
+    abs: &std::path::Path,
+    lang_key: Option<&str>,
+    source: &str,
+    lines: &[HlLine],
+) -> Folds {
     let mut all = analyze::fold_ranges(lines);
     if source.lines().count() != lines.len() {
         return Folds {
             all,
             ..Folds::default()
         };
+    }
+    if clew_core::markdown::is_markdown(abs) {
+        // One for a line that heads two: the longest.
+        all.extend(clew_core::markdown::folds(source));
+        all.sort_unstable_by_key(|&(first, last)| (first, std::cmp::Reverse(last)));
+        all.dedup_by_key(|&mut (first, _)| first);
     }
     if lang_key == Some("lean") {
         for block in clew_core::lean_blocks(source) {
@@ -647,7 +662,7 @@ impl Viewer {
         lines: Vec<HlLine>,
     ) -> Self {
         let max_cols = max_cols_of(&lines);
-        let Folds { all: folds, bodies } = folds_of(lang_key, &source, &lines);
+        let Folds { all: folds, bodies } = folds_of(&abs, lang_key, &source, &lines);
         let fold_header_set = folds.iter().map(|&(h, _)| h).collect();
         let md = parse_markdown(&abs, &rel, &source);
         let mut viewer = Self {
@@ -911,7 +926,7 @@ impl Viewer {
         Folds {
             all: self.folds,
             bodies: self.bodies,
-        } = folds_of(self.lang_key, &self.source, &lines);
+        } = folds_of(&self.abs, self.lang_key, &self.source, &lines);
         self.fold_header_set = self.folds.iter().map(|&(h, _)| h).collect();
         self.lines = lines;
         self.lines_generation = next_generation();
@@ -2098,6 +2113,33 @@ mod tests {
         let less = "use std::fmt;\n\nfn two() -> u32 {\n    2\n}\n".to_string();
         v.reload(Arc::new(less.clone()), plain_lines(&less));
         assert_eq!(folded(&v), [2]);
+    }
+
+    /// A Markdown file's text folds by what it says: a section under its
+    /// heading, a fenced block, a `<details>`. Nothing of it is indented,
+    /// and its text folded nowhere; the same words in a file of another
+    /// kind still do not.
+    #[test]
+    fn a_markdown_files_text_folds_under_its_headings() {
+        let source = "# T\n\nintro\n\n## A\n\n```sh\nls\n```\n\n<details>\nmore\n</details>\n";
+        let read = |name: &str| {
+            Viewer::new(
+                PathBuf::from(format!("/tmp/{name}")),
+                name.into(),
+                None,
+                Arc::new(source.to_string()),
+                plain_lines(source),
+            )
+        };
+        let mut v = read("README.md");
+        assert_eq!(v.folds, [(0, 12), (4, 12), (6, 7), (10, 11)]);
+        assert!(read("notes.txt").folds.is_empty());
+        // Folded as any other: its lines under the heading are out of view,
+        // and it is still so with the file read again.
+        v.toggle_fold(4);
+        assert_eq!(v.visible_rows(), Some(&[0, 1, 2, 3, 4][..]));
+        v.set_lines(Arc::new(plain_lines(source)));
+        assert_eq!(v.folds, [(0, 12), (4, 12), (6, 7), (10, 11)]);
     }
 
     /// The code view's caches know a document by its generation, which moves

@@ -1717,6 +1717,27 @@ pub fn selected() -> Color {
 pub fn read_line() -> Color {
     with_alpha(accent(), if is_light() { 0.07 } else { 0.08 })
 }
+/// The wash behind words a document marks (`<mark>`): a highlighter's
+/// yellow, pale on a light page and deep on a dark one, the words on it in
+/// their own colour.
+pub fn marked() -> Color {
+    match is_light() {
+        true => rgb(0xFFF1A8),
+        false => with_alpha(rgb(0xBB8009), 0.45),
+    }
+}
+/// The colour of a note a document sets apart (`> [!NOTE]`), by its kind:
+/// GitHub's five, in the theme's own.
+pub fn alert(kind: iced::widget::markdown::BlockQuoteKind) -> Color {
+    use iced::widget::markdown::BlockQuoteKind as Kind;
+    match kind {
+        Kind::Note => info(),
+        Kind::Tip => success(),
+        Kind::Important => accent(),
+        Kind::Warning => warning(),
+        Kind::Caution => danger(),
+    }
+}
 pub fn fg() -> Color {
     active().fg
 }
@@ -2179,6 +2200,7 @@ pub fn document_markdown_settings_at(size: f32) -> iced::widget::markdown::Setti
             inline_code_font: crate::fonts::CODE,
             code_block_font: crate::fonts::CODE,
             link_color: accent(),
+            mark_background: marked(),
         },
     )
 }
