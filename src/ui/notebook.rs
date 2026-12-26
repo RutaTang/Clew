@@ -25,6 +25,7 @@ pub(crate) fn notebook_pane<'a>(
         pane,
         seen: &v.page.seen,
         gone_to: None,
+        flipped: None,
     };
     // A hairline between cells makes each cell's extent legible — markdown
     // cells flow freely, so spacing alone doesn't show where one ends.

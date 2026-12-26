@@ -622,7 +622,7 @@ impl Prose {
                 last = Some('\u{2060}');
             } else {
                 last = span.text.chars().last().or(last);
-                out.push(span.line_height(line));
+                out.push(set_small(span, self.size).line_height(line));
             }
         }
         out
@@ -641,10 +641,25 @@ impl Prose {
             span.highlight = None;
             match span.font == Some(code) {
                 true => span.size(self.code),
-                false => span,
+                false => set_small(span, self.size),
             }
         };
         spans.into_iter().map(set).collect()
+    }
+}
+
+/// `span`, at three quarters of the words round it (of `size`) where it is
+/// set over their line or under it (`<sup>`, `<sub>`: asked for by its
+/// font's stretch, `markdown::HIGH_STRETCH`), as a browser sets one: the
+/// shaper raises it, and it makes its line no taller.
+fn set_small<L>(
+    span: iced::widget::text::Span<'static, L>,
+    size: f32,
+) -> iced::widget::text::Span<'static, L> {
+    let stretch = span.font.map(|font| font.stretch);
+    match stretch == Some(markdown::HIGH_STRETCH) || stretch == Some(markdown::LOW_STRETCH) {
+        true => span.size(size * 0.75),
+        false => span,
     }
 }
 

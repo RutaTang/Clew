@@ -223,9 +223,13 @@ impl Window {
 
     /// What is on screen, as the picture `to` (`.png` put after it).
     pub(super) fn draw_to(&mut self, to: &std::path::Path) {
+        self.draw_pointed(to, mouse::Cursor::Unavailable);
+    }
+
+    /// [`Window::draw_to`], the pointer at `cursor`.
+    pub(super) fn draw_pointed(&mut self, to: &std::path::Path, cursor: mouse::Cursor) {
         let cache = self.cache.take().expect("the last turn's");
-        let (size, cursor) = (self.size, mouse::Cursor::Unavailable);
-        let drawn = frame_of_window(&self.app, to, size, cursor, &mut self.renderer, cache);
+        let drawn = frame_of_window(&self.app, to, self.size, cursor, &mut self.renderer, cache);
         self.cache = Some(drawn);
     }
 
@@ -961,8 +965,14 @@ fn a_press_beside_the_blocks_lets_go_of_what_was_jumped_to() {
 
 /// By hand, a Markdown file read as its page, its formulas typeset, drawn to
 /// a picture: `PAGE_FILE=<file> PAGE_SHOT=<picture, .png put after it>`
-/// (light with `PROBE_LIGHT`). `cargo test --offline --locked -p clew --bin
-/// clew -- --ignored --nocapture by_hand_a_markdown_file_drawn_as_its_page`.
+/// (light with `PROBE_LIGHT`). Its diagrams are drawn too. With `PAGE_FLIP`,
+/// every fold of it is turned from how the file has it (`details` or
+/// `sections` for those alone); with
+/// `PAGE_LINE=<n>` it is gone to that line, as a jump goes; with
+/// `PAGE_POINTER=<x>,<y>` the pointer is there; and with `PAGE_SOURCE` it is
+/// its text that is drawn. `cargo test --offline
+/// --locked -p clew --bin clew -- --ignored --nocapture
+/// by_hand_a_markdown_file_drawn_as_its_page`.
 #[test]
 #[ignore = "reads the file PAGE_FILE names"]
 fn by_hand_a_markdown_file_drawn_as_its_page() {
@@ -971,12 +981,50 @@ fn by_hand_a_markdown_file_drawn_as_its_page() {
     };
     let source = std::fs::read_to_string(&file).expect("the file");
     let mut window = Window::reading(&source);
-    window.told(Message::Tick);
-    window.app.settle_formulas();
     // (The theme is set once the app is made: making it sets the dark one.)
     crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    window.awaited = Some(|message| {
+        matches!(
+            message,
+            Message::Content(crate::ContentMsg::SvgsGenerated { .. })
+        )
+    });
+    window.told(Message::Tick);
+    window.app.settle_formulas();
+    // (A diagram takes the theme's colours on the thread that draws it, and
+    // in a test each thread has a theme of its own: drawn again on this.)
+    let diagrams = window.viewer().md.as_ref().map(|doc| doc.diagrams.clone());
+    for (key, text) in diagrams.unwrap_or_default() {
+        if let Some(raw) = crate::ai::render::mermaid_svg(&text) {
+            window.app.insert_svg(key, crate::richmd::prepare_svg(&raw));
+        }
+    }
+    if let Ok(which) = std::env::var("PAGE_FLIP") {
+        let folds = window.viewer().md.as_ref().map(|doc| doc.folds.clone());
+        let turned = |fold: &&crate::editor::mddoc::Fold| match which.as_str() {
+            "details" => fold.details,
+            "sections" => !fold.details,
+            _ => true,
+        };
+        for fold in folds.unwrap_or_default().iter().filter(turned) {
+            let key = fold.key;
+            window.told(Message::Editor(EditorMsg::PageFold { pane: 0, key }));
+        }
+    }
+    let line = std::env::var("PAGE_LINE").ok().and_then(|l| l.parse().ok());
+    if let Some(line) = line {
+        window.told(Message::Editor(EditorMsg::OutlineJump(line)));
+    }
+    if std::env::var_os("PAGE_SOURCE").is_some() {
+        window.told(Message::Editor(EditorMsg::ToggleMarkdownSource(0)));
+    }
     window.told(Message::Noop);
-    window.draw_to(std::path::Path::new(&shot));
+    let pointer = std::env::var("PAGE_POINTER").ok().and_then(|at| {
+        let (x, y) = at.split_once(',')?;
+        Some(Point::new(x.trim().parse().ok()?, y.trim().parse().ok()?))
+    });
+    let cursor = pointer.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
+    window.draw_pointed(std::path::Path::new(&shot), cursor);
     crate::theme::set_light(false);
 }
 
@@ -1031,4 +1079,209 @@ fn a_press_on_a_link_or_a_copy_lets_go_of_what_was_jumped_to() {
         ),
         "{copies:?}"
     );
+}
+
+impl Window {
+    /// The items of the page that are drawn, each with where it is.
+    fn drawn(&mut self) -> Vec<(usize, Rectangle)> {
+        let mut drawn = super::super::spots::Drawn::default();
+        self.ask(&mut drawn);
+        drawn.0
+    }
+
+    /// Which of the page's items are drawn.
+    fn shown(&mut self) -> Vec<usize> {
+        self.drawn().iter().map(|(item, _)| *item).collect()
+    }
+
+    /// A press and its release at `at`, after the pointer has come there.
+    fn click(&mut self, at: Point) {
+        let events = [
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        self.turn(iced::Task::none(), &events, mouse::Cursor::Available(at));
+    }
+
+    /// Whether the last turn's widgets asked for a fold to be turned.
+    fn folded(&self) -> bool {
+        let fold = |m: &Message| matches!(m, Message::Editor(EditorMsg::PageFold { .. }));
+        self.published.iter().any(fold)
+    }
+}
+
+/// A `<details>` is folded under its summary till that is pressed, anywhere
+/// in its row, and folded again at the next press: all of one was always
+/// shown, and a README's long logs and option tables with it.
+#[test]
+fn a_press_on_a_summary_opens_what_is_under_it() {
+    let source =
+        "Before.\n\n<details>\n<summary>More</summary>\n\nHidden words.\n\n</details>\n\nAfter.\n";
+    let mut window = Window::reading(source);
+    assert_eq!(window.shown(), [0, 1, 3]);
+    let key = window.viewer().shows_page().unwrap().folds[0].key;
+    let summary = window.drawn()[1].1;
+    // Far along its row, past its words.
+    let at = Point::new(summary.x + summary.width - 40.0, summary.center_y());
+    window.click(at);
+    assert!(window.folded(), "{:?}", window.published);
+    assert_eq!(window.shown(), [0, 1, 2, 3]);
+    assert!(window.viewer().page.flipped.contains(&key));
+    // What is under it has taken no room from the summary.
+    assert_eq!(window.drawn()[1].1, summary);
+    window.click(at);
+    assert_eq!(window.shown(), [0, 1, 3]);
+    assert!(window.viewer().page.flipped.is_empty());
+
+    // One the file has open is shown, and folds at a press.
+    let mut window = Window::reading(&source.replace("<details>", "<details open>"));
+    assert_eq!(window.shown(), [0, 1, 2, 3]);
+    window.click(at);
+    assert_eq!(window.shown(), [0, 1, 3]);
+}
+
+/// A section folds at the arrow in the margin before its heading, and opens
+/// there again; a press on the heading itself folds nothing.
+#[test]
+fn a_section_folds_at_the_arrow_before_its_heading() {
+    let source = "# Title\n\nIntro.\n\n## One\n\nText of one.\n\n- a\n\n## Two\n\nText of two.\n";
+    let mut window = Window::reading(source);
+    assert_eq!(window.shown(), [0, 1, 2, 3, 4, 5, 6]);
+    let heading = window.drawn()[2].1;
+    window.click(Point::new(heading.x + 30.0, heading.center_y()));
+    assert!(!window.folded(), "{:?}", window.published);
+    assert_eq!(window.shown(), [0, 1, 2, 3, 4, 5, 6]);
+
+    // Down the margin beside the heading, to its arrow.
+    let mut arrow = None;
+    for y in (heading.y as usize..(heading.y + heading.height) as usize).step_by(3) {
+        let at = Point::new(heading.x - 16.0, y as f32);
+        window.click(at);
+        if window.folded() {
+            arrow = Some(at);
+            break;
+        }
+    }
+    let arrow = arrow.expect("no press in the margin folded it");
+    assert_eq!(window.shown(), [0, 1, 2, 5, 6]);
+    // The heading is where it was, and so is its arrow, which opens it.
+    assert_eq!(window.drawn()[2].1, heading);
+    window.click(arrow);
+    assert!(window.folded(), "{:?}", window.published);
+    assert_eq!(window.shown(), [0, 1, 2, 3, 4, 5, 6]);
+
+    // The title's section is all the page.
+    let title = window.viewer().shows_page().unwrap().folds[0].key;
+    window.told(Message::Editor(EditorMsg::PageFold {
+        pane: 0,
+        key: title,
+    }));
+    assert_eq!(window.shown(), [0]);
+}
+
+/// A jump to what is folded away opens what it is folded under, and lands
+/// on it: a link to a heading in a `<details>`, an outline's line. A place
+/// the page was read at, restored, opens nothing: the page is at what heads
+/// the fold.
+#[test]
+fn a_jump_into_what_is_folded_opens_it() {
+    let source = "# Title\n\n<details>\n<summary>More</summary>\n\n## Inside\n\nHidden words.\n\n</details>\n\n## After\n\nLast.\n";
+    let mut window = Window::reading(source);
+    assert_eq!(window.shown(), [0, 1, 4, 5]);
+    let doc = window.viewer().shows_page().unwrap().clone();
+    let details = doc.fold_at(1).unwrap().key;
+    let section = doc.fold_at(2).unwrap().key;
+    window.told(Message::Editor(EditorMsg::PageLink {
+        pane: 0,
+        url: "#inside".into(),
+    }));
+    assert_eq!(window.shown(), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(window.viewer().page.gone_to, Some(2));
+
+    let fold = |key| Message::Editor(EditorMsg::PageFold { pane: 0, key });
+    window.told(fold(details));
+    assert_eq!(window.shown(), [0, 1, 4, 5]);
+    // Folded twice over: under its heading, and in the details.
+    window.told(fold(section));
+    assert_eq!(doc.line_of(3), 8);
+    window.told(Message::Editor(EditorMsg::OutlineJump(8)));
+    assert_eq!(window.shown(), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(window.viewer().page.gone_to, Some(3));
+    assert_eq!(
+        window.viewer().page.flipped,
+        std::collections::HashSet::from([details])
+    );
+
+    // A long page, read in the middle of what is then folded.
+    let part = |from: usize| -> String {
+        (from..from + 40)
+            .map(|i| format!("Words {i}, and more of them to fill a line of the page.\n\n"))
+            .collect()
+    };
+    let source = format!(
+        "{}<details>\n<summary>More</summary>\n\n{}</details>\n\n{}",
+        part(0),
+        part(100),
+        part(200)
+    );
+    let mut window = Window::reading(&source);
+    let doc = window.viewer().shows_page().unwrap().clone();
+    let fold = doc.folds[0].clone();
+    assert_eq!((fold.head, fold.end), (40, 81));
+    let inside = fold.head + 20;
+    window.app.active_viewer_mut().unwrap().page.goal = Some((inside, -super::super::OVER));
+    window.told(Message::Noop);
+    assert_eq!(window.seen().top, fold.head, "{:?}", window.seen());
+    assert!(window.viewer().page.flipped.is_empty(), "left folded");
+    // What is under the fold is not in the page.
+    assert!(window.shown().iter().all(|item| !fold.hides(*item)));
+
+    window.told(Message::Editor(EditorMsg::OutlineJump(doc.line_of(inside))));
+    assert!(window.viewer().page.flipped.contains(&fold.key));
+    assert_eq!(window.seen().top, inside, "{:?}", window.seen());
+    assert_eq!(window.viewer().page.gone_to, Some(inside));
+}
+
+/// A block fenced as `mermaid` is the diagram Mermaid draws of it: nothing
+/// in its place for the moment that takes, and its text where it cannot be
+/// drawn. It was always its text.
+#[test]
+fn a_mermaid_block_of_a_page_is_its_diagram() {
+    let source = "Before.\n\n```mermaid\ngraph LR\n  A --> B\n```\n\nAfter.\n";
+    let drawn = |message: &Message| {
+        matches!(
+            message,
+            Message::Content(crate::ContentMsg::SvgsGenerated { .. })
+        )
+    };
+    let mut window = Window::reading(source);
+    let doc = window.viewer().shows_page().unwrap().clone();
+    let [(key, _)] = doc.diagrams[..] else {
+        panic!("{:?}", doc.diagrams);
+    };
+    // Asked for, and on its way (its task let go: it never arrives). A
+    // window drawn in software has spoken at its first frame, and asked
+    // for it then.
+    let _ = window.app.draw_mermaid();
+    assert!(window.app.proj.explain.svg_drawing.contains(&key));
+    window.told(Message::Noop);
+    assert_eq!(window.shown(), [0, 2]);
+    // It could not be drawn.
+    window.app.proj.explain.svg_drawing.remove(&key);
+    window.app.proj.explain.svg_failed.insert(key, "bad".into());
+    window.told(Message::Noop);
+    assert_eq!(window.shown(), [0, 1, 2]);
+    let as_text = window.drawn()[1].1.height;
+    assert!(as_text > 40.0, "{as_text}");
+
+    let mut window = Window::reading(source);
+    window.app.proj.explain.svg_drawing.remove(&key);
+    window.awaited = Some(drawn);
+    window.told(Message::Tick);
+    let picture = window.app.proj.explain.svgs.get(&key).expect("drawn");
+    let tall = picture.height * picture.full_width / picture.width;
+    let block = window.drawn()[1].1;
+    assert!((block.height - tall).abs() < 1.5, "{block:?} for {tall}");
+    assert!(block.height != as_text);
 }

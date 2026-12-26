@@ -65,6 +65,67 @@ use std::sync::Arc;
 
 pub use core::text::Highlight;
 pub use pulldown_cmark::HeadingLevel;
+// clew patch: the kinds of note a quote may be (`Item::Alert`).
+pub use pulldown_cmark::BlockQuoteKind;
+
+/// clew patch: marks a text may hold that set what stands between two of
+/// them apart, each a private character no file is written with: a wash
+/// behind the words (`<mark>`), a line under them (`<u>`, `<ins>`), and
+/// letters set small over the line or under it (`<sup>`, `<sub>`). Markdown
+/// has no way to write these, and whoever reads HTML as markdown writes them
+/// so. Each is the mark that begins it, and the one that ends it.
+pub mod set_apart {
+    /// A wash behind the words.
+    pub const MARKED: (char, char) = ('\u{10F110}', '\u{10F111}');
+    /// A line under them.
+    pub const UNDERLINED: (char, char) = ('\u{10F112}', '\u{10F113}');
+    /// Small, over the line.
+    pub const HIGH: (char, char) = ('\u{10F114}', '\u{10F115}');
+    /// Small, under it.
+    pub const LOW: (char, char) = ('\u{10F116}', '\u{10F117}');
+
+    /// Whether `c` is one of the marks.
+    pub fn is_mark(c: char) -> bool {
+        ('\u{10F110}'..='\u{10F117}').contains(&c)
+    }
+}
+
+/// clew patch: how words are set apart from those round them
+/// ([`set_apart`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Apart {
+    marked: bool,
+    underlined: bool,
+    high: bool,
+    low: bool,
+}
+
+impl Apart {
+    /// Read `mark`: whether it was one.
+    fn read(&mut self, mark: char) -> bool {
+        let (set, on) = match mark {
+            c if c == set_apart::MARKED.0 => (&mut self.marked, true),
+            c if c == set_apart::MARKED.1 => (&mut self.marked, false),
+            c if c == set_apart::UNDERLINED.0 => (&mut self.underlined, true),
+            c if c == set_apart::UNDERLINED.1 => (&mut self.underlined, false),
+            c if c == set_apart::HIGH.0 => (&mut self.high, true),
+            c if c == set_apart::HIGH.1 => (&mut self.high, false),
+            c if c == set_apart::LOW.0 => (&mut self.low, true),
+            c if c == set_apart::LOW.1 => (&mut self.low, false),
+            _ => return false,
+        };
+        *set = on;
+        true
+    }
+}
+
+/// clew patch: the stretch that asks for letters set over the line, and the
+/// one that asks for them under it: Clew's patched shaper reads them so
+/// (`raised` in cosmic-text's `shape.rs`), and whoever draws the spans sizes
+/// them.
+pub const HIGH_STRETCH: font::Stretch = font::Stretch::ExtraExpanded;
+/// See [`HIGH_STRETCH`].
+pub const LOW_STRETCH: font::Stretch = font::Stretch::ExtraCondensed;
 
 /// A [`String`] representing a [URI] in a Markdown document
 ///
@@ -226,6 +287,14 @@ pub enum Item {
     },
     /// A quote.
     Quote(Vec<Item>),
+    /// clew patch: a quote that is a note of a kind, as GitHub has them:
+    /// `> [!NOTE]`.
+    Alert {
+        /// Which kind.
+        kind: BlockQuoteKind,
+        /// What it says.
+        items: Vec<Item>,
+    },
     /// A horizontal separator.
     Rule,
     /// A table.
@@ -272,6 +341,12 @@ impl Text {
         }
     }
 
+    /// clew patch: the words of a paragraph or a heading: an address
+    /// written bare among them is a link to it ([`linked`]).
+    fn words(spans: Vec<Span>) -> Self {
+        Self::new(linked(spans))
+    }
+
     /// Returns the [`rich_text()`] spans ready to be used for the given style.
     ///
     /// This method performs caching for you. It will only reallocate if the [`Style`]
@@ -297,6 +372,8 @@ enum Span {
         strong: bool,
         emphasis: bool,
         code: bool,
+        // clew patch: see `set_apart`.
+        apart: Apart,
     },
     #[cfg(feature = "highlighter")]
     Highlight {
@@ -316,6 +393,155 @@ fn is_blank(spans: &[Span]) -> bool {
     })
 }
 
+/// clew patch: `spans` with every address written bare in them a link to
+/// it, as GitHub reads one: `https://example.com`, `www.example.com`. One
+/// already a link's words, or code, stays as it is.
+fn linked(spans: Vec<Span>) -> Vec<Span> {
+    let may = |span: &Span| {
+        matches!(
+            span,
+            Span::Standard { text, link: None, code: false, .. }
+                if text.contains("://") || text.contains("www.")
+        )
+    };
+    if !spans.iter().any(may) {
+        return spans;
+    }
+    // The parser gives an address in pieces, cut at every `_` and `&` of
+    // it: words set alike are read as one.
+    let mut whole: Vec<Span> = Vec::with_capacity(spans.len());
+    for span in spans {
+        if let (
+            Some(Span::Standard {
+                text: before,
+                strikethrough: s0,
+                link: None,
+                strong: b0,
+                emphasis: e0,
+                code: false,
+                apart: a0,
+            }),
+            Span::Standard {
+                text,
+                strikethrough,
+                link: None,
+                strong,
+                emphasis,
+                code: false,
+                apart,
+            },
+        ) = (whole.last_mut(), &span)
+            && (*s0, *b0, *e0, *a0) == (*strikethrough, *strong, *emphasis, *apart)
+        {
+            before.push_str(text);
+            continue;
+        }
+        whole.push(span);
+    }
+    let mut out = Vec::with_capacity(whole.len());
+    for span in whole {
+        let Span::Standard {
+            text,
+            strikethrough,
+            link: None,
+            strong,
+            emphasis,
+            code: false,
+            apart,
+        } = span
+        else {
+            out.push(span);
+            continue;
+        };
+        let piece = |text: &str, link: Option<Uri>| Span::Standard {
+            text: text.to_owned(),
+            strikethrough,
+            link,
+            strong,
+            emphasis,
+            code: false,
+            apart,
+        };
+        let mut at = 0;
+        for (range, url) in bare_links(&text) {
+            if range.start > at {
+                out.push(piece(&text[at..range.start], None));
+            }
+            out.push(piece(&text[range.clone()], Some(url)));
+            at = range.end;
+        }
+        if at < text.len() {
+            out.push(piece(&text[at..], None));
+        }
+    }
+    out
+}
+
+/// clew patch: the addresses written bare in `text`, each where it is and
+/// what it leads to. As GitHub tells one: it begins with `http://`,
+/// `https://` or `www.`, at the start of a word; it runs to the next space
+/// or `<`; and what ends a sentence after it — a full stop, a comma, a
+/// bracket that closes none of its own — is not of it. And it ends before a
+/// letter of a script written without spaces: `见 https://example.com。` is
+/// the address, and the full stop.
+fn bare_links(text: &str) -> Vec<(Range<usize>, Uri)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while from < text.len() {
+        let rest = &text[from..];
+        let next = ["https://", "http://", "www."]
+            .iter()
+            .filter_map(|begins| rest.find(begins).map(|at| (at, *begins)))
+            .min_by_key(|(at, _)| *at);
+        let Some((at, begins)) = next else { break };
+        let (start, www) = (from + at, begins == "www.");
+        let named = start + begins.len();
+        let begins_word = match text[..start].chars().next_back() {
+            None => true,
+            Some(c) if www => {
+                c.is_whitespace() || matches!(c, '*' | '_' | '~' | '(') || c >= '\u{2E80}'
+            }
+            Some(c) => !c.is_ascii_alphabetic(),
+        };
+        let of_name = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_');
+        let name = text[named..].bytes().take_while(of_name).count();
+        let name = &text[named..named + name];
+        let named_well = name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && (!www || name.trim_end_matches('.').contains('.'));
+        if !begins_word || !named_well {
+            from = named;
+            continue;
+        }
+        let ends = |c: char| {
+            c.is_whitespace()
+                || c == '<'
+                || ('\u{2000}'..='\u{206F}').contains(&c)
+                || c >= '\u{2E80}'
+        };
+        let mut end = text[named..].find(ends).map_or(text.len(), |n| named + n);
+        loop {
+            let link = &text[start..end];
+            match link.chars().next_back() {
+                Some('?' | '!' | '.' | ',' | ':' | ';' | '*' | '_' | '~' | '\'' | '"') => end -= 1,
+                Some(')') if link.matches(')').count() > link.matches('(').count() => end -= 1,
+                _ => break,
+            }
+        }
+        if end <= named {
+            from = named;
+            continue;
+        }
+        let written = &text[start..end];
+        let url = match www {
+            true => format!("http://{written}"),
+            false => written.to_owned(),
+        };
+        found.push((start..end, url));
+        from = end;
+    }
+    found
+}
+
 impl Span {
     fn view(&self, style: &Style) -> text::Span<'static, Uri> {
         match self {
@@ -326,8 +552,11 @@ impl Span {
                 strong,
                 emphasis,
                 code,
+                apart,
             } => {
-                let span = span(text.clone()).strikethrough(*strikethrough);
+                let span = span(text.clone())
+                    .strikethrough(*strikethrough)
+                    .underline(apart.underlined);
 
                 let span = if *code {
                     span.font(style.inline_code_font)
@@ -335,22 +564,37 @@ impl Span {
                         .background(style.inline_code_highlight.background)
                         .border(style.inline_code_highlight.border)
                         .padding(style.inline_code_padding)
-                } else if *strong || *emphasis {
+                } else if *strong || *emphasis || apart.high || apart.low {
                     span.font(Font {
                         weight: if *strong {
                             font::Weight::Bold
                         } else {
-                            font::Weight::Normal
+                            style.font.weight
                         },
                         style: if *emphasis {
                             font::Style::Italic
                         } else {
                             font::Style::Normal
                         },
+                        // clew patch: see `HIGH_STRETCH`.
+                        stretch: if apart.high {
+                            HIGH_STRETCH
+                        } else if apart.low {
+                            LOW_STRETCH
+                        } else {
+                            style.font.stretch
+                        },
                         ..style.font
                     })
                 } else {
                     span.font(style.font)
+                };
+
+                // clew patch: see `set_apart`.
+                let span = if apart.marked && !*code {
+                    span.background(style.mark_background)
+                } else {
+                    span
                 };
 
                 if let Some(link) = link.as_ref() {
@@ -540,7 +784,8 @@ fn parse_with<'a>(
 ) -> impl Iterator<Item = (Item, &'a str, HashSet<String>)> + 'a {
     enum Scope {
         List(List),
-        Quote(Vec<Item>),
+        // clew patch: and the kind of note it is, where it is one.
+        Quote(Option<BlockQuoteKind>, Vec<Item>),
         Table {
             alignment: Vec<pulldown_cmark::Alignment>,
             columns: Vec<Column>,
@@ -572,6 +817,8 @@ fn parse_with<'a>(
     // whether an image met now begins a line.
     let mut heading = None;
     let mut begins_line = true;
+    // clew patch: how the words being read are set apart (`set_apart`).
+    let mut apart = Apart::default();
 
     #[cfg(feature = "highlighter")]
     let mut highlighter = None;
@@ -582,7 +829,10 @@ fn parse_with<'a>(
             | pulldown_cmark::Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS
             | pulldown_cmark::Options::ENABLE_TABLES
             | pulldown_cmark::Options::ENABLE_STRIKETHROUGH
-            | pulldown_cmark::Options::ENABLE_TASKLISTS,
+            | pulldown_cmark::Options::ENABLE_TASKLISTS
+            // clew patch: a quote that begins `[!NOTE]` is a note
+            // (`Item::Alert`).
+            | pulldown_cmark::Options::ENABLE_GFM,
         {
             let references = state.borrow().references.clone();
             let broken_links = broken_links.clone();
@@ -621,7 +871,7 @@ fn parse_with<'a>(
                 Scope::List(list) => {
                     list.bullets.last_mut().expect("item context").push(item);
                 }
-                Scope::Quote(items) => {
+                Scope::Quote(_, items) => {
                     items.push(item);
                 }
                 Scope::Table { current, .. } => {
@@ -686,7 +936,7 @@ fn parse_with<'a>(
                 if is_blank(&spans) {
                     None
                 } else {
-                    let words = Text::new(spans.drain(..).collect());
+                    let words = Text::words(spans.drain(..).collect());
 
                     produce(
                         state.borrow_mut(),
@@ -706,7 +956,7 @@ fn parse_with<'a>(
                     produce(
                         state.borrow_mut(),
                         &mut stack,
-                        Item::Paragraph(Text::new(spans.drain(..).collect())),
+                        Item::Paragraph(Text::words(spans.drain(..).collect())),
                         source,
                     )
                 };
@@ -726,19 +976,19 @@ fn parse_with<'a>(
                 begins_line = true;
                 None
             }
-            pulldown_cmark::Tag::BlockQuote(_kind) if !metadata => {
+            pulldown_cmark::Tag::BlockQuote(kind) if !metadata => {
                 let prev = if spans.is_empty() {
                     None
                 } else {
                     produce(
                         state.borrow_mut(),
                         &mut stack,
-                        Item::Paragraph(Text::new(spans.drain(..).collect())),
+                        Item::Paragraph(Text::words(spans.drain(..).collect())),
                         source,
                     )
                 };
 
-                stack.push(Scope::Quote(Vec::new()));
+                stack.push(Scope::Quote(kind, Vec::new()));
 
                 prev
             }
@@ -786,7 +1036,7 @@ fn parse_with<'a>(
                     produce(
                         state.borrow_mut(),
                         &mut stack,
-                        Item::Paragraph(Text::new(spans.drain(..).collect())),
+                        Item::Paragraph(Text::words(spans.drain(..).collect())),
                         source,
                     )
                 }
@@ -819,7 +1069,20 @@ fn parse_with<'a>(
             }
             _ => None,
         },
-        pulldown_cmark::Event::End(tag) => match tag {
+        pulldown_cmark::Event::End(tag) => {
+            // clew patch: what is set apart is so to the end of its block at
+            // the most, as an HTML element left open is closed there. (Its
+            // words are read by then: this is for those that follow.)
+            if matches!(
+                tag,
+                pulldown_cmark::TagEnd::Paragraph
+                    | pulldown_cmark::TagEnd::Heading(_)
+                    | pulldown_cmark::TagEnd::Item
+                    | pulldown_cmark::TagEnd::TableCell
+            ) {
+                apart = Apart::default();
+            }
+            match tag {
             pulldown_cmark::TagEnd::Heading(level) if !metadata => {
                 // clew patch: nothing more where its words came before an
                 // image, and no words came after.
@@ -831,7 +1094,7 @@ fn parse_with<'a>(
                 produce(
                     state.borrow_mut(),
                     &mut stack,
-                    Item::Heading(level, Text::new(spans.drain(..).collect())),
+                    Item::Heading(level, Text::words(spans.drain(..).collect())),
                     source,
                 )
             }
@@ -858,7 +1121,7 @@ fn parse_with<'a>(
                     produce(
                         state.borrow_mut(),
                         &mut stack,
-                        Item::Paragraph(Text::new(spans.drain(..).collect())),
+                        Item::Paragraph(Text::words(spans.drain(..).collect())),
                         source,
                     )
                 }
@@ -870,7 +1133,7 @@ fn parse_with<'a>(
                     produce(
                         state.borrow_mut(),
                         &mut stack,
-                        Item::Paragraph(Text::new(spans.drain(..).collect())),
+                        Item::Paragraph(Text::words(spans.drain(..).collect())),
                         source,
                     )
                 }
@@ -895,14 +1158,17 @@ fn parse_with<'a>(
             pulldown_cmark::TagEnd::BlockQuote(_kind) if !metadata => {
                 let scope = stack.pop()?;
 
-                let Scope::Quote(quote) = scope else {
+                let Scope::Quote(kind, quote) = scope else {
                     return None;
                 };
 
                 produce(
                     state.borrow_mut(),
                     &mut stack,
-                    Item::Quote(quote),
+                    match kind {
+                        Some(kind) => Item::Alert { kind, items: quote },
+                        None => Item::Quote(quote),
+                    },
                     source,
                 )
             }
@@ -971,7 +1237,7 @@ fn parse_with<'a>(
                     let _ = produce(
                         state.borrow_mut(),
                         &mut stack,
-                        Item::Paragraph(Text::new(spans.drain(..).collect())),
+                        Item::Paragraph(Text::words(spans.drain(..).collect())),
                         source,
                     );
                 }
@@ -1001,7 +1267,8 @@ fn parse_with<'a>(
                 None
             }
             _ => None,
-        },
+            }
+        }
         pulldown_cmark::Event::Text(text) if !metadata => {
             if code_block {
                 code.push_str(&text);
@@ -1024,22 +1291,37 @@ fn parse_with<'a>(
                         strikethrough,
                         link: link.clone(),
                         code: false,
+                        apart: Apart::default(),
                     }]));
                 }
 
                 return None;
             }
 
-            let span = Span::Standard {
-                text: text.into_string(),
-                strong,
-                emphasis,
-                strikethrough,
-                link: link.clone(),
-                code: false,
+            // clew patch: the marks in it are read, and not shown
+            // (`set_apart`).
+            let mut words = String::new();
+            let mut said = |words: &mut String, apart: Apart| {
+                if !words.is_empty() {
+                    spans.push(Span::Standard {
+                        text: mem::take(words),
+                        strong,
+                        emphasis,
+                        strikethrough,
+                        link: link.clone(),
+                        code: false,
+                        apart,
+                    });
+                }
             };
-
-            spans.push(span);
+            for c in text.chars() {
+                let before = apart;
+                match apart.read(c) {
+                    true => said(&mut words, before),
+                    false => words.push(c),
+                }
+            }
+            said(&mut words, apart);
 
             None
         }
@@ -1051,6 +1333,7 @@ fn parse_with<'a>(
                 strikethrough,
                 link: link.clone(),
                 code: true,
+                apart,
             };
 
             spans.push(span);
@@ -1064,6 +1347,7 @@ fn parse_with<'a>(
                 emphasis,
                 link: link.clone(),
                 code: false,
+                apart,
             });
             None
         }
@@ -1076,6 +1360,7 @@ fn parse_with<'a>(
                 emphasis,
                 link: link.clone(),
                 code: false,
+                apart,
             });
             None
         }
@@ -1185,6 +1470,8 @@ pub struct Style {
     pub code_block_font: Font,
     /// The [`Color`] to be applied to links.
     pub link_color: Color,
+    /// clew patch: the wash behind words that are marked (`<mark>`).
+    pub mark_background: Color,
 }
 
 impl Style {
@@ -1201,6 +1488,7 @@ impl Style {
             inline_code_font: Font::MONOSPACE,
             code_block_font: Font::MONOSPACE,
             link_color: palette.primary,
+            mark_background: color!(0xfff8c5),
         }
     }
 }
@@ -1337,6 +1625,7 @@ where
             bullets,
         } => viewer.ordered_list(settings, *start, bullets),
         Item::Quote(quote) => viewer.quote(settings, quote),
+        Item::Alert { kind, items } => viewer.alert(settings, *kind, items),
         Item::Rule => viewer.rule(settings),
         Item::Table { columns, rows } => viewer.table(settings, columns, rows),
     }
@@ -1737,6 +2026,19 @@ where
         contents: &'a [Item],
     ) -> Element<'a, Message, Theme, Renderer> {
         quote(self, settings, contents)
+    }
+
+    /// clew patch: displays a quote that is a note of a kind
+    /// ([`Item::Alert`]).
+    ///
+    /// By default, as any quote.
+    fn alert(
+        &self,
+        settings: Settings,
+        _kind: BlockQuoteKind,
+        contents: &'a [Item],
+    ) -> Element<'a, Message, Theme, Renderer> {
+        self.quote(settings, contents)
     }
 
     /// Displays a rule.

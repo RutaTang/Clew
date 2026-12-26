@@ -17,6 +17,13 @@
 //! lines of its own is read whole before markdown reads them
 //! ([`lines_of_a_formula`]): a `- b` in it was a list's item.
 //!
+//! What GitHub reads past markdown's own is read too: a `<details>` folds
+//! under its summary, and a section under its heading ([`Fold`]); a footnote
+//! is a number set high that leads to its text at the page's end; an HTML
+//! table is a table; a quote that begins `[!NOTE]` is a note; an emoji
+//! written by its name is the emoji; and a block fenced as `mermaid` is
+//! drawn (`App::draw_mermaid`).
+//!
 //! Each of its blocks is known by the line it is written at ([`Spot`]), and
 //! each heading by the name a link in the page gives it: a page is opened at
 //! a line, and left for its source where it was read. So is the page of a
@@ -27,9 +34,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use iced::widget::markdown::{self, Bullet, Item};
+use iced::widget::markdown::{self, Bullet, Item, set_apart};
 use iced::widget::{image, svg};
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use clew_core::passages::page::Place;
 
@@ -71,6 +78,12 @@ pub struct Doc {
     pub spots: Vec<Spot>,
     /// Its headings, in order: what its outline lists.
     pub headings: Vec<Heading>,
+    /// What of it folds, in the order of what heads each: a `<details>`
+    /// under its summary, a section under its heading.
+    pub folds: Vec<Fold>,
+    /// Its diagrams, each once: what Mermaid draws, by the key its drawing
+    /// is kept under, with its text (`App::draw_mermaid`).
+    pub diagrams: Vec<(u64, String)>,
     /// The item each of its headings and anchors is, by the name a link
     /// gives it: `#getting-started`.
     names: HashMap<String, usize>,
@@ -96,6 +109,47 @@ pub struct Heading {
     /// Which of the document's items it is.
     pub item: usize,
 }
+
+/// A part of a document that folds under what heads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fold {
+    /// The item that heads it, and stays: a summary, a heading.
+    pub head: usize,
+    /// The item after the last it hides.
+    pub end: usize,
+    /// Whether it is a `<details>`, and not a heading's section.
+    pub details: bool,
+    /// Whether the file has it open: a section, and a `<details open>`.
+    pub open: bool,
+    /// What it is known by, the file read again: its heading's name, or its
+    /// summary's words.
+    pub key: u64,
+}
+
+impl Fold {
+    /// Whether it is open: `flipped` are those the reader turned from how
+    /// the file has them.
+    pub fn is_open(&self, flipped: &HashSet<u64>) -> bool {
+        self.open != flipped.contains(&self.key)
+    }
+
+    /// Whether `item` is of what it hides, folded.
+    pub fn hides(&self, item: usize) -> bool {
+        self.head < item && item < self.end
+    }
+}
+
+/// Marks left in the markdown a file is rewritten as, each a paragraph of
+/// its own that is read and not shown ([`Kept`]), in a private character no
+/// file is written with: where a `<details>` begins — closed, or open — and
+/// where it ends; where its `<summary>` does; and where an HTML table
+/// stands, with which of the tables it is after it.
+const DETAILS: char = '\u{10F120}';
+const DETAILS_OPEN: char = '\u{10F121}';
+const DETAILS_END: char = '\u{10F122}';
+const SUMMARY: char = '\u{10F123}';
+const SUMMARY_END: char = '\u{10F124}';
+const TABLE: char = '\u{10F125}';
 
 /// Where one of a document's items is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,6 +440,40 @@ impl Doc {
         Some(&self.spots.get(before.checked_sub(1)?)?.place)
     }
 
+    /// The fold its item `item` heads.
+    pub fn fold_at(&self, item: usize) -> Option<&Fold> {
+        let at = self.folds.binary_search_by_key(&item, |f| f.head).ok()?;
+        Some(&self.folds[at])
+    }
+
+    /// Which of its items are folded away, `flipped` being the folds the
+    /// reader turned from how the file has them.
+    pub fn hidden(&self, flipped: &HashSet<u64>) -> Vec<bool> {
+        let mut hidden = vec![false; self.items()];
+        for fold in self.folds.iter().filter(|f| !f.is_open(flipped)) {
+            let end = fold.end.min(hidden.len());
+            hidden[(fold.head + 1).min(end)..end].fill(true);
+        }
+        hidden
+    }
+
+    /// The folds to turn for `item` to be shown: those closed over it.
+    pub fn closed_over(&self, item: usize, flipped: &HashSet<u64>) -> Vec<u64> {
+        let closed = |f: &&Fold| f.hides(item) && !f.is_open(flipped);
+        self.folds.iter().filter(closed).map(|f| f.key).collect()
+    }
+
+    /// `item`, or what stands for it while it is folded away: what heads
+    /// the outermost closed fold over it.
+    pub fn shown_for(&self, item: usize, flipped: &HashSet<u64>) -> usize {
+        let closed = |f: &&Fold| f.hides(item) && !f.is_open(flipped);
+        let head = self.folds.iter().filter(closed).map(|f| f.head).min();
+        match head {
+            Some(head) if head < item => self.shown_for(head, flipped),
+            _ => item,
+        }
+    }
+
     /// The item a link in the page calls `name`: `getting-started`.
     pub fn named(&self, name: &str) -> Option<usize> {
         let found = self
@@ -457,7 +545,7 @@ impl Named {
     /// A heading of these words, named as GitHub names it: its letters and
     /// numbers in lower case, with a hyphen for a space — and for the second
     /// of two alike, a number after it.
-    fn heading(&mut self, words: &str, item: usize) {
+    fn heading(&mut self, words: &str, item: usize) -> String {
         let kept = |c: &char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
         let name: String = words.trim().to_lowercase().chars().filter(kept).collect();
         let name = name.replace(' ', "-");
@@ -467,7 +555,8 @@ impl Named {
             n => format!("{name}-{n}"),
         };
         *many += 1;
-        self.names.entry(called).or_insert(item);
+        self.names.entry(called.clone()).or_insert(item);
+        called
     }
 }
 
@@ -556,8 +645,9 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
     let (read, moved) = richmd::brackets_read(source, &mut in_brackets);
     let source = &*read;
     runs.note(in_brackets);
-    // As the Import Graph reads the file for its links.
-    let parser = Parser::new_ext(source, clew_core::markdown::options());
+    // As the Import Graph reads the file for its links; and its footnotes.
+    let options = clew_core::markdown::options() | Options::ENABLE_FOOTNOTES;
+    let parser = Parser::new_ext(source, options);
     let definitions = Definitions(
         parser
             .reference_definitions()
@@ -650,6 +740,37 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
                 }
                 depth = depth.saturating_sub(1);
             }
+            // An emoji written by its name (`:tada:`), as GitHub reads one.
+            Event::Text(_) if !in_code && range.start >= at => {
+                if let std::borrow::Cow::Owned(with) = super::emoji::named(&source[range.clone()]) {
+                    runs.push(&source[at..range.start]);
+                    runs.push(&with);
+                    at = range.end;
+                }
+            }
+            // A footnote is referred to: its number, set high, which leads
+            // to what it says.
+            Event::FootnoteReference(ref label) if range.start >= at => {
+                runs.push(&source[at..range.start]);
+                runs.refer(label);
+                at = range.end;
+            }
+            // What a footnote says is read apart, past its label, and stands
+            // after all else (`Runs::end_notes`).
+            Event::Start(Tag::FootnoteDefinition(ref label)) if depth == 0 && range.start >= at => {
+                let labelled = source[range.clone()].find("]:");
+                at = labelled.map_or(at, |n| (range.start + n + 2).max(at));
+                runs.footnote(label);
+                depth += 1;
+            }
+            Event::End(TagEnd::FootnoteDefinition) if depth == 1 && runs.noting.is_some() => {
+                if at < range.end {
+                    runs.push(&source[at..range.end]);
+                    at = range.end;
+                }
+                runs.footnote_ends();
+                depth = 0;
+            }
             // A block of HTML at the top of the file: read as markdown, and
             // where it opens a centred block, what follows centred until
             // that block is closed.
@@ -676,9 +797,19 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
         }
     }
     runs.push(&source[at..]);
+    runs.end_notes();
     let mut named = Named::default();
     let mut headings = Vec::new();
     let mut spots = Vec::new();
+    // Every heading at the page's top: its item, its level and its name.
+    let mut levels: Vec<(usize, usize, String)> = Vec::new();
+    let mut kept = Kept {
+        marked: runs.marks,
+        definitions: &definitions,
+        tables: &runs.tables,
+        open: Vec::new(),
+        folds: Vec::new(),
+    };
     // The item each of the blocks begins with.
     let mut first = Vec::with_capacity(runs.begun.len());
     let mut blocks: Vec<Block> = Vec::new();
@@ -687,8 +818,9 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
         let begun = &runs.begun[first.len()..];
         let begun = &begun[..begun.partition_point(|b| b.run == run)];
         let mut items: Vec<Item> = Vec::new();
-        let read = |text: &str, items: &mut Vec<Item>| {
-            items.extend(markdown::parse(&definitions.with(text)));
+        let mut read = |text: &str, items: &mut Vec<Item>| {
+            let text = definitions.with(text);
+            kept.take(markdown::parse(&text), items, many);
         };
         read(
             &text[..begun.first().map_or(text.len(), |b| b.at)],
@@ -707,7 +839,8 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
         for (i, item) in items.iter().enumerate() {
             if let Item::Heading(level, words) = item {
                 let (item, words) = (many + i, read_words(words));
-                named.heading(&formula::as_written(&words), item);
+                let name = named.heading(&formula::as_written(&words), item);
+                levels.push((item, *level as usize, name));
                 // (A logo alone is a heading of no words.)
                 let words = in_letters(&words);
                 if !words.is_empty() {
@@ -733,12 +866,20 @@ fn read(source: &str, rel: &str, places: &dyn Fn(usize) -> Vec<Place>) -> Doc {
     }
     let mut code = HashMap::new();
     let mut web = Vec::new();
+    let mut diagrams = Vec::new();
     for block in &blocks {
         highlight_code(&block.items, &mut code);
         web_pictures(&block.items, &runs.schemes, &mut web);
+        mermaid_in(&block.items, &mut diagrams);
     }
+    let folds = {
+        let flat: Vec<&Item> = blocks.iter().flat_map(|block| &block.items).collect();
+        folds_of(kept.ended(many), &levels, &flat)
+    };
     Doc {
         text: hash,
+        folds,
+        diagrams,
         blocks,
         code,
         widths: runs.widths,
@@ -782,10 +923,336 @@ fn every_picture(items: &[Item], take: &mut impl FnMut(&str)) {
                     every_picture(items, take);
                 }
             }
-            Item::Quote(items) => every_picture(items, take),
+            Item::Quote(items) | Item::Alert { items, .. } => every_picture(items, take),
+            Item::Table { columns, rows } => {
+                for column in columns {
+                    every_picture(&column.header, take);
+                }
+                for cell in rows.iter().flat_map(|row| &row.cells) {
+                    every_picture(cell, take);
+                }
+            }
             _ => {}
         }
     }
+}
+
+/// Whether a fence's info names Mermaid: its first word.
+pub fn fence_is_mermaid(info: &str) -> bool {
+    info.split(|c: char| c == ',' || c == '{' || c.is_whitespace())
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("mermaid"))
+}
+
+/// The diagrams among `items`, nested ones too: each block fenced as
+/// `mermaid`, once, by the key its drawing is kept under.
+fn mermaid_in(items: &[Item], diagrams: &mut Vec<(u64, String)>) {
+    for item in items {
+        match item {
+            Item::CodeBlock {
+                language: Some(info),
+                code,
+                ..
+            } if fence_is_mermaid(info) => {
+                let key = crate::ai::richmd::mermaid_key(code);
+                if !diagrams.iter().any(|(known, _)| *known == key) {
+                    diagrams.push((key, code.clone()));
+                }
+            }
+            Item::List { bullets, .. } => {
+                for bullet in bullets {
+                    let (Bullet::Point { items } | Bullet::Task { items, .. }) = bullet;
+                    mermaid_in(items, diagrams);
+                }
+            }
+            Item::Quote(items) | Item::Alert { items, .. } => mermaid_in(items, diagrams),
+            _ => {}
+        }
+    }
+}
+
+/// The mark `item` is, where it is one ([`DETAILS`]): a paragraph of the
+/// mark alone, and after a table's, which of the tables it is.
+fn mark_of(item: &Item) -> Option<(char, usize)> {
+    let Item::Paragraph(words) = item else {
+        return None;
+    };
+    let words = read_words(words);
+    let mut chars = words.trim().chars();
+    let mark = chars.next().filter(|c| (DETAILS..=TABLE).contains(c))?;
+    let rest = chars.as_str();
+    match mark {
+        TABLE => Some((mark, rest.parse().ok()?)),
+        _ => rest.is_empty().then_some((mark, 0)),
+    }
+}
+
+/// What stands for the summary of a `<details>` that has none, as a browser
+/// says it.
+fn summary_of_none() -> Item {
+    let said = crate::tr!("Details");
+    let mut parsed = markdown::parse(said);
+    parsed.next().expect("a word is a paragraph")
+}
+
+/// How deep in one another HTML tables are read: one deeper is left out.
+const TABLES_DEEP: usize = 6;
+
+/// The items of `text`, a table's cell: the tables marked in it built, and
+/// what else is marked there (a `<details>` folds at the page's top alone)
+/// shown as it stands.
+fn items_within(
+    text: &str,
+    definitions: &Definitions,
+    tables: &[TableRead],
+    deep: usize,
+) -> Vec<Item> {
+    let mut items = Vec::new();
+    for item in markdown::parse(&definitions.with(text)) {
+        match mark_of(&item) {
+            Some((TABLE, which)) if deep < TABLES_DEEP => {
+                items.extend(table_of(tables.get(which), definitions, tables, deep + 1));
+            }
+            Some(_) => {}
+            None => items.push(item),
+        }
+    }
+    items
+}
+
+/// The table read as `read`, of the HTML: its first row heads it — set bold
+/// where the file has it of `<th>`s, and else as any other, a table with no
+/// heading having its rows alike. `None` for one of no cells.
+fn table_of(
+    read: Option<&TableRead>,
+    definitions: &Definitions,
+    tables: &[TableRead],
+    deep: usize,
+) -> Option<Item> {
+    let read = read?;
+    let mut rows = read.rows.iter().filter(|row| !row.is_empty());
+    let first = rows.next()?;
+    let wide = read.rows.iter().map(Vec::len).max()?;
+    let cell = |text: &str| items_within(text, definitions, tables, deep);
+    let heading = |cell_read: &CellRead| {
+        let words = cell_read.text.trim();
+        match cell_read.heads && !words.is_empty() && !words.contains('\n') {
+            true => cell(&format!("**{words}**")),
+            false => cell(words),
+        }
+    };
+    let aligned = |column: usize| {
+        let cells = read.rows.iter().filter_map(|row| row.get(column));
+        let said = cells.map(|c| c.align).find(|a| *a != Alignment::None);
+        said.unwrap_or(Alignment::None)
+    };
+    let columns = (0..wide).map(|column| markdown::Column {
+        header: first.get(column).map_or_else(Vec::new, &heading),
+        alignment: aligned(column),
+    });
+    let columns = columns.collect();
+    let cells_of = |row: &Vec<CellRead>| markdown::Row {
+        cells: (0..wide)
+            .map(|column| {
+                row.get(column)
+                    .map_or_else(Vec::new, |c| cell(c.text.trim()))
+            })
+            .collect(),
+    };
+    let rows = rows.map(cells_of).collect();
+    Some(Item::Table { columns, rows })
+}
+
+/// What the marks left in the markdown say ([`DETAILS`]), as the items they
+/// stand among are read in their order.
+struct Kept<'a> {
+    /// Whether any mark was left: with none, nothing is looked for.
+    marked: bool,
+    definitions: &'a Definitions,
+    tables: &'a [TableRead],
+    /// The `<details>` open where the reading is, the innermost last.
+    open: Vec<Opened>,
+    /// Those read: with no key yet ([`folds_of`]).
+    folds: Vec<Fold>,
+}
+
+/// A `<details>` being read.
+struct Opened {
+    /// Whether the file has it open.
+    shown: bool,
+    /// The item that heads it, once that is read.
+    head: Option<usize>,
+    /// Where its summary began, while that is being read.
+    summary: Option<usize>,
+}
+
+impl Kept<'_> {
+    /// Take `parsed` into `items`, `before` items having been read before
+    /// those: the marks among them read and left out.
+    fn take(&mut self, parsed: impl Iterator<Item = Item>, items: &mut Vec<Item>, before: usize) {
+        if !self.marked {
+            items.extend(parsed);
+            return;
+        }
+        for item in parsed {
+            let at = before + items.len();
+            match mark_of(&item) {
+                Some((mark @ (DETAILS | DETAILS_OPEN), _)) => {
+                    // (One that begins another with no summary of its own
+                    // has what stands for one before it.)
+                    self.heads(items, before);
+                    self.open.push(Opened {
+                        shown: mark == DETAILS_OPEN,
+                        head: None,
+                        summary: None,
+                    });
+                }
+                Some((SUMMARY, _)) => {
+                    if let Some(top) = self.open.last_mut()
+                        && top.head.is_none()
+                    {
+                        top.summary = Some(at);
+                    }
+                }
+                Some((SUMMARY_END, _)) => self.summary_ends(items, before),
+                Some((DETAILS_END, _)) => self.ends(items, before),
+                Some((TABLE, which)) => {
+                    let table = table_of(self.tables.get(which), self.definitions, self.tables, 1);
+                    if let Some(table) = table {
+                        self.heads(items, before);
+                        items.push(table);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    self.heads(items, before);
+                    items.push(item);
+                }
+            }
+        }
+    }
+
+    /// The summary being read ends: what it began with heads its details,
+    /// or — an empty one — what stands for none.
+    fn summary_ends(&mut self, items: &mut Vec<Item>, before: usize) {
+        let Some(top) = self.open.last_mut() else {
+            return;
+        };
+        if let Some(began) = top.summary.take() {
+            if before + items.len() == began {
+                items.push(summary_of_none());
+            }
+            top.head = Some(began);
+        }
+    }
+
+    /// An item is read next: the innermost details, having no summary, gets
+    /// what stands for one before it.
+    fn heads(&mut self, items: &mut Vec<Item>, before: usize) {
+        if let Some(top) = self.open.last_mut()
+            && top.head.is_none()
+            && top.summary.is_none()
+        {
+            top.head = Some(before + items.len());
+            items.push(summary_of_none());
+        }
+    }
+
+    /// The innermost details ends.
+    fn ends(&mut self, items: &mut Vec<Item>, before: usize) {
+        self.summary_ends(items, before);
+        self.heads(items, before);
+        let Some(top) = self.open.pop() else {
+            return;
+        };
+        if let Some(head) = top.head {
+            self.folds.push(Fold {
+                head,
+                end: before + items.len(),
+                details: true,
+                open: top.shown,
+                key: 0,
+            });
+        }
+    }
+
+    /// The details read, the page having `many` items: one the file leaves
+    /// open ends with the page.
+    fn ended(mut self, many: usize) -> Vec<Fold> {
+        while let Some(top) = self.open.pop() {
+            let head = top.head.or(top.summary).filter(|head| *head < many);
+            if let Some(head) = head {
+                self.folds.push(Fold {
+                    head,
+                    end: many,
+                    details: true,
+                    open: top.shown,
+                    key: 0,
+                });
+            }
+        }
+        self.folds
+    }
+}
+
+/// What folds in a page: its `details`, each known by its summary's words,
+/// and the section under each of its headings (`levels`: the item each is,
+/// its level and its name) — up to the next heading of its level or a
+/// higher one, and no further than the `<details>` it is in. `items`: the
+/// page's, all of them.
+fn folds_of(
+    mut details: Vec<Fold>,
+    levels: &[(usize, usize, String)],
+    items: &[&Item],
+) -> Vec<Fold> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let key = |of: (&str, &str, usize)| {
+        let mut hasher = DefaultHasher::new();
+        of.hash(&mut hasher);
+        hasher.finish()
+    };
+    details.sort_by_key(|fold| fold.head);
+    details.dedup_by_key(|fold| fold.head);
+    let mut met: HashMap<String, usize> = HashMap::new();
+    for fold in &mut details {
+        let words = match items.get(fold.head) {
+            Some(Item::Paragraph(words) | Item::Heading(_, words)) => read_words(words),
+            _ => String::new(),
+        };
+        let nth = met.entry(words.clone()).or_insert(0);
+        fold.key = key(("details", words.as_str(), *nth));
+        *nth += 1;
+    }
+    let mut folds = details.clone();
+    for (at, (head, level, name)) in levels.iter().enumerate() {
+        if details.iter().any(|fold| fold.head == *head) {
+            continue;
+        }
+        let within = details.iter().filter(|fold| fold.hides(*head));
+        let bound = within.map(|fold| fold.end).min().unwrap_or(items.len());
+        // (A heading in a `<details>` this one is not in ends nothing of
+        // it: it is folded away with that.)
+        let beside = |item: usize| {
+            details
+                .iter()
+                .all(|fold| !fold.hides(item) || fold.hides(*head))
+        };
+        let next = levels[at + 1..]
+            .iter()
+            .find(|(item, other, _)| other <= level && beside(*item));
+        let end = next.map_or(bound, |(item, _, _)| (*item).min(bound));
+        if end > head + 1 {
+            folds.push(Fold {
+                head: *head,
+                end,
+                details: false,
+                open: true,
+                key: key(("section", name.as_str(), 0)),
+            });
+        }
+    }
+    folds.sort_by_key(|fold| fold.head);
+    folds
 }
 
 /// The code blocks among `items`, nested ones too, highlighted into `code`.
@@ -815,7 +1282,15 @@ fn highlight_code(items: &[Item], code: &mut HashMap<String, Vec<HlLine>>) {
                     highlight_code(items, code);
                 }
             }
-            Item::Quote(items) => highlight_code(items, code),
+            Item::Quote(items) | Item::Alert { items, .. } => highlight_code(items, code),
+            Item::Table { columns, rows } => {
+                for column in columns {
+                    highlight_code(&column.header, code);
+                }
+                for cell in rows.iter().flat_map(|row| &row.cells) {
+                    highlight_code(cell, code);
+                }
+            }
             _ => {}
         }
     }
@@ -847,6 +1322,40 @@ struct Runs {
     /// The anchors, `<a name=…>`, each with which of the blocks it is in, or
     /// before.
     anchors: Vec<(String, usize)>,
+    /// Whether a mark was left in the markdown ([`DETAILS`]).
+    marks: bool,
+    /// The HTML tables being read, the innermost last; and those read, each
+    /// a mark in the markdown with its number here.
+    tabling: Vec<TableRead>,
+    tables: Vec<TableRead>,
+    /// Where the outermost of the tables being read is written.
+    table_begins: Option<Vec<Place>>,
+    /// The footnote being read: its label, what it says so far, and where
+    /// it is written.
+    noting: Option<(String, String, Vec<Place>)>,
+    /// The footnotes referred to, in the order they first are; and what
+    /// each of the file's says.
+    referred: Vec<String>,
+    notes: HashMap<String, (String, Vec<Place>)>,
+}
+
+/// An HTML table as it is read: its rows, each cell's markdown.
+#[derive(Default)]
+struct TableRead {
+    rows: Vec<Vec<CellRead>>,
+    /// Whether a row of it is being read, and a cell of that.
+    in_row: bool,
+    in_cell: bool,
+    /// Whether what is being read is in its `<thead>`.
+    in_head: bool,
+}
+
+/// A cell of an HTML table.
+struct CellRead {
+    text: String,
+    /// Whether it heads its column: a `<th>`, or one in the `<thead>`.
+    heads: bool,
+    align: Alignment,
 }
 
 /// Where a block of the file begins in its run.
@@ -902,7 +1411,8 @@ impl Runs {
     /// of its own, as one written in markdown is. Two in one `<div>` were
     /// both where that begins.
     fn heading(&mut self, places: Vec<Place>) {
-        if places.is_empty() {
+        // (One in a table's cell, or in a footnote, is of that.)
+        if places.is_empty() || !self.tabling.is_empty() || self.noting.is_some() {
             return;
         }
         self.flush();
@@ -921,10 +1431,163 @@ impl Runs {
         self.anchors.push((name.to_string(), block));
     }
 
+    /// A footnote is referred to by `label`: its number, set high, which
+    /// leads to what it says ([`Runs::end_notes`]).
+    fn refer(&mut self, label: &str) {
+        let known = self.referred.iter().position(|l| l == label);
+        let number = known.map_or(self.referred.len(), |at| at) + 1;
+        if known.is_none() {
+            self.referred.push(label.to_string());
+            // Where the way back from it leads.
+            self.anchor(&format!("fnref-{number}"));
+        }
+        let (high, level) = set_apart::HIGH;
+        self.push(&format!("{high}[{number}](#fn-{number}){level}"));
+    }
+
+    /// What the footnote `label` says is written next.
+    fn footnote(&mut self, label: &str) {
+        let places = self.begins.take().unwrap_or_default();
+        self.noting = Some((label.to_string(), String::new(), places));
+    }
+
+    /// The footnote being read ends.
+    fn footnote_ends(&mut self) {
+        if let Some((label, said, places)) = self.noting.take() {
+            self.notes.entry(label).or_insert((said, places));
+        }
+    }
+
+    /// The footnotes referred to, after all else as GitHub has them: under
+    /// a rule, each by its number, with the way back to where it is
+    /// referred to. One nothing refers to is left out.
+    fn end_notes(&mut self) {
+        let referred = std::mem::take(&mut self.referred);
+        let said = referred.iter().enumerate();
+        let said = said.filter_map(|(at, label)| Some((at + 1, self.notes.remove(label)?)));
+        let said: Vec<_> = said.collect();
+        if said.is_empty() {
+            return;
+        }
+        self.centered = 0;
+        self.begins = Some(Vec::new());
+        self.push("\n\n---\n\n");
+        for (number, (said, places)) in said {
+            self.begins = Some(places);
+            self.anchor(&format!("fn-{number}"));
+            let marker = format!("{number}. ");
+            // Its later lines are written four spaces in: here, as far in
+            // as its number puts them.
+            let lines = said.trim().lines().map(|line| {
+                let spaces = line.len() - line.trim_start_matches(' ').len();
+                &line[spaces.min(4)..]
+            });
+            let lines: Vec<&str> = lines.collect();
+            let said = lines.join(&format!("\n{}", " ".repeat(marker.len())));
+            self.push(&format!("{marker}{said} [\u{21A9}](#fnref-{number})\n\n"));
+        }
+    }
+
+    /// A cell of the table being read ends, where one is open: what was
+    /// read of it is its.
+    fn end_cell(&mut self) {
+        self.flush();
+        if let Some(table) = self.tabling.last_mut() {
+            table.in_cell = false;
+        }
+    }
+
+    /// A tag of an HTML table: its rows and cells are read apart
+    /// ([`TableRead`]), and where it ends it stands in the markdown as a
+    /// mark ([`TABLE`]).
+    fn table_tag(&mut self, tag: &HtmlTag) {
+        match (tag.name.as_str(), tag.closing) {
+            ("table", false) => {
+                // What came before it in its block is before it — or, in a
+                // cell, that cell's.
+                self.flush();
+                if self.tabling.is_empty() {
+                    self.table_begins = self.begins.take();
+                }
+                self.tabling.push(TableRead::default());
+            }
+            ("table", true) => {
+                self.end_cell();
+                let Some(table) = self.tabling.pop() else {
+                    return;
+                };
+                let mark = format!("\n\n{TABLE}{}\n\n", self.tables.len());
+                self.tables.push(table);
+                self.marks = true;
+                if self.tabling.is_empty() {
+                    self.begins = self.table_begins.take();
+                }
+                self.push(&mark);
+            }
+            ("tr", closing) => {
+                self.end_cell();
+                if let Some(table) = self.tabling.last_mut() {
+                    table.in_row = !closing;
+                    if !closing {
+                        table.rows.push(Vec::new());
+                    }
+                }
+            }
+            ("td" | "th", false) => {
+                self.end_cell();
+                let Some(table) = self.tabling.last_mut() else {
+                    return;
+                };
+                if !table.in_row {
+                    table.rows.push(Vec::new());
+                    table.in_row = true;
+                }
+                let align = match tag.attr("align").map(str::to_ascii_lowercase).as_deref() {
+                    Some("center") => Alignment::Center,
+                    Some("right") => Alignment::Right,
+                    Some("left") => Alignment::Left,
+                    _ => Alignment::None,
+                };
+                let heads = tag.name == "th" || table.in_head;
+                if let Some(row) = table.rows.last_mut() {
+                    row.push(CellRead {
+                        text: String::new(),
+                        heads,
+                        align,
+                    });
+                    table.in_cell = true;
+                }
+            }
+            (name, closing) => {
+                self.end_cell();
+                if let Some(table) = self.tabling.last_mut()
+                    && name == "thead"
+                {
+                    table.in_head = !closing;
+                }
+            }
+        }
+    }
+
     /// Add markdown to the run being written: a new run where the
     /// centring changed.
     fn push(&mut self, text: &str) {
         if text.is_empty() {
+            return;
+        }
+        // What is in an HTML table is a cell's — or between two, and
+        // nothing.
+        if let Some(table) = self.tabling.last_mut() {
+            let in_cell = table.in_cell;
+            let row = table.rows.last_mut().filter(|_| in_cell);
+            if let Some(cell) = row.and_then(|row| row.last_mut()) {
+                cell.text.push_str(text);
+            }
+            return;
+        }
+        // What a footnote says is kept apart.
+        if let Some((_, said, _)) = self.noting.as_mut() {
+            said.push_str(text);
             return;
         }
         // Blank lines between two blocks are no run of their own: a logo's
@@ -1010,6 +1673,7 @@ impl Runs {
                     let lead = words.starts_with(char::is_whitespace);
                     let trail = words.ends_with(char::is_whitespace);
                     let inner = words.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let inner = super::emoji::named(&inner);
                     if lead && !self.pending.ends_with([' ', '\n']) {
                         self.pending.push(' ');
                     }
@@ -1040,6 +1704,13 @@ impl Runs {
             self.anchor(called);
         }
         let block = matches!(how, Html::Block(_));
+        let of_table = [
+            "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col",
+        ];
+        if of_table.contains(&name) && (block || !self.tabling.is_empty()) {
+            self.table_tag(tag);
+            return;
+        }
         let holder = HOLDERS.contains(&name);
         if block && holder && !tag.closing {
             if self.centered > 0 {
@@ -1058,6 +1729,23 @@ impl Runs {
             ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", false) => {
                 let level = usize::from(name.as_bytes()[1] - b'0');
                 format!("\n\n{} ", "#".repeat(level))
+            }
+            // A `<details>` and its summary, each end of them a mark: it
+            // folds under the summary ([`Kept`]). In a line of text there is
+            // nothing to fold, and the summary is set bold.
+            ("details", closing) if block => {
+                self.marks = true;
+                let mark = match (closing, tag.attr("open").is_some()) {
+                    (true, _) => DETAILS_END,
+                    (false, true) => DETAILS_OPEN,
+                    (false, false) => DETAILS,
+                };
+                format!("\n\n{mark}\n\n")
+            }
+            ("summary", closing) if block => {
+                self.marks = true;
+                let mark = if closing { SUMMARY_END } else { SUMMARY };
+                format!("\n\n{mark}\n\n")
             }
             ("summary", false) => "\n\n**".into(),
             ("summary", true) => "**\n\n".into(),
@@ -1083,6 +1771,12 @@ impl Runs {
             ("i" | "em", _) => "*".into(),
             ("code" | "kbd" | "tt" | "samp", _) => "`".into(),
             ("del" | "s" | "strike", _) => "~~".into(),
+            // What markdown has no way to write, as marks its reader knows
+            // (`set_apart`).
+            ("mark", closing) => ends_of(set_apart::MARKED, closing),
+            ("u" | "ins", closing) => ends_of(set_apart::UNDERLINED, closing),
+            ("sup", closing) => ends_of(set_apart::HIGH, closing),
+            ("sub", closing) => ends_of(set_apart::LOW, closing),
             ("a", false) => {
                 let href = tag
                     .attr("href")
@@ -1160,10 +1854,20 @@ impl Runs {
     }
 }
 
-/// A width in pixels, as `<img width=…>` gives one: `120` or `120px`; a
-/// share of the page (`50%`) is none.
+/// The mark that begins what `marks` set apart, or the one that ends it.
+fn ends_of(marks: (char, char), closing: bool) -> String {
+    match closing {
+        true => marks.1.into(),
+        false => marks.0.into(),
+    }
+}
+
+/// A width in pixels, as `<img width=…>` gives one: `120` or `120px` (and
+/// `100px;`, as a list of contributors is often written); a share of the
+/// page (`50%`) is none.
 fn pixels(width: &str) -> Option<f32> {
-    let n: f32 = width.trim().trim_end_matches("px").parse().ok()?;
+    let width = width.trim().trim_end_matches(';').trim_end();
+    let n: f32 = width.trim_end_matches("px").parse().ok()?;
     (n.is_finite() && n > 0.0).then_some(n)
 }
 
@@ -1353,6 +2057,7 @@ mod tests {
                 Item::CodeBlock { code, .. } => format!("code {}", code.trim()),
                 Item::Image { url, .. } => format!("picture {url}"),
                 Item::Quote(_) => "a quote".to_string(),
+                Item::Alert { .. } => "a note".to_string(),
                 Item::Rule => "a rule".to_string(),
                 Item::Table { .. } => "a table".to_string(),
             };
@@ -2251,5 +2956,458 @@ words.
             "README.md",
         );
         assert_eq!(doc.shown("a.png", false), "a.png");
+    }
+
+    /// What each of `doc`'s items says, for a test to read: a paragraph's
+    /// or a heading's words as they are shown, and of the others what they
+    /// are.
+    fn said(doc: &Doc) -> Vec<String> {
+        let one = |item: &Item| match item {
+            Item::Heading(_, text) | Item::Paragraph(text) => words(text),
+            Item::List { .. } => "a list".to_string(),
+            Item::CodeBlock { code, .. } => format!("code {}", code.trim()),
+            Item::Image { url, .. } => format!("picture {url}"),
+            Item::Quote(_) => "a quote".to_string(),
+            Item::Alert { .. } => "a note".to_string(),
+            Item::Rule => "a rule".to_string(),
+            Item::Table { .. } => "a table".to_string(),
+        };
+        doc.blocks.iter().flat_map(|b| &b.items).map(one).collect()
+    }
+
+    /// The folds of `doc`: what heads each, the item after the last it
+    /// hides, whether it is a `<details>`, and whether the file has it open.
+    fn folds(doc: &Doc) -> Vec<(usize, usize, bool, bool)> {
+        let one = |f: &Fold| (f.head, f.end, f.details, f.open);
+        doc.folds.iter().map(one).collect()
+    }
+
+    /// A `<details>` folds under its summary, closed till it is opened
+    /// unless the file has it `open`: all of one was always shown, under a
+    /// summary set in bold. The marks it is read by are no words of the page.
+    #[test]
+    fn a_details_folds_under_its_summary() {
+        let source = "Before.\n\n<details>\n<summary>More <b>here</b></summary>\n\nHidden words.\n\n- a\n\n</details>\n\nAfter.\n";
+        let doc = parse(source, "README.md");
+        assert_eq!(
+            said(&doc),
+            ["Before.", "More here", "Hidden words.", "a list", "After."]
+        );
+        assert_eq!(folds(&doc), [(1, 4, true, false)]);
+        let key = doc.folds[0].key;
+        assert_eq!(doc.fold_at(1).map(|f| f.key), Some(key));
+        assert!(doc.fold_at(2).is_none());
+        let (as_written, turned) = (HashSet::new(), HashSet::from([key]));
+        assert_eq!(doc.hidden(&as_written), [false, false, true, true, false]);
+        assert_eq!(doc.hidden(&turned), [false; 5]);
+        // Where each is written: the summary where its `<details>` is,
+        // the line that heads the fold in the file's text.
+        assert_eq!(doc.line_of(1), 3);
+        assert_eq!(doc.line_of(2), 6);
+        assert_eq!(doc.line_of(4), 12);
+
+        // One the file has open, and one with no summary of its own.
+        let doc = parse("<details open>\nShown.\n</details>\n", "README.md");
+        assert_eq!(said(&doc), ["Details", "Shown."]);
+        assert_eq!(folds(&doc), [(0, 2, true, true)]);
+        assert_eq!(doc.hidden(&as_written), [false, false]);
+        assert_eq!(
+            doc.hidden(&HashSet::from([doc.folds[0].key])),
+            [false, true]
+        );
+
+        // One in another; and a heading for a summary heads no section too.
+        let source = "<details>\n<summary>\n\n### Out\n\n</summary>\n\nfirst\n\n<details>\n<summary>In</summary>\n\nsecond\n\n</details>\n\n</details>\n\nlast\n";
+        let doc = parse(source, "README.md");
+        assert_eq!(said(&doc), ["Out", "first", "In", "second", "last"]);
+        assert_eq!(folds(&doc), [(0, 4, true, false), (2, 4, true, false)]);
+        let (out, inner) = (doc.folds[0].key, doc.folds[1].key);
+        assert_eq!(
+            doc.hidden(&HashSet::from([out])),
+            [false, false, false, true, false]
+        );
+        assert_eq!(doc.closed_over(3, &as_written), [out, inner]);
+        assert_eq!(doc.shown_for(3, &as_written), 0);
+        assert_eq!(doc.shown_for(3, &HashSet::from([out])), 2);
+
+        // One with no summary that begins with another has what stands for
+        // its summary before that.
+        let doc = parse(
+            "<details>\n<details>\n<summary>In</summary>\n\nwords\n\n</details>\n</details>\n",
+            "README.md",
+        );
+        assert_eq!(said(&doc), ["Details", "In", "words"]);
+        assert_eq!(folds(&doc), [(0, 3, true, false), (1, 3, true, false)]);
+
+        // Two with the same summary are known apart, and each is known the
+        // same with other words before it.
+        let twice = "<details><summary>More</summary>\n\na\n\n</details>\n\n<details><summary>More</summary>\n\nb\n\n</details>\n";
+        let doc = parse(twice, "README.md");
+        let keys: Vec<u64> = doc.folds.iter().map(|f| f.key).collect();
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1]);
+        let later = parse(&format!("New words.\n\n{twice}"), "README.md");
+        assert_eq!(later.folds.iter().map(|f| f.key).collect::<Vec<_>>(), keys);
+
+        let private = |c: char| ('\u{10F100}'..='\u{10F1FF}').contains(&c);
+        for page in [source, twice] {
+            let words = said(&parse(page, "README.md")).concat();
+            assert!(!words.contains(private), "{words:?}");
+        }
+    }
+
+    /// A section folds under its heading, up to the next of its level or
+    /// above, open as the file has it; a heading with nothing under it
+    /// folds nothing. It is known by its heading's name.
+    #[test]
+    fn a_section_folds_under_its_heading() {
+        let source = "# T\n\nintro\n\n## A\n\na\n\n### B\n\nb\n\n## C\n\n## D\n\nd\n";
+        let doc = parse(source, "README.md");
+        assert_eq!(
+            said(&doc),
+            ["T", "intro", "A", "a", "B", "b", "C", "D", "d"]
+        );
+        assert_eq!(
+            folds(&doc),
+            [
+                (0, 9, false, true),
+                (2, 6, false, true),
+                (4, 6, false, true),
+                (7, 9, false, true),
+            ]
+        );
+        let (t, a) = (doc.folds[0].key, doc.folds[1].key);
+        let as_written = HashSet::new();
+        assert_eq!(doc.hidden(&as_written), [false; 9]);
+        let turned = HashSet::from([a]);
+        assert_eq!(
+            doc.hidden(&turned),
+            [false, false, false, true, true, true, false, false, false]
+        );
+        // What a jump into it opens, and what stands for it till then.
+        assert_eq!(doc.closed_over(5, &turned), [a]);
+        assert_eq!(doc.closed_over(2, &turned), [] as [u64; 0]);
+        assert_eq!(doc.shown_for(5, &turned), 2);
+        assert_eq!(doc.shown_for(7, &turned), 7);
+        assert_eq!(doc.shown_for(5, &HashSet::from([a, t])), 0);
+
+        let later = parse(&format!("New words.\n\n{source}"), "README.md");
+        assert_eq!(later.fold_at(3).map(|f| f.key), Some(a));
+
+        // A section in a `<details>` ends with it, and one before it is not
+        // ended by a heading in it.
+        let source = "## Out\n\ntext\n\n<details>\n<summary>S</summary>\n\n# In\n\nbody\n\n</details>\n\nafter\n";
+        let doc = parse(source, "README.md");
+        assert_eq!(said(&doc), ["Out", "text", "S", "In", "body", "after"]);
+        assert_eq!(
+            folds(&doc),
+            [
+                (0, 6, false, true),
+                (2, 5, true, false),
+                (3, 5, false, true)
+            ]
+        );
+    }
+
+    /// A footnote's reference is its number, set high and a link to the
+    /// note, and the notes are listed at the page's end in the order they
+    /// are first referred to, each with a way back: a page showed `[^1]`
+    /// and the note where it was written.
+    #[test]
+    fn footnotes_are_numbered_and_listed_at_the_end() {
+        let source = "One[^a] two[^b] one again[^a].\n\n[^b]: Second.\n[^a]: First.\n\n    More of it.\n[^c]: Not referred to.\n\nLast words.\n";
+        let doc = parse(source, "README.md");
+        assert_eq!(
+            said(&doc),
+            [
+                "One1 two2 one again1.",
+                "Last words.",
+                "a rule",
+                "a list",
+                "a list"
+            ]
+        );
+        let style = crate::theme::document_markdown_settings_at(16.0).style;
+        let Item::Paragraph(first) = &doc.blocks[0].items[0] else {
+            panic!("{:?}", doc.blocks[0].items[0]);
+        };
+        let referred: Vec<(String, String, Option<iced::font::Stretch>)> = first
+            .spans(style)
+            .iter()
+            .filter_map(|s| {
+                let stretch = s.font.map(|f| f.stretch);
+                Some((s.text.to_string(), s.link.clone()?, stretch))
+            })
+            .collect();
+        let high = Some(markdown::HIGH_STRETCH);
+        assert_eq!(
+            referred,
+            [
+                ("1".to_string(), "#fn-1".to_string(), high),
+                ("2".to_string(), "#fn-2".to_string(), high),
+                ("1".to_string(), "#fn-1".to_string(), high),
+            ]
+        );
+        // Each note is where a link to it goes, and its reference where
+        // the way back does.
+        assert_eq!(doc.named("fn-1"), Some(3));
+        assert_eq!(doc.named("fn-2"), Some(4));
+        assert_eq!(doc.named("fnref-1"), Some(0));
+        assert_eq!(doc.named("fnref-2"), Some(0));
+        let items: Vec<&Item> = doc.blocks.iter().flat_map(|b| &b.items).collect();
+        let note = |item: &Item| -> (Option<u64>, Vec<String>, Vec<String>) {
+            let Item::List { start, bullets } = item else {
+                panic!("{item:?}");
+            };
+            let [Bullet::Point { items }] = &bullets[..] else {
+                panic!("{bullets:?}");
+            };
+            let mut told = Vec::new();
+            let mut back = Vec::new();
+            for item in items {
+                let Item::Paragraph(text) = item else {
+                    panic!("{item:?}");
+                };
+                told.push(words(text));
+                back.extend(text.spans(style).iter().filter_map(|s| s.link.clone()));
+            }
+            (*start, told, back)
+        };
+        let (number, told, back) = note(items[3]);
+        assert_eq!(number, Some(1));
+        assert_eq!(told, ["First.", "More of it. \u{21a9}"]);
+        assert_eq!(back, ["#fnref-1"]);
+        let (number, told, back) = note(items[4]);
+        assert_eq!(number, Some(2));
+        assert_eq!(told, ["Second. \u{21a9}"]);
+        assert_eq!(back, ["#fnref-2"]);
+        // Each is known by the line it is written at.
+        assert_eq!(doc.line_of(3), 4);
+        assert_eq!(doc.line_of(4), 3);
+
+        // A page with no reference has no list, and no rule.
+        let doc = parse("Words.\n\n[^a]: Never referred to.\n", "README.md");
+        assert_eq!(said(&doc), ["Words."]);
+    }
+
+    /// A table written in HTML is a table: its rows were set one cell
+    /// under another, as paragraphs. Its head is what `<th>` says, in bold,
+    /// or its first row as it is; a column is set as its cells ask.
+    #[test]
+    fn a_table_in_html_is_read_as_a_table() {
+        let cell = |items: &[Item]| -> String {
+            let one = |item: &Item| match item {
+                Item::Paragraph(text) => words(text),
+                other => format!("{other:?}"),
+            };
+            items.iter().map(one).collect::<Vec<_>>().join(" / ")
+        };
+        let read = |source: &str| -> (Vec<String>, Vec<Vec<String>>, Vec<Alignment>, bool) {
+            let doc = parse(source, "README.md");
+            let items: Vec<&Item> = doc.blocks.iter().flat_map(|b| &b.items).collect();
+            let Some(Item::Table { columns, rows }) = items.first() else {
+                panic!("{items:?}");
+            };
+            let style = crate::theme::document_markdown_settings_at(16.0).style;
+            let bold = columns.iter().all(|column| match &column.header[..] {
+                [Item::Paragraph(text)] => text
+                    .spans(style)
+                    .iter()
+                    .all(|s| s.font.map(|f| f.weight) == Some(iced::font::Weight::Bold)),
+                _ => false,
+            });
+            (
+                columns.iter().map(|c| cell(&c.header)).collect(),
+                rows.iter()
+                    .map(|row| row.cells.iter().map(|c| cell(c)).collect())
+                    .collect(),
+                columns.iter().map(|c| c.alignment).collect(),
+                bold,
+            )
+        };
+        let source = "<table>\n<thead><tr><th>Name</th><th align=\"right\">Stars</th></tr></thead>\n<tbody>\n<tr><td>clew</td><td>5</td></tr>\n<tr><td><i>other</i></td><td>12,000</td></tr>\n</tbody>\n</table>\n\nAfter.\n";
+        let (head, rows, set, bold) = read(source);
+        assert_eq!(head, ["Name", "Stars"]);
+        assert_eq!(rows, [["clew", "5"], ["other", "12,000"]]);
+        assert!(matches!(set[..], [Alignment::None, Alignment::Right]));
+        assert!(bold, "a head's cells");
+        assert_eq!(said(&parse(source, "README.md")), ["a table", "After."]);
+
+        // One with no head: its first row heads it, as it is written.
+        let (head, rows, set, bold) = read(
+            "<table><tr><td align=\"center\">a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>\n",
+        );
+        assert_eq!(head, ["a", "b"]);
+        assert_eq!(rows, [["c", "d"]]);
+        assert!(matches!(set[..], [Alignment::Center, Alignment::None]));
+        assert!(!bold);
+
+        // Markdown in a cell, between blank lines, is read as markdown.
+        let (head, rows, ..) = read(
+            "<table>\n<tr>\n<td>\n\n**Bold** and `code`\n\n</td>\n<td>plain</td>\n</tr>\n<tr><td>x</td><td>y</td></tr>\n</table>\n",
+        );
+        assert_eq!(head, ["Bold and code", "plain"]);
+        assert_eq!(rows, [["x", "y"]]);
+    }
+
+    /// An emoji's name between colons is the emoji, as on GitHub, in words
+    /// and in HTML; in code it is what is written, and so is a name that is
+    /// none.
+    #[test]
+    fn an_emojis_name_is_the_emoji() {
+        let source = ":rocket: ships, `:rocket:` stays, :nosuchname: too, at 12:30:45.\n\n<p>:tada: in HTML</p>\n\n```\n:rocket:\n```\n";
+        assert_eq!(
+            said(&parse(source, "README.md")),
+            [
+                "\u{1f680} ships, :rocket: stays, :nosuchname: too, at 12:30:45.",
+                "\u{1f389} in HTML",
+                "code :rocket:",
+            ]
+        );
+    }
+
+    /// A quote that names its kind is a note of that kind (`> [!NOTE]`),
+    /// its first line read and not shown; any other quote is a quote.
+    #[test]
+    fn a_quote_that_names_its_kind_is_a_note() {
+        use markdown::BlockQuoteKind as Kind;
+        let kinds = [
+            ("NOTE", Kind::Note),
+            ("TIP", Kind::Tip),
+            ("IMPORTANT", Kind::Important),
+            ("WARNING", Kind::Warning),
+            ("CAUTION", Kind::Caution),
+        ];
+        for (name, kind) in kinds {
+            let doc = parse(&format!("> [!{name}]\n> Take *care*.\n"), "README.md");
+            match &doc.blocks[0].items[..] {
+                [Item::Alert { kind: read, items }] => {
+                    assert!(*read == kind, "{name}: {read:?}");
+                    match &items[..] {
+                        [Item::Paragraph(text)] => assert_eq!(words(text), "Take care."),
+                        other => panic!("{name}: {other:?}"),
+                    }
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        for plain in ["> Take care.\n", "> [!NOSUCH]\n> Take care.\n"] {
+            let doc = parse(plain, "README.md");
+            assert!(
+                matches!(&doc.blocks[0].items[..], [Item::Quote(_)]),
+                "{plain:?}: {:?}",
+                doc.blocks[0].items
+            );
+        }
+    }
+
+    /// An address written bare is a link, as GitHub makes it one: up to the
+    /// point or bracket after it that is the sentence's, and to the Chinese
+    /// written against it. One in code is code, and a link that names its
+    /// address is not linked twice.
+    #[test]
+    fn an_address_written_bare_is_a_link() {
+        let source = "See https://example.com/a_b(c), (http://b.org/x) and www.example.org. Not `https://in.code`, [named](https://x.dev) or awww.x.org; \u{89c1}https://example.com/\u{8def}\u{5f84}\u{3002}\n";
+        let doc = parse(source, "README.md");
+        let [Item::Paragraph(text)] = &doc.blocks[0].items[..] else {
+            panic!("{:?}", doc.blocks[0].items);
+        };
+        let style = crate::theme::document_markdown_settings_at(16.0).style;
+        let spans = text.spans(style);
+        let links: Vec<(&str, &str)> = spans
+            .iter()
+            .filter_map(|s| Some((&*s.text, s.link.as_deref()?)))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                ("https://example.com/a_b(c)", "https://example.com/a_b(c)"),
+                ("http://b.org/x", "http://b.org/x"),
+                ("www.example.org", "http://www.example.org"),
+                ("named", "https://x.dev"),
+                ("https://example.com/", "https://example.com/"),
+            ]
+        );
+        assert_eq!(
+            words(text),
+            source
+                .trim_end()
+                .replace('`', "")
+                .replace("[named](https://x.dev)", "named")
+        );
+    }
+
+    /// A block fenced as `mermaid` is a diagram to draw, known by the key
+    /// its drawing is kept under; one drawn twice in a page is drawn once.
+    #[test]
+    fn a_block_fenced_as_mermaid_is_a_diagram() {
+        for info in ["mermaid", "Mermaid", "mermaid {init}", "mermaid,x"] {
+            assert!(fence_is_mermaid(info), "{info}");
+        }
+        for info in ["", "mermaidx", "rust", "text mermaid"] {
+            assert!(!fence_is_mermaid(info), "{info}");
+        }
+        let chart = "graph LR\n  A --> B\n";
+        let source = format!(
+            "```mermaid\n{chart}```\n\n- In a list:\n\n  ```Mermaid\n  graph TD\n    C --> D\n  ```\n\n```rust\nfn main() {{}}\n```\n\n```mermaid\n{chart}```\n"
+        );
+        let doc = parse(&source, "README.md");
+        let read: Vec<&str> = doc.diagrams.iter().map(|(_, text)| text.trim()).collect();
+        assert_eq!(read, ["graph LR\n  A --> B", "graph TD\n  C --> D"]);
+        for (key, text) in &doc.diagrams {
+            assert_eq!(*key, crate::ai::richmd::mermaid_key(text));
+        }
+        assert!(
+            parse("```rust\nfn main() {}\n```\n", "README.md")
+                .diagrams
+                .is_empty()
+        );
+    }
+
+    /// What HTML sets apart is set apart: `<sub>` low and `<sup>` high,
+    /// `<mark>` washed, `<u>` and `<ins>` underlined. Each read as the words
+    /// round it.
+    #[test]
+    fn what_html_sets_apart_is_set_apart() {
+        let doc = parse(
+            "H<sub>2</sub>O, x<sup>2</sup>, <mark>marked</mark>, <u>under</u> and <ins>in</ins>; **<mark>both</mark>**.\n",
+            "README.md",
+        );
+        let [Item::Paragraph(text)] = &doc.blocks[0].items[..] else {
+            panic!("{:?}", doc.blocks[0].items);
+        };
+        assert_eq!(words(text), "H2O, x2, marked, under and in; both.");
+        let style = crate::theme::document_markdown_settings_at(16.0).style;
+        let spans = text.spans(style);
+        let set: Vec<(&str, Option<iced::font::Stretch>, bool, bool)> = spans
+            .iter()
+            .map(|s| {
+                let stretch = s.font.map(|f| f.stretch);
+                let plain = stretch == Some(iced::font::Stretch::Normal);
+                let stretch = stretch.filter(|_| !plain);
+                (&*s.text, stretch, s.highlight.is_some(), s.underline)
+            })
+            .collect();
+        let (low, high) = (Some(markdown::LOW_STRETCH), Some(markdown::HIGH_STRETCH));
+        assert_eq!(
+            set,
+            [
+                ("H", None, false, false),
+                ("2", low, false, false),
+                ("O, x", None, false, false),
+                ("2", high, false, false),
+                (", ", None, false, false),
+                ("marked", None, true, false),
+                (", ", None, false, false),
+                ("under", None, false, true),
+                (" and ", None, false, false),
+                ("in", None, false, true),
+                ("; ", None, false, false),
+                ("both", None, true, false),
+                (".", None, false, false),
+            ]
+        );
+        let both = spans.iter().find(|s| s.text == "both").unwrap();
+        assert_eq!(both.font.map(|f| f.weight), Some(iced::font::Weight::Bold));
     }
 }

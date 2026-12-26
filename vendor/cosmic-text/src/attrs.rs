@@ -324,8 +324,13 @@ impl<'a> Attrs<'a> {
         // clew patch: a semi-expanded or semi-condensed stretch asks for a
         // tracking, not a width (`shape::letter_spacing`): the face that
         // matches is the one of the normal width.
+        // So for an extra-expanded or extra-condensed one, which asks for
+        // letters set over the line or under it (`shape::raised`).
         let stretch = match self.stretch {
-            Stretch::SemiExpanded | Stretch::SemiCondensed => Stretch::Normal,
+            Stretch::SemiExpanded
+            | Stretch::SemiCondensed
+            | Stretch::ExtraExpanded
+            | Stretch::ExtraCondensed => Stretch::Normal,
             stretch => stretch,
         };
         // clew patch: an upright face stands in for an italic one where a

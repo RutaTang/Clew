@@ -737,6 +737,13 @@ pub enum EditorMsg {
         pane: usize,
         code: String,
     },
+    /// A fold of `pane`'s page was pressed, the one known by `key`
+    /// (`mddoc::Fold`): a `<details>`' summary, or the arrow before a
+    /// heading.
+    PageFold {
+        pane: usize,
+        key: u64,
+    },
 }
 
 /// The Cmd-hover peek and the right-click context menu.
@@ -3145,7 +3152,8 @@ impl EditorMsg {
             | EditorMsg::PagePressed { .. }
             | EditorMsg::PageBeside(..)
             | EditorMsg::PageLink { .. }
-            | EditorMsg::PageCopy { .. } => None,
+            | EditorMsg::PageCopy { .. }
+            | EditorMsg::PageFold { .. } => None,
         }
     }
 }

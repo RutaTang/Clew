@@ -3,6 +3,7 @@
 pub mod analyze;
 pub mod codeview;
 pub mod data;
+pub mod emoji;
 pub mod find;
 pub mod flow;
 pub mod highlight;

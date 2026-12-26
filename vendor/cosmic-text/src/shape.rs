@@ -50,6 +50,47 @@ fn letter_spacing(attrs: &crate::Attrs) -> f32 {
     )
 }
 
+/// clew patch: how far over its line's baseline `attrs` asks its letters to
+/// be set, in em of their own size: less than nothing, under it. Asked for,
+/// as a tracking is ([`letter_spacing`]), by a stretch Clew's faces do not
+/// come in — extra-expanded for letters set high (`<sup>`), extra-condensed
+/// for ones set low (`<sub>`) — and as far as a browser sets them: half an
+/// em up, a quarter down. They are sized by whoever asks (three quarters of
+/// the words round them), so the line is no taller for them.
+fn raised(attrs: &crate::Attrs) -> f32 {
+    match attrs.stretch {
+        crate::Stretch::ExtraExpanded => 0.5,
+        crate::Stretch::ExtraCondensed => -0.25,
+        _ => 0.0,
+    }
+}
+
+/// clew patch: whether `font` is an upright face, by what the face says of
+/// itself.
+fn is_upright(font: &Font) -> bool {
+    #[cfg(feature = "swash")]
+    {
+        matches!(font.as_swash().attributes().style(), swash::Style::Normal)
+    }
+    #[cfg(not(feature = "swash"))]
+    {
+        let _ = font;
+        false
+    }
+}
+
+/// clew patch: `flags`, and that the glyph is to be slanted where `attrs`
+/// asks for an italic and the face found for it (`upright`) is none: Inter
+/// comes without one, and no CJK face has one, so emphasis in a document read
+/// upright, as the words round it. A browser slants such a face the same
+/// way. A face that is italic is drawn as it is.
+fn slanted(attrs: &crate::Attrs, upright: bool, flags: crate::CacheKeyFlags) -> crate::CacheKeyFlags {
+    match attrs.style != crate::Style::Normal && upright {
+        true => flags | crate::CacheKeyFlags::FAKE_ITALIC,
+        false => flags,
+    }
+}
+
 /// The shaping strategy of some text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Shaping {
@@ -164,6 +205,8 @@ fn shape_fallback(
     let font_scale = font.metrics().units_per_em as f32;
     let ascent = font.metrics().ascent / font_scale;
     let descent = -font.metrics().descent / font_scale;
+    // clew patch: whether the face is an upright one (`slanted`).
+    let upright = is_upright(font);
 
     let mut buffer = scratch.harfrust_buffer.take().unwrap_or_default();
     buffer.set_direction(if span_rtl {
@@ -257,7 +300,9 @@ fn shape_fallback(
         let x_advance = pos.x_advance as f32 / font_scale + letter_spacing(&attrs);
         let y_advance = pos.y_advance as f32 / font_scale;
         let x_offset = pos.x_offset as f32 / font_scale;
-        let y_offset = pos.y_offset as f32 / font_scale;
+        // clew patch: see `raised` and `slanted`.
+        let y_offset = pos.y_offset as f32 / font_scale + raised(&attrs);
+        let cache_key_flags = slanted(&attrs, upright, attrs.cache_key_flags);
 
         glyphs.push(ShapeGlyph {
             start: start_glyph,
@@ -275,7 +320,7 @@ fn shape_fallback(
             //TODO: color should not be related to shaping
             color_opt: attrs.color_opt,
             metadata: attrs.metadata,
-            cache_key_flags: attrs.cache_key_flags,
+            cache_key_flags,
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
     }
@@ -546,6 +591,8 @@ fn shape_skip(
     let font = font_iter.next().expect("no default font found");
     let font_id = font.id();
     let font_monospace_em_width = font.monospace_em_width();
+    // clew patch: see `slanted`.
+    let upright = is_upright(&font);
     let font = font.as_swash();
 
     let charmap = font.charmap();
@@ -569,7 +616,8 @@ fn shape_skip(
                     x_advance,
                     y_advance: 0.0,
                     x_offset: 0.0,
-                    y_offset: 0.0,
+                    // clew patch: see `raised` and `slanted`.
+                    y_offset: raised(&attrs),
                     ascent,
                     descent,
                     font_monospace_em_width,
@@ -578,7 +626,7 @@ fn shape_skip(
                     glyph_id,
                     color_opt: attrs.color_opt,
                     metadata: attrs.metadata,
-                    cache_key_flags: attrs.cache_key_flags,
+                    cache_key_flags: slanted(&attrs, upright, attrs.cache_key_flags),
                     metrics_opt: attrs.metrics_opt.map(Into::into),
                 }
             }),

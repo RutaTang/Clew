@@ -1443,6 +1443,7 @@ pub(crate) fn markdown_pane<'a>(
         pane,
         seen: &v.page.seen,
         gone_to: v.target_line.and(v.page.gone_to),
+        flipped: Some(&v.page.flipped),
     };
     let page = super::document::document_in(app, doc, Some(read_in));
     // A file of formulas just opened: held back the moment they take to

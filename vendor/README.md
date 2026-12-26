@@ -100,6 +100,27 @@ and higher than the next one in the same line. The UI test
 `a_wide_comma_is_the_chinese_faces` keeps it. When a release looks at what the
 marks are used with, drop this patch with the others.
 
+A tenth patch slants what is asked for in italics where the face found for it
+has none (`slanted` and `is_upright` in `src/shape.rs`). Inter and the Chinese
+face come upright only, and the release set italics in them as they are: what
+a page emphasises read as its plain words. Such a glyph is asked for with
+`CacheKeyFlags::FAKE_ITALIC`, which the renderers slant; a face with an italic
+of its own (the code's) is left as it is. The UI test
+`italics_are_slanted_where_the_face_has_none` keeps it. When a release slants
+an upright face asked for in italics, or Clew ships an italic of Inter, drop
+this patch with the others.
+
+An eleventh patch sets letters over their line or under it (`raised` in
+`src/shape.rs`): half an em up, or a quarter of one down, for HTML's `<sup>`
+and `<sub>` and for a footnote's number. iced 0.14 has no way to ask for a
+baseline of a span's own, so Clew asks by a stretch its faces do not come in,
+as it does for tracking — extra-expanded for high, extra-condensed for low
+(`markdown::HIGH_STRETCH` and `LOW_STRETCH` in the vendored `iced_widget`) —
+and the patch matches such text to the face of the normal width
+(`Attrs::matches` in `src/attrs.rs`). The UI test
+`words_set_high_and_low_are_raised_and_lowered` keeps it. When iced has a way
+to raise a span, ask for it there and drop this patch.
+
 ## iced_wgpu 0.14.0
 
 iced 0.14's GPU renderer. On Windows it presents to a window's own swap
@@ -216,7 +237,25 @@ A sixth patch ends a text field's placeholder in an ellipsis where the field
 is narrower than it (`fit_placeholder` in `src/text_input.rs`). iced drew it on
 to the field's edge, and it ended there in the middle of a letter. The UI test
 `a_fields_prompt_ends_in_an_ellipsis` keeps it. When iced cuts it so, drop this
-patch; with all six gone, delete this copy and the patch entry.
+patch.
+
+A seventh patch has the markdown parser read what GitHub reads past
+CommonMark (`parse_with`, `Span::view` and `linked` in `src/markdown.rs`). A
+quote that names its kind (`> [!NOTE]`) is an `Item::Alert` of that kind,
+which a viewer draws through `Viewer::alert` — as a quote, where it has no way
+of its own. An address written bare (`https://…`, `www.…`) is a link
+(`bare_links`), ended where GitHub ends one, and no later than a Chinese,
+Japanese or Korean letter written against it. And words between two of the
+private characters of `set_apart` are set apart: washed
+(`Style::mark_background`), underlined, or set high or low by a stretch the
+text shaper reads (`HIGH_STRETCH`, `LOW_STRETCH`; cosmic-text's eleventh
+patch). That is how Clew's page reader passes HTML's `<mark>`, `<u>`, `<sup>`
+and `<sub>` through markdown, which has no words for them. With it, what is
+emphasised keeps the weight of the words round it, where iced set it at the
+normal one. The tests `a_quote_that_names_its_kind_is_a_note`,
+`an_address_written_bare_is_a_link` and `what_html_sets_apart_is_set_apart`
+(`src/editor/mddoc.rs`) keep it. When iced's parser reads these, drop this
+patch; with all seven gone, delete this copy and the patch entry.
 
 ## iced_winit 0.14.1
 
