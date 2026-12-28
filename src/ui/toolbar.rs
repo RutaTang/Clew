@@ -116,6 +116,22 @@ pub(crate) fn ai_words_one_line<'a>(
     ai_words_wrapped(label, size, color, iced::widget::text::Wrapping::None)
 }
 
+/// [`ai_words_one_line`] in a row of figures (`chrome::level_text`): its
+/// words on their baseline, in a line as tall as theirs.
+pub(crate) fn ai_words_level<'a>(
+    label: &str,
+    size: f32,
+    color: iced::Color,
+) -> Element<'a, Message> {
+    ai_words_set(
+        label,
+        size,
+        color,
+        iced::widget::text::Wrapping::None,
+        Some(ts::level_line(size)),
+    )
+}
+
 /// The ink of the words on a primary button that spends an AI call: faint
 /// where it cannot be pressed (`live` off), as `theme::primary_button` has
 /// them — which words given their colour never take from it.
@@ -149,6 +165,18 @@ fn ai_words_wrapped<'a>(
     color: iced::Color,
     wrapping: iced::widget::text::Wrapping,
 ) -> Element<'a, Message> {
+    ai_words_set(label, size, color, wrapping, None)
+}
+
+/// [`ai_words_wrapped`], its words in a line `line` tall where one is
+/// given.
+fn ai_words_set<'a>(
+    label: &str,
+    size: f32,
+    color: iced::Color,
+    wrapping: iced::widget::text::Wrapping,
+    line: Option<iced::widget::text::LineHeight>,
+) -> Element<'a, Message> {
     // No smaller than 12: at the caption's size it drew as a dot. In a box
     // of its own size, so the words beside it never squeeze it.
     let mark = (size + 1.0).max(12.0);
@@ -160,6 +188,7 @@ fn ai_words_wrapped<'a>(
             .height(iced::Length::Fixed(mark)),
         text(label.to_string())
             .size(size)
+            .line_height(line.unwrap_or_default())
             .color(color)
             .wrapping(wrapping),
     ]
@@ -168,15 +197,17 @@ fn ai_words_wrapped<'a>(
     .into()
 }
 
-/// [`ai_words`] while what they asked for is being written: the same words,
-/// fainter, their sparkle turning. "Summarizing…" and "Writing the story…"
-/// stood in their place, and were wider than the words they replaced.
-pub(crate) fn ai_words_busy<'a>(label: &str, size: f32) -> Element<'a, Message> {
+/// [`ai_words_level`] while what they asked for is being written: the same
+/// words, fainter, their sparkle turning. "Summarizing…" and "Writing the
+/// story…" stood in their place, and were wider than the words they
+/// replaced.
+pub(crate) fn ai_words_busy_level<'a>(label: &str, size: f32) -> Element<'a, Message> {
     let mark = (size + 1.0).max(12.0);
     iced::widget::row![
         super::meter::spinning(Glyph::Sparkle, theme::accent(), mark),
         text(label.to_string())
             .size(size)
+            .line_height(ts::level_line(size))
             .color(theme::dim())
             .wrapping(iced::widget::text::Wrapping::None),
     ]

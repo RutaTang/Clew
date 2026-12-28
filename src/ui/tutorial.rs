@@ -320,14 +320,13 @@ pub(crate) fn tutorial_overlay(app: &App) -> Element<'_, Message> {
     // The callout card: its chapter and how far along · title · body ·
     // controls.
     let chapter: Element<'_, Message> = match step.chapter.title() {
-        Some(title) => text(crate::i18n::lookup(title).to_string())
-            .size(ts::SMALL)
+        // On the count's baseline, at the row's other end.
+        Some(title) => super::chrome::level_text(crate::i18n::lookup(title).to_string(), ts::SMALL)
             .color(theme::accent())
             .into(),
         None => slot(),
     };
-    let count = text(super::chrome::nth_of(step_i + 1, total))
-        .size(ts::SMALL)
+    let count = super::chrome::level_text(super::chrome::nth_of(step_i + 1, total), ts::SMALL)
         .color(theme::dim());
     let progress = column![
         row![chapter, space().width(Fill), count].align_y(iced::Center),

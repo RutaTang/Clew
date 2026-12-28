@@ -2676,8 +2676,7 @@ pub(crate) fn graph_search_field(app: &App) -> (Element<'_, Message>, f32) {
             app.graph_found % found + 1
         };
         row![
-            text(super::chrome::nth_of(at, found))
-                .size(ts::SMALL)
+            super::chrome::level_text(super::chrome::nth_of(at, found), ts::SMALL)
                 .color(theme::dim())
                 .wrapping(Wrapping::None),
             // The two against each other, one pair: each in a wide square

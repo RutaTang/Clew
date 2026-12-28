@@ -64,9 +64,19 @@ const LSP_BUSY_W: f32 = 240.0;
 /// The most room what the language server's state says may take.
 const LSP_MAX_W: f32 = 340.0;
 
+/// How tall a line of the bar's words is: as stands level with the marks
+/// beside them ([`ts::level`]), and on one baseline with the platform's,
+/// which the design sets. In iced's own line the words stood half a pixel
+/// over that baseline, and a count rode high beside its mark.
+fn bar_line() -> iced::widget::text::LineHeight {
+    ts::level_line(ts::SMALL)
+}
 /// One quiet item of the status bar.
 fn status_text<'a>(s: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
-    text(s).size(ts::SMALL).color(theme::fg_muted())
+    text(s)
+        .size(ts::SMALL)
+        .line_height(bar_line())
+        .color(theme::fg_muted())
 }
 
 /// Whether the project is current: scanned and indexed, or what it is
@@ -291,11 +301,14 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
     // Where the code is read from, alone in the button that opens Connect:
     // the scan's state beside it read as the place's — "Local · Up to
     // date ⌄" as a branch's sync with its remote.
-    let place_text = text(place.clone()).size(ts::SMALL).color(if remote {
-        theme::accent()
-    } else {
-        theme::fg_muted()
-    });
+    let place_text = text(place.clone())
+        .size(ts::SMALL)
+        .line_height(bar_line())
+        .color(if remote {
+            theme::accent()
+        } else {
+            theme::fg_muted()
+        });
     // Scanning, indexing, up to date: after the button, in a slot as wide
     // as the widest of them, so what Clew says beside it stays where it is.
     let sync: Element<'_, Message> = match sync_state(app) {
@@ -547,16 +560,22 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
                 let said = n.to_string();
                 let widest = super::steady::widest_figure(&format!("{n:02}"));
                 row![
-                    super::problems::severity_icon(severity, color, ts::SMALL),
+                    super::chrome::level_mark(
+                        super::problems::severity_icon(severity, color, ts::SMALL),
+                        ts::SMALL,
+                        ts::SMALL,
+                    ),
                     super::steady::slot(
-                        text(said.clone()).size(ts::SMALL).color(color),
+                        text(said.clone())
+                            .size(ts::SMALL)
+                            .line_height(bar_line())
+                            .color(color),
                         &said,
                         &[&widest],
                         ts::SMALL,
                     )
                 ]
                 .spacing(4)
-                .align_y(iced::Center)
             };
             // Pressed, they open the list of what they count: they were
             // words, and the problems were to be found line by line.
@@ -1093,6 +1112,7 @@ pub(crate) fn failure_link<'a>(label: &str, press: Message) -> Element<'a, Messa
     button(
         text(label.to_string())
             .size(ts::SMALL)
+            .line_height(bar_line())
             .font(crate::fonts::UI_MEDIUM)
             .color(theme::accent())
             .wrapping(iced::widget::text::Wrapping::None),
@@ -1202,6 +1222,7 @@ fn session_chip(app: &App) -> Option<(Element<'_, Message>, f32)> {
             glyph::icon(Glyph::Debug, theme::accent(), 11.0),
             text(said.clone())
                 .size(ts::SMALL)
+                .line_height(bar_line())
                 .color(theme::accent())
                 .wrapping(iced::widget::text::Wrapping::None),
         ]
@@ -1271,6 +1292,7 @@ fn plugin_run_chip(app: &App) -> Option<(Element<'_, Message>, f32)> {
         container(
             text(said)
                 .size(ts::SMALL)
+                .line_height(bar_line())
                 .color(theme::accent())
                 .wrapping(iced::widget::text::Wrapping::None),
         )
@@ -1317,6 +1339,7 @@ fn rust_setup_chip(app: &App) -> Option<(Element<'_, Message>, f32)> {
             glyph::icon(Glyph::Cube, theme::accent(), 11.0),
             text(said)
                 .size(ts::SMALL)
+                .line_height(bar_line())
                 .color(theme::accent())
                 .wrapping(iced::widget::text::Wrapping::None),
         ]
@@ -1357,6 +1380,7 @@ fn rust_src_chip(app: &App) -> Option<(Element<'_, Message>, f32)> {
         glyph::icon(Glyph::Cube, theme::accent(), 11.0),
         text(said.clone())
             .size(ts::SMALL)
+            .line_height(bar_line())
             .color(theme::accent())
             .wrapping(iced::widget::text::Wrapping::None),
     ]
@@ -1412,6 +1436,7 @@ fn setup_chip(app: &App, short: bool) -> Option<(Element<'_, Message>, f32)> {
         glyph::icon(Glyph::Plug, theme::accent(), 11.0),
         text(label)
             .size(ts::SMALL)
+            .line_height(bar_line())
             .color(theme::accent())
             .wrapping(iced::widget::text::Wrapping::None),
     ]
@@ -1516,7 +1541,10 @@ fn explain_chip(app: &App, short: bool) -> Option<(Element<'_, Message>, f32)> {
     };
     let font = crate::fonts::UI;
     let counter = super::steady::slot(
-        text(label.clone()).size(ts::SMALL).color(theme::accent()),
+        text(label.clone())
+            .size(ts::SMALL)
+            .line_height(bar_line())
+            .color(theme::accent()),
         &label,
         &[&widest],
         ts::SMALL,
@@ -1643,7 +1671,10 @@ pub(crate) fn refresh_chip(app: &App) -> Option<Element<'_, Message>> {
     let words = row![
         glyph::icon(Glyph::Refresh, color, 11.0),
         super::steady::slot(
-            text(label.clone()).size(ts::SMALL).color(color),
+            text(label.clone())
+                .size(ts::SMALL)
+                .line_height(bar_line())
+                .color(color),
             &label,
             &every,
             ts::SMALL,

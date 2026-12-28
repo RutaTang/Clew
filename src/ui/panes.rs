@@ -428,16 +428,18 @@ enum Word {
 /// in the same place and as wide in every state, so nothing before it
 /// moves.
 fn reading_word<'a>(label: &'static str, state: Word, msg: TimeTravelMsg) -> Element<'a, Message> {
-    use super::toolbar::{ai_words_busy, ai_words_one_line};
+    // On the baseline of the count before them, which stands level with
+    // its arrow (`chrome::level_text`).
+    use super::toolbar::{ai_words_busy_level, ai_words_level};
     let lit = matches!(state, Word::Lit);
     match state {
-        Word::Busy => container(ai_words_busy(label, ts::SMALL))
+        Word::Busy => container(ai_words_busy_level(label, ts::SMALL))
             .padding([2, 8])
             .into(),
-        Word::Faded => container(ai_words_one_line(label, ts::SMALL, theme::dim()))
+        Word::Faded => container(ai_words_level(label, ts::SMALL, theme::dim()))
             .padding([2, 8])
             .into(),
-        Word::Rest | Word::Lit => button(ai_words_one_line(
+        Word::Rest | Word::Lit => button(ai_words_level(
             label,
             ts::SMALL,
             if lit { theme::fg() } else { theme::accent() },
@@ -513,8 +515,7 @@ pub(crate) fn time_travel_bar(tt: &TimeTravel, clear: f32, room: f32) -> Element
     };
     let scope_btn = chrome_tip(
         button(
-            text(format!("{scope_said}  ⇄"))
-                .size(ts::SMALL)
+            super::chrome::level_text(format!("{scope_said}  ⇄"), ts::SMALL)
                 .color(theme::fg_muted()),
         )
         .style(theme::toolbar_button)
@@ -586,7 +587,7 @@ pub(crate) fn time_travel_bar(tt: &TimeTravel, clear: f32, room: f32) -> Element
             {
                 let said = super::chrome::nth_of(n - tt.idx, n);
                 super::steady::slot(
-                    text(said.clone()).size(ts::SMALL).color(theme::dim()),
+                    super::chrome::level_text(said.clone(), ts::SMALL).color(theme::dim()),
                     &said,
                     &[&super::chrome::nth_of(n, n)],
                     ts::SMALL,
@@ -1091,8 +1092,7 @@ pub(crate) fn find_bar(app: &App) -> Element<'_, Message> {
             ),
             // At the end of its slot, by the arrows it counts the steps of:
             // at its start, "1/3" stood beside ".*" and far from ‹ ›.
-            text(count)
-                .size(ts::SMALL)
+            super::chrome::level_text(count, ts::SMALL)
                 .color(theme::dim())
                 .width(FIND_COUNT_W)
                 .align_x(iced::alignment::Horizontal::Right),

@@ -983,7 +983,7 @@ pub(crate) fn walk_narration<'a>(
         {
             let said = super::chrome::nth_of(cur + 1, n);
             super::steady::slot(
-                text(said.clone()).size(ts::SMALL).color(theme::dim()),
+                super::chrome::level_text(said.clone(), ts::SMALL).color(theme::dim()),
                 &said,
                 &[&super::chrome::nth_of(n, n)],
                 ts::SMALL,
@@ -3423,8 +3423,7 @@ fn note_row<'a>(note: NoteRow<'a>, room: f32) -> Element<'a, Message> {
 /// the pointer rests: the circle beside each name was never explained.
 /// Its words end where the rows' counts do.
 fn ticked_count<'a>(ticked: crate::app::Ticked) -> Element<'a, Message> {
-    text(ticked_words(ticked))
-        .size(ts::SMALL)
+    super::chrome::level_text(ticked_words(ticked), ts::SMALL)
         .color(theme::fg_muted())
         .wrapping(Wrapping::None)
         .into()
