@@ -249,6 +249,133 @@ fn stepping_to_a_problem_says_it_at_the_caret() {
     assert!(second.words.contains("unused function"), "{second:?}");
 }
 
+/// A count stands level with its mark: what is drawn of the figure has its
+/// middle on the mark's, in the status bar and at the head of the view.
+/// Each was centred in its row, and a line of text is set over its row's
+/// middle by the part of a pixel its line has to spare: the figures rode a
+/// pixel over the marks, which hung low beside them.
+#[tokio::test]
+async fn a_count_stands_level_with_its_mark() {
+    use iced::advanced::renderer::{Headless, Style};
+    // One error and one warning: each count reads "1".
+    let mut app = told(&[("src/lib.rs", OPEN)]).await;
+    let _ = app.update(Message::Reading(ReadingMsg::ProblemsShow));
+    crate::theme::set_light(true);
+    let size = Size::new(1100.0, 700.0);
+    (app.window_width, app.window_height) = (size.width, size.height);
+    let mut window = super::Window::new(size);
+    let counts: Vec<Rectangle> = window
+        .words(&app)
+        .into_iter()
+        .filter_map(|(said, at)| (said == "1").then_some(at))
+        .collect();
+    let theme = app.theme();
+    let ground = crate::theme::bg();
+    let mut ui = UserInterface::build(
+        crate::ui::view(&app),
+        size,
+        Cache::default(),
+        &mut window.renderer,
+    );
+    let style = Style {
+        text_color: crate::theme::fg(),
+    };
+    ui.draw(
+        &mut window.renderer,
+        &theme,
+        &style,
+        mouse::Cursor::Unavailable,
+    );
+    const SCALE: f32 = 2.0;
+    let (wide, high) = ((size.width * SCALE) as u32, (size.height * SCALE) as u32);
+    let pixels = window
+        .renderer
+        .screenshot(Size::new(wide, high), SCALE, ground);
+    let at = |x: u32, y: u32| -> [i32; 3] {
+        let p = &pixels[((y * wide + x) * 4) as usize..][..3];
+        [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])]
+    };
+    // The rows something is drawn on between two columns, about `row`: its
+    // first and the one after its last. Drawn is what stands well off the
+    // colour of `plain`, a place nothing is drawn at.
+    let drawn = |from: f32, to: f32, row: Rectangle, plain: [i32; 3]| -> Option<(u32, u32)> {
+        let (x0, x1) = ((from * SCALE) as u32, (to * SCALE) as u32);
+        let (y0, y1) = (
+            ((row.y - 6.0) * SCALE) as u32,
+            ((row.y + row.height + 6.0) * SCALE) as u32,
+        );
+        let off = |x, y| {
+            at(x, y)
+                .iter()
+                .zip(plain)
+                .map(|(a, b)| (a - b).abs())
+                .sum::<i32>()
+        };
+        let most = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .map(|(x, y)| off(x, y))
+            .max()?;
+        if most < 120 {
+            return None;
+        }
+        let rows: Vec<u32> = (y0..y1)
+            .filter(|&y| (x0..x1).any(|x| off(x, y) * 5 >= most * 2))
+            .collect();
+        Some((*rows.first()?, rows.last()? + 1))
+    };
+    let mut pairs = 0;
+    for figure in counts {
+        // Between the mark and its figure nothing is drawn.
+        let gap = (
+            ((figure.x - 2.0) * SCALE) as u32,
+            ((figure.y + figure.height / 2.0) * SCALE) as u32,
+        );
+        let plain = at(gap.0, gap.1);
+        let Some(mark) = drawn(figure.x - 19.0, figure.x - 2.5, figure, plain) else {
+            continue;
+        };
+        // A mark: about as high as it is wide, not a rule or a letter.
+        if !(18..=30).contains(&(mark.1 - mark.0)) {
+            continue;
+        }
+        let said = drawn(figure.x, figure.x + figure.width, figure, plain).expect("the figure");
+        let apart = (mark.0 + mark.1) as f32 / 2.0 - (said.0 + said.1) as f32 / 2.0;
+        assert!(
+            apart.abs() <= 1.0,
+            "the mark {mark:?} beside the figure {said:?} at {figure:?}"
+        );
+        pairs += 1;
+    }
+    // The bar's two and the head's two.
+    assert_eq!(pairs, 4);
+}
+
+/// A line that stands level with a mark ([`ts::level`]) is a whole number
+/// of pixels tall and has its figures' middle within half a pixel of its
+/// own; iced's own line of the small words' size had it two thirds of one
+/// over.
+#[test]
+fn a_level_line_has_its_figures_on_its_middle() {
+    use crate::ui::ts;
+    for size in [
+        ts::CAPTION,
+        ts::SMALL,
+        ts::BODY,
+        ts::BASE,
+        ts::READING,
+        ts::EMPHASIS,
+    ] {
+        let line = ts::level(size);
+        assert_eq!(line, line.round(), "{size}");
+        assert!((line - 1.3 * size).abs() <= 1.0, "{size}: {line}");
+        let over = line / 2.0 - ts::INTER.figures_middle(size, line);
+        assert!(over.abs() < 0.5, "{size}: {over}");
+    }
+    let own = 1.3 * ts::SMALL;
+    let over = own / 2.0 - ts::INTER.figures_middle(ts::SMALL, own);
+    assert!(over > 0.6, "{over}");
+}
+
 /// Pictures of the view, by hand: `PROBLEMS_SHOT=<folder>` (and
 /// `PROBE_LIGHT=1` for the light theme).
 #[tokio::test]

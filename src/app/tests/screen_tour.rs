@@ -133,6 +133,13 @@ impl Camera {
             })
             .collect();
         std::fs::write(self.dir.join(format!("{name}.scrolls.tsv")), lines).expect("saved");
+        // And where each of its words is seen, for a look at how words
+        // stand by the marks before them.
+        crate::ui::tests::save_words(
+            &mut ui,
+            &renderer,
+            &self.dir.join(format!("{name}.texts.tsv")),
+        );
         let base = theme.base();
         ui.draw(
             &mut renderer,

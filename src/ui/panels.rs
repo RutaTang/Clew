@@ -280,7 +280,7 @@ pub(crate) fn bottom_panel(app: &App) -> Element<'_, Message> {
                 (at > 0).then_some(Message::Walk(WalkMsg::Step(-1))),
             ))
             .push(super::steady::slot(
-                text(said.clone()).size(ts::SMALL).color(theme::dim()),
+                super::chrome::level_text(said.clone(), ts::SMALL).color(theme::dim()),
                 &said,
                 &[&super::chrome::nth_of(n, n)],
                 ts::SMALL,

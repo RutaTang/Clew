@@ -174,6 +174,35 @@ fn run_operation<T: Send + 'static>(
     }
 }
 
+/// Where each of the words `ui` shows is seen, and what it says, saved as
+/// `to`: a line a text, its left, top, width, height and words between
+/// tabs. Beside a picture of the same window, for a look at how words stand
+/// by the marks before them (a figure's middle against its icon's).
+pub(crate) fn save_words(
+    ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+    renderer: &iced::Renderer,
+    to: &std::path::Path,
+) {
+    use iced_test::selector::{Candidate, Selector};
+    let every = |candidate: Candidate<'_>| match candidate {
+        Candidate::Text {
+            content,
+            visible_bounds,
+            ..
+        } => visible_bounds.map(|seen| (content.to_string(), seen)),
+        _ => None,
+    };
+    let words = run_operation(ui, renderer, every.find_all()).unwrap_or_default();
+    let lines: String = words
+        .iter()
+        .map(|(said, at)| {
+            let said = said.replace(['\t', '\n'], " ");
+            format!("{}\t{}\t{}\t{}\t{said}\n", at.x, at.y, at.width, at.height)
+        })
+        .collect();
+    std::fs::write(to, lines).expect("saved");
+}
+
 /// One runtime turn: build `app`'s view over the carried widget state, deliver
 /// `events`, and return the state, the published messages, and the scroll
 /// offset of pane 0's code view.
@@ -36626,6 +36655,7 @@ fn frame_of_window(
             &mut Vec::new(),
         );
     }
+    save_words(&mut ui, renderer, &to.with_extension("texts.tsv"));
     let base = theme.base();
     ui.draw(
         renderer,

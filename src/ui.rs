@@ -188,22 +188,27 @@ pub(crate) mod ts {
     pub(crate) const HEADING: f32 = ui_size(TextRole::Heading);
     pub(crate) const DISPLAY: f32 = ui_size(TextRole::Display);
     pub(crate) const HERO: f32 = ui_size(TextRole::Hero);
-    /// A face's ascent and descent, in em.
+    /// A face's ascent and descent, and how high its capitals and figures
+    /// stand, in em.
     #[derive(Clone, Copy)]
     pub(crate) struct Face {
         ascent: f32,
         descent: f32,
+        cap: f32,
     }
 
-    /// Inter, the interface's face (1984 and 494 of 2048 units).
+    /// Inter, the interface's face (1984 and 494 of 2048 units, its
+    /// capitals 1490).
     pub(crate) const INTER: Face = Face {
         ascent: 0.968_75,
         descent: 0.241_211,
+        cap: 0.727_539,
     };
-    /// JetBrains Mono, the code's (1020 and 300 of 1000).
+    /// JetBrains Mono, the code's (1020 and 300 of 1000, its capitals 730).
     pub(crate) const MONO: Face = Face {
         ascent: 1.02,
         descent: 0.3,
+        cap: 0.73,
     };
 
     impl Face {
@@ -235,6 +240,44 @@ pub(crate) mod ts {
 
     fn normal_of(face: Face, size: f32) -> iced::widget::text::LineHeight {
         iced::widget::text::LineHeight::Absolute(face.normal(size).into())
+    }
+
+    /// How tall a line of Inter at `size` is that stands level with a mark
+    /// beside it: the whole number of pixels nearest iced's 1.3 that
+    /// leaves as many over the face's rounded ascent and descent as under
+    /// them. The text engine puts what a line has to spare over its text
+    /// only in whole pixels, and the rest under it: in a line of 1.3 —
+    /// 14.95 px for text of 11.5 — the figures stood two thirds of a pixel
+    /// over the line's middle, and a mark centred beside a count, or the
+    /// arrows either side of "2/5", hung low by as much. In a line this
+    /// tall their middle is the line's, to a part of a pixel
+    /// ([`Face::figures_middle`]), and its top and baseline are whole
+    /// pixels where the line's box is.
+    pub(crate) fn level(size: f32) -> f32 {
+        INTER.level(size)
+    }
+
+    /// [`level`], as a text's line height.
+    pub(crate) fn level_line(size: f32) -> iced::widget::text::LineHeight {
+        iced::widget::text::LineHeight::Absolute(level(size).into())
+    }
+
+    impl Face {
+        /// [`level`] for this face.
+        pub(crate) fn level(self, size: f32) -> f32 {
+            let normal = self.normal(size);
+            normal + 2.0 * ((1.3 * size - normal) / 2.0).round().max(0.0)
+        }
+
+        /// How far under the top of a line `line` tall the middle of its
+        /// capitals and figures is, at `size`: half their height over its
+        /// baseline, which the text engine sets the face's rounded ascent
+        /// under what whole pixels the line has to spare over its text.
+        /// Where a mark's middle goes, to stand level with them.
+        pub(crate) fn figures_middle(self, size: f32, line: f32) -> f32 {
+            let (ascent, descent) = self.rounded(size);
+            ((line - (ascent + descent)) / 2.0).floor() + ascent - self.cap * size / 2.0
+        }
     }
 
     /// Where to draw a line of `face` at `size`, laid out

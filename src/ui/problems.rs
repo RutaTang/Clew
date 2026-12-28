@@ -203,14 +203,16 @@ fn filter_switch<'a>(
             _ => severity_color(severity),
         };
         let content = row![
-            severity_icon(severity, color, MARK_SIZE),
-            text(n.to_string())
-                .size(ts::SMALL)
+            super::chrome::level_mark(
+                severity_icon(severity, color, MARK_SIZE),
+                MARK_SIZE,
+                ts::SMALL
+            ),
+            super::chrome::level_text(n.to_string(), ts::SMALL)
                 .font(font(filter == which))
                 .wrapping(Wrapping::None),
         ]
-        .spacing(5)
-        .align_y(iced::Center);
+        .spacing(5);
         super::toolbar::tip_at(
             side(content.into(), name, which),
             name,
@@ -218,8 +220,8 @@ fn filter_switch<'a>(
             tooltip::Position::Bottom,
         )
     };
-    let all = text(tr!("All"))
-        .size(ts::SMALL)
+    // On the counts' baseline, beside them.
+    let all = super::chrome::level_text(tr!("All"), ts::SMALL)
         .font(font(filter == ProblemFilter::All))
         .wrapping(Wrapping::None);
     container(
@@ -281,8 +283,7 @@ fn problem_row<'a>(problem: Problem<'_>, room: f32) -> Element<'a, Message> {
     ))
     .width(MARK_W);
     let number = container(
-        text((said.line + 1).to_string())
-            .size(ts::SMALL)
+        super::chrome::level_text((said.line + 1).to_string(), ts::SMALL)
             .color(theme::dim())
             .wrapping(Wrapping::None),
     )
@@ -313,11 +314,19 @@ fn problem_row<'a>(problem: Problem<'_>, room: f32) -> Element<'a, Message> {
                 .wrapping(Wrapping::None),
         );
     }
-    // The mark and the number on the first line of the words: each in a
-    // box as high as that line.
+    // The mark and the number on the first line of the words, their
+    // middles on the middle of its capitals and figures, each a whole
+    // number of pixels down. Centred in a box as high as that line they
+    // stood on the line's middle, which its words are over: the mark hung
+    // a pixel under the number and the words.
     let first_line = ts::BODY * WORDS_LINE;
-    let lead =
-        |part: Element<'a, Message>| container(part).height(first_line).align_y(iced::Center);
+    let level = ts::INTER.figures_middle(ts::BODY, first_line);
+    let lead = |part: Element<'a, Message>, middle: f32| {
+        container(part)
+            .height(first_line)
+            .padding(iced::padding::top((level - middle).round().max(0.0)))
+    };
+    let number_middle = ts::INTER.figures_middle(ts::SMALL, ts::level(ts::SMALL));
     let open = Message::Reading(ReadingMsg::ProblemOpen {
         abs: problem.abs.clone(),
         line: said.line,
@@ -326,8 +335,8 @@ fn problem_row<'a>(problem: Problem<'_>, room: f32) -> Element<'a, Message> {
     });
     button(
         row![
-            lead(mark.into()),
-            lead(number.into()),
+            lead(mark.into(), MARK_SIZE / 2.0),
+            lead(number.into(), number_middle),
             space().width(LINE_GAP),
             what
         ]

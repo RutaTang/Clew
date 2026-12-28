@@ -642,6 +642,40 @@ pub(crate) fn nth_of(at: impl std::fmt::Display, total: impl std::fmt::Display) 
     format!("{at}/{total}")
 }
 
+/// Figures — a count, which of how many, a share: "3", "2/5", "98%" — or a
+/// word that stands among them, at `size`, to stand beside a mark or
+/// between a pair of arrows: in a line as tall as sets their middle on
+/// the row's ([`ts::level`]), where the mark's is. In a text's own line
+/// they rode two thirds of a pixel over it, and the mark, the arrows or
+/// the track beside them hung low.
+pub(crate) fn level_text<'a>(
+    said: impl iced::widget::text::IntoFragment<'a>,
+    size: f32,
+) -> iced::widget::Text<'a> {
+    text(said).size(size).line_height(ts::level_line(size))
+}
+
+/// `mark`, `across` wide and high, to stand before [`level_text`] at `size`:
+/// in a box as tall as their line, its middle on theirs and its top a
+/// whole number of pixels down, so the two are drawn as far apart at every
+/// scale. Centred in the row by itself it stood at a part of a pixel, and
+/// was drawn the nearest whole one — under the figures' middle, more often
+/// than on it.
+pub(crate) fn level_mark<'a>(
+    mark: Element<'a, Message>,
+    across: f32,
+    size: f32,
+) -> Element<'a, Message> {
+    let line = ts::level(size);
+    let top = (ts::INTER.figures_middle(size, line) - across / 2.0)
+        .round()
+        .max(0.0);
+    container(mark)
+        .height(line.max(top + across))
+        .padding(iced::padding::top(top))
+        .into()
+}
+
 /// The size a panel's × is drawn at.
 pub(crate) const CLOSE_ICON: f32 = 14.0;
 

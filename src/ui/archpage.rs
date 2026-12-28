@@ -2748,8 +2748,7 @@ fn zoom_controls(app: &App, zoom: f32, to: fn(f32) -> Message) -> Element<'_, Me
     let percent = tr!("{percent}%", percent = (zoom * 100.0).round() as u32);
     let actual = super::chrome_tip(
         button(
-            text(percent)
-                .size(ts::SMALL)
+            super::chrome::level_text(percent, ts::SMALL)
                 .color(theme::fg_muted())
                 .width(Fill)
                 .height(Fill)
