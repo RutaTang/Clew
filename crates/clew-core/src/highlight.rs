@@ -143,6 +143,7 @@ languages! {
     Latex => "latex",
     Bibtex => "bibtex",
     Typst => "typst",
+    Blood => "blood",
 }
 
 /// How many languages there are; sizes the per-language caches below.
@@ -238,6 +239,7 @@ impl Lang {
             Lang::Scala => "Scala",
             Lang::Elixir => "Elixir",
             Lang::Dafny => "Dafny",
+            Lang::Blood => "Blood",
             Lang::Solidity => "Solidity",
             Lang::Lua => "Lua",
             Lang::Swift => "Swift",
@@ -285,6 +287,7 @@ impl Lang {
             Lang::Scala => &["scala", "sc", "sbt", "mill"],
             Lang::Elixir => &["ex", "exs"],
             Lang::Dafny => &["dfy"],
+            Lang::Blood => &["blood"],
             Lang::Solidity => &["sol"],
             // A LuaRocks package description is a Lua script of assignments.
             Lang::Lua => &["lua", "rockspec"],
@@ -382,6 +385,7 @@ impl Lang {
             Lang::Scala => &["sc"],
             Lang::Elixir => &["ex", "exs", "iex"],
             Lang::Dafny => &["dfy"],
+            Lang::Blood => &[],
             Lang::Solidity => &["sol"],
             Lang::Lua => &[],
             Lang::Swift => &[],
@@ -432,6 +436,7 @@ impl Lang {
             Lang::Scala => tree_sitter_scala::LANGUAGE.into(),
             Lang::Elixir => tree_sitter_elixir::LANGUAGE.into(),
             Lang::Dafny => tree_sitter_dafny::LANGUAGE.into(),
+            Lang::Blood => tree_sitter_blood::LANGUAGE.into(),
             Lang::Solidity => tree_sitter_solidity::LANGUAGE.into(),
             Lang::Lua => tree_sitter_lua::LANGUAGE.into(),
             Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
@@ -510,6 +515,13 @@ impl Lang {
             Lang::Elixir => &[tree_sitter_elixir::HIGHLIGHTS_QUERY],
             // The grammar's crate keeps its query out of its library.
             Lang::Dafny => &[DAFNY_HIGHLIGHTS],
+            // The grammar's own query, between a ground for plain names and
+            // what Clew's styles call its parts ([`crate::blood`]).
+            Lang::Blood => &[
+                crate::blood::HIGHLIGHTS_GROUND,
+                tree_sitter_blood::HIGHLIGHTS_QUERY,
+                crate::blood::HIGHLIGHTS,
+            ],
             // The crate's query names captures of its own (`@repeat`,
             // `@include`) and misses what calls and declarations are.
             Lang::Solidity => &[crate::solidity::HIGHLIGHTS],
@@ -540,6 +552,7 @@ impl Lang {
             | Lang::Kotlin
             | Lang::Elixir
             | Lang::Dafny
+            | Lang::Blood
             | Lang::Solidity
             | Lang::Lua
             | Lang::Swift
@@ -612,6 +625,7 @@ impl Lang {
             | Lang::Scala
             | Lang::Elixir
             | Lang::Dafny
+            | Lang::Blood
             | Lang::Solidity
             | Lang::Lua
             | Lang::Swift => &[],
@@ -667,6 +681,7 @@ impl Lang {
             Lang::Scala => &[SCALA_TAGS],
             Lang::Elixir => &[ELIXIR_TAGS],
             Lang::Dafny => &[DAFNY_TAGS],
+            Lang::Blood => &[crate::blood::TAGS],
             Lang::Solidity => &[crate::solidity::TAGS],
             Lang::Lua => &[crate::lua::TAGS],
             Lang::Swift => &[SWIFT_TAGS],
@@ -711,6 +726,7 @@ impl Lang {
             | Lang::Less
             | Lang::Elixir
             | Lang::Dafny
+            | Lang::Blood
             | Lang::Solidity
             | Lang::Lua
             | Lang::Swift
@@ -5078,6 +5094,7 @@ mod tests {
             ("erlang", include_str!("../tests/fixtures/langs/a.erl")),
             ("haskell", include_str!("../tests/fixtures/langs/a.hs")),
             ("zig", include_str!("../tests/fixtures/langs/a.zig")),
+            ("blood", include_str!("../tests/fixtures/langs/a.blood")),
         ] {
             let lines = highlight_lines(source, static_key(lang));
             let styles: std::collections::BTreeSet<&str> = lines
@@ -5267,6 +5284,12 @@ mod tests {
             (
                 "typst",
                 "#let s = \"s{\" // c{\n",
+                Some("s{"),
+                Some("// c{"),
+            ),
+            (
+                "blood",
+                "const S: str = \"s{\" // c{\n",
                 Some("s{"),
                 Some("// c{"),
             ),
@@ -5833,6 +5856,113 @@ mod frontend_tests {
             .find(|(t, _)| t == word)
             .unwrap_or_else(|| panic!("no span {word:?} in {words:?}"))
             .1
+    }
+
+    /// Prints each word of the Blood file `BLOOD_WORDS` names with the
+    /// style it is drawn in.
+    #[test]
+    #[ignore = "prints the styles of the file BLOOD_WORDS names"]
+    fn print_blood_words() {
+        let Ok(path) = std::env::var("BLOOD_WORDS") else {
+            return;
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        for line in highlight_lines(&text, Some("blood")) {
+            let said: Vec<String> = line
+                .spans
+                .iter()
+                .filter(|(t, _)| !t.trim().is_empty())
+                .map(|(t, s)| {
+                    format!(
+                        "{}:{}",
+                        t.trim(),
+                        s.map_or("-", |i| HIGHLIGHT_NAMES[i as usize])
+                    )
+                })
+                .collect();
+            println!("{}", said.join("  "));
+        }
+    }
+
+    /// Blood is drawn in its parts: its keywords, a namespace's path, what
+    /// a declaration names — a function named through a type its type and
+    /// then its own name — a call and a method's, a type (a built-in one,
+    /// one through a namespace), a variant where it is declared and where
+    /// it builds a value, a constant, an attribute, a parameter, text with
+    /// what it takes from a name, and both comments.
+    #[test]
+    fn blood_is_drawn_in_its_parts() {
+        let src = include_str!("../tests/fixtures/langs/a.blood");
+        let w = words(src, "blood");
+        for keyword in [
+            "namespace",
+            "pub",
+            "priv",
+            "const",
+            "struct",
+            "enum",
+            "trait",
+            "impl",
+            "for",
+            "fn",
+            "fails",
+            "needs",
+            "let",
+            "in",
+            "if",
+            "fail",
+            "service",
+            "test",
+            "assert",
+        ] {
+            assert_eq!(style(&w, keyword), "keyword", "{keyword}");
+        }
+        assert_eq!(style(&w, "shop"), "module");
+        assert_eq!(style(&w, "cart"), "module");
+        assert_eq!(styles(&w, "MAX_LINES"), ["constant", "constant"]);
+        assert_eq!(styles(&w, "Line")[0], "type", "its declaration");
+        assert_eq!(style(&w, "Priced"), "type");
+        assert_eq!(style(&w, "Store"), "type");
+        assert_eq!(style(&w, "Open"), "constructor");
+        assert_eq!(style(&w, "Paid"), "constructor");
+        assert_eq!(style(&w, "Self"), "type.builtin");
+        assert_eq!(style(&w, "u64"), "type.builtin");
+        assert_eq!(style(&w, "str"), "type.builtin");
+        // `fn Line.new`: the type, then the function; `Line.new("apple")`
+        // a method called.
+        assert_eq!(
+            styles(&w, "new"),
+            ["function.definition", "function.method", "function.method"]
+        );
+        assert_eq!(styles(&w, "sum")[0], "function.definition");
+        assert_eq!(styles(&w, "first"), ["function.definition", "function"]);
+        assert_eq!(styles(&w, "total")[0], "function.definition");
+        assert_eq!(styles(&w, "total")[1], "variable", "a local of the name");
+        assert!(styles(&w, "total").contains(&"function.method"));
+        assert_eq!(styles(&w, "sku")[0], "property", "a field");
+        assert!(styles(&w, "sku").contains(&"variable.parameter"));
+        assert_eq!(styles(&w, "qty")[0], "property");
+        // `std.Malformed`: a type through a namespace.
+        assert_eq!(style(&w, "Malformed"), "type");
+        assert_eq!(style(&w, "Stdio"), "type");
+        assert_eq!(style(&w, "@"), "attribute");
+        assert_eq!(style(&w, "derive"), "attribute");
+        assert_eq!(style(&w, "Eq"), "type");
+        assert_eq!(style(&w, "\"apple\""), "string");
+        assert_eq!(style(&w, "0u64"), "number");
+        assert_eq!(style(&w, "/// One line of a cart."), "comment");
+        for sign in ["=", "*", "+", "->", "=="] {
+            assert_eq!(style(&w, sign), "operator", "{sign}");
+        }
+        // The signs around a type's arguments are brackets; alone, `>`
+        // compares.
+        assert_eq!(style(&w, "<"), "punctuation.bracket");
+        assert_eq!(styles(&w, ">"), ["punctuation.bracket", "operator"]);
+        // A name a text takes its value from is code, not text.
+        let w = words("const S: str = \"a $name b\" // why\n", "blood");
+        assert_eq!(style(&w, "$name"), "embedded");
+        assert_eq!(style(&w, "// why"), "comment");
+        assert_eq!(style(&w, "\"a"), "string");
     }
 
     /// Dafny is drawn in its parts: its keywords (a specification's too),

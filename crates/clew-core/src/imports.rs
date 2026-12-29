@@ -114,6 +114,9 @@ pub fn imports_in(tree: &Tree, source: &str, lang: Lang) -> Vec<RawImport> {
         Lang::Swift => swift_imports(root, source, query),
         Lang::C | Lang::Cpp => c_includes(root, source, query),
         Lang::Bash => bash_imports(root, source, query),
+        // Blood has no imports: a file says the namespaces it is in, and
+        // names another's item by its path ([`crate::blood::imports`]).
+        Lang::Blood => crate::blood::imports(root, source),
         Lang::Json
         | Lang::Yaml
         | Lang::Toml
@@ -159,6 +162,7 @@ pub fn import_query(lang: Lang) -> Result<&'static Query, QueryError> {
         Lang::Swift => Some(SWIFT_QUERY),
         Lang::C | Lang::Cpp => Some(C_QUERY),
         Lang::Bash => Some(BASH_QUERY),
+        Lang::Blood => Some(crate::blood::IMPORT_QUERY),
         Lang::Json
         | Lang::Yaml
         | Lang::Toml
@@ -1383,6 +1387,7 @@ pub fn statement_of(raw: &RawImport, lang: Lang) -> String {
             .unwrap_or(&raw.module)
             .to_string(),
         Lang::CSharp if raw.is_mod_decl => format!("namespace {}", raw.module),
+        Lang::Blood => crate::blood::statement(raw),
         Lang::Lua => crate::lua::statement(&raw.module),
         Lang::Dafny if raw.is_mod_decl => format!("module {}", raw.module),
         Lang::Dafny => match raw.module.strip_prefix(DAFNY_INCLUDE) {

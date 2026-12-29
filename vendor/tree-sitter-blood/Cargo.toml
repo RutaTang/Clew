@@ -1,0 +1,34 @@
+# clew patch: the grammar has no release on crates.io. This is the generated
+# parser its authors publish for editors to compile
+# (https://github.com/anomalyco/tree-sitter-blood, commit
+# 53868306130cb4039580b2d12bf9d57684f93ab8 of 2026-12-22), with a manifest and
+# a build script of clew's, as the other vendored grammars have
+# (vendor/README.md).
+[package]
+edition = "2021"
+name = "tree-sitter-blood"
+version = "0.1.0"
+authors = ["Anomaly"]
+build = "build.rs"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Blood grammar for tree-sitter"
+readme = false
+keywords = ["tree-sitter", "parser", "blood"]
+categories = ["parsing", "text-editors"]
+license = "MIT"
+repository = "https://github.com/anomalyco/tree-sitter-blood"
+publish = false
+
+[lib]
+name = "tree_sitter_blood"
+path = "src/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.0"

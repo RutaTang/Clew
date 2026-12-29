@@ -4177,6 +4177,97 @@ module Shop {
         client.shutdown().await;
     }
 
+    /// Blood's own server (`blood lsp`, the `blood` its installer leaves in
+    /// `~/.blood/bin` or the one `CLEW_TEST_BLOOD` names), started as Clew
+    /// starts it: where a function of another namespace is, what a hover
+    /// says of it, what the checker makes of text compared with a number —
+    /// and of the same file put right — and that a question it has no
+    /// answer for (who refers to this) is an error, not a stop. Ignored by
+    /// default: it needs Blood. (Where the project pins a toolchain that is
+    /// not installed, `BLOOD_TOOLCHAIN=local` keeps it to the one there is.)
+    #[tokio::test]
+    #[ignore = "needs Blood (~/.blood/bin/blood, or CLEW_TEST_BLOOD=path); run explicitly"]
+    async fn live_blood_checks_and_finds_definitions() {
+        let exe = match std::env::var("CLEW_TEST_BLOOD") {
+            Ok(named) => std::path::PathBuf::from(named),
+            Err(_) => std::env::home_dir()
+                .map(|home| home.join(".blood/bin/blood"))
+                .filter(|p| p.exists())
+                .expect("needs blood"),
+        };
+        let spec = crate::lsp::registry::default_for_language("blood").expect("a server for Blood");
+        let args: Vec<String> = spec.args.iter().map(|a| a.to_string()).collect();
+        let root = crate::testutil::TempDir::new("blood-live");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("package.blood"),
+            "Package {\n    name: \"shop\"\n    src: \"src\"\n    entry: \"shop.main\"\n}\n",
+        )
+        .unwrap();
+        let pricing = root.join("src/pricing.blood");
+        std::fs::write(
+            &pricing,
+            "namespace shop.pricing\n\npub fn with_tax(amount: u64) -> u64 { amount + amount / 10 }\n",
+        )
+        .unwrap();
+        let wrong = "\
+namespace shop
+
+pub fn run() -> u64 {
+    shop.pricing.with_tax(10)
+}
+
+test \"ten costs eleven\" {
+    assert run() == \"eleven\"
+}
+";
+        let file = root.join("src/main.blood");
+        std::fs::write(&file, wrong).unwrap();
+        let client = LspClient::start(&exe, &args, &root, None).await.unwrap();
+        client.did_open(&file, "blood", 1, wrong);
+        // `with_tax` in `shop.pricing.with_tax(10)`, line 3.
+        let mut targets = Vec::new();
+        for _ in 0..120 {
+            targets = client.definition(&file, 3, 19).await.unwrap_or_default();
+            if !targets.is_empty() {
+                break;
+            }
+            assert!(client.alive(), "the server stopped");
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        eprintln!("definition: {targets:?}");
+        let found = targets.first().expect("a definition");
+        assert_eq!(found.line, 2);
+        assert_eq!(
+            found.path.canonicalize().unwrap(),
+            pricing.canonicalize().unwrap()
+        );
+        let hover = client.hover(&file, 3, 19).await.unwrap();
+        eprintln!("hover: {hover:?}");
+        assert!(hover.is_some_and(|h| h.contains("shop.pricing.with_tax")));
+        // The checker's word, on the comparison.
+        live_diagnostics(&client, &file, "text compared with a number", |diags| {
+            diags.iter().any(|d| d.message.contains("expected `u64`"))
+        })
+        .await;
+        eprintln!("diagnostics: {:?}", client.diagnostics(&file));
+        // What it does not answer leaves it running.
+        let references = client
+            .navigate("textDocument/references", &file, 3, 19)
+            .await;
+        eprintln!("references: {references:?}");
+        assert!(client.alive(), "the server stopped");
+        // Put right, it has nothing to say.
+        let right = wrong.replace("\"eleven\"", "11");
+        std::fs::write(&file, &right).unwrap();
+        client.did_change(&file, 2, &right);
+        live_diagnostics(&client, &file, "nothing, once it holds", |diags| {
+            diags.is_empty()
+        })
+        .await;
+        client.shutdown().await;
+    }
+
     /// A real tinymist (the one `CLEW_TEST_TINYMIST` names), as Clew runs it
     /// and tells it: a name a chapter imports goes to where it is defined,
     /// and the chapter's reference to the one before it, an error while the

@@ -2,21 +2,24 @@
 //! tree, its filter, Go to File, search results — each says at a glance
 //! what kind of file it is, as an editor's tree does.
 //!
-//! Source files are marked with their language's short name on a tile of
-//! its colour (RS, PY, TS…): original, legible at 14 px, and the same shape
-//! for every language, however many there are. Files that are not source
-//! are drawn with one of Clew's own line glyphs — braces for JSON, a gear
-//! for settings, a picture for an image, a lock for a lockfile — and any
-//! other file with the plain page it had.
+//! A source file is marked with its language's own logo, in the language's
+//! colours, where the icon font has it (Rust's gear, Python's two snakes,
+//! TypeScript's square); a language it has no logo of, and a kind of file
+//! that has none, with a short name on a tile of its colour (LN, SQL,
+//! CSV…). Files that are not source are drawn with one of Clew's own line
+//! glyphs — braces for JSON, a gear for settings, a picture for an image, a
+//! lock for a lockfile — and any other file with the plain page it had.
 //!
-//! The colours are each language's well-known hue, its letters kept
-//! readable on the panel in light and dark themes.
+//! The colours are each language's well-known hue, kept readable on the
+//! panel in light and dark themes.
 //!
 //! Every mark fills the same share of its square, centred on what is drawn
-//! of it: a tile's letters are cut from the code font's outlines and set
-//! on their own ink (a line of text sat them a point high on the tile),
-//! and each glyph is framed to its own drawing (a lock drawn small in its
-//! grid read smaller than a gear drawn large), its stroke kept as wide.
+//! of it: a logo is cut from the icon font's outlines and sized by the
+//! room its ink takes (a wide wordmark as large as a round badge reads), a
+//! tile's letters are cut from the code font's and set on their own ink (a
+//! line of text sat them a point high on the tile), and each glyph is
+//! framed to its own drawing (a lock drawn small in its grid read smaller
+//! than a gear drawn large), its stroke kept as wide.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -31,6 +34,8 @@ use crate::theme;
 /// What a file is drawn as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileMark {
+    /// A language's own logo.
+    Logo(Logo),
     /// A language's letters on a tile of its colour.
     Tile { letters: &'static str, hue: u32 },
     /// One of Clew's glyphs, in a hue of its own or in the row's plain
@@ -43,6 +48,63 @@ const PLAIN: FileMark = FileMark::Glyph {
     glyph: Glyph::File,
     hue: None,
 };
+
+/// A language's own logo: a glyph of the icon font, each its project's
+/// own mark, in the language's colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Logo {
+    /// Its place in the icon font.
+    code: char,
+    /// How large it is drawn beside the others, in hundredths: a mark that
+    /// is all teeth and holes (Rust's gear) reads smaller than a solid one
+    /// of its size (TypeScript's square).
+    reads: u8,
+    paint: Paint,
+    /// What shows through it: the letters cut out of a badge (the white
+    /// `TS` of TypeScript's square).
+    under: Option<u32>,
+}
+
+/// What a logo is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Paint {
+    /// All of it in one ink.
+    One(Ink),
+    /// Some of its outlines, by their place in the glyph, in each ink:
+    /// Python's snakes, one blue and one yellow.
+    Split(&'static [(&'static [usize], Ink)]),
+}
+
+/// A colour of a logo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ink {
+    /// On a light theme, and on a dark one.
+    Hue(u32, u32),
+    /// Kotlin's run of colours, from its top right to its bottom left.
+    Kotlin,
+}
+
+const fn logo(code: char, reads: u8, paint: Paint, under: Option<u32>) -> FileMark {
+    FileMark::Logo(Logo {
+        code,
+        reads,
+        paint,
+        under,
+    })
+}
+
+/// One hue on every theme.
+const fn one(hue: u32) -> Paint {
+    Paint::One(Ink::Hue(hue, hue))
+}
+
+/// A hue for a light theme and one for a dark.
+const fn two(light: u32, dark: u32) -> Paint {
+    Paint::One(Ink::Hue(light, dark))
+}
+
+/// What shows through a badge whose letters are white.
+const WHITE: Option<u32> = Some(0xFFFFFF);
 
 const fn tile(letters: &'static str, hue: u32) -> FileMark {
     FileMark::Tile { letters, hue }
@@ -110,65 +172,121 @@ fn by_name(name: &str) -> Option<FileMark> {
 
 fn by_extension(ext: &str) -> Option<FileMark> {
     Some(match ext {
-        // Languages Clew reads, then others often met in a project.
-        "rs" => tile("RS", 0xD2632A),
-        "py" | "pyi" | "pyw" | "pyx" => tile("PY", 0x3776AB),
-        "ipynb" => tile("NB", 0xF37626),
-        "ts" | "mts" | "cts" | "tsx" => tile("TS", 0x3178C6),
-        "js" | "mjs" | "cjs" | "jsx" => tile("JS", 0xE8C21A),
-        "go" => tile("GO", 0x00ADD8),
-        "c" => tile("C", 0x5C7CBA),
-        "h" => tile("H", 0x8E7CC3),
-        "cpp" | "cc" | "cxx" | "c++" | "ipp" | "tpp" => tile("C++", 0xF34B7D),
-        "hpp" | "hh" | "hxx" | "h++" => tile("H", 0xF34B7D),
-        "java" => tile("J", 0xB07219),
-        "kt" | "kts" => tile("KT", 0xA97BFF),
-        "scala" | "sc" => tile("SC", 0xDC322F),
+        // Languages Clew reads, then others often met in a project: each
+        // by its own logo where the icon font has one, and where that reads
+        // at this size (Lean's is a word, Objective-C's a line of small
+        // letters in a ring; a header is no language).
+        "rs" => logo('\u{e7a8}', 106, one(0xD2632A), None),
+        "py" | "pyi" | "pyw" | "pyx" => logo(
+            '\u{e73c}',
+            100,
+            Paint::Split(&[
+                (&[0, 1], Ink::Hue(0x3776AB, 0x4B8BC8)),
+                (&[2, 3], Ink::Hue(0xF2BF27, 0xFFD43B)),
+            ]),
+            None,
+        ),
+        "ipynb" => logo('\u{e80f}', 100, one(0xF37626), None),
+        "ts" | "mts" | "cts" | "tsx" => logo('\u{e8ca}', 94, one(0x3178C6), WHITE),
+        "js" | "mjs" | "cjs" | "jsx" => logo('\u{e781}', 94, one(0xF7DF1E), Some(0x1D1D1F)),
+        "go" => logo('\u{f07d3}', 100, one(0x00ADD8), None),
+        "c" => logo('\u{e771}', 102, one(0x5C8DBC), WHITE),
+        "h" => tile("H", 0x5C8DBC),
+        "cpp" | "cc" | "cxx" | "c++" | "ipp" | "tpp" => {
+            logo('\u{e7a3}', 102, two(0x00599C, 0x1A6FB3), WHITE)
+        }
+        "hpp" | "hh" | "hxx" | "h++" => tile("H", 0x1A6FB3),
+        "java" => logo(
+            '\u{e738}',
+            106,
+            Paint::Split(&[
+                (&[2, 6], Ink::Hue(0xE76F00, 0xF58219)),
+                (&[0, 1, 3, 4, 5, 7], Ink::Hue(0x4C7A9B, 0x79A8C9)),
+            ]),
+            None,
+        ),
+        "kt" | "kts" => logo('\u{e81b}', 90, Paint::One(Ink::Kotlin), None),
+        "scala" | "sc" => logo('\u{e737}', 90, two(0xDC322F, 0xE5504D), None),
+        // (Groovy's star is a word across a star: a smudge at this size.)
         "groovy" | "gradle" => tile("GR", 0x4298B8),
-        "cs" => tile("C#", 0x178600),
-        "fs" | "fsx" | "fsi" => tile("F#", 0x378BBA),
-        "php" => tile("PHP", 0x777BB4),
-        "rb" | "erb" | "rake" | "gemspec" => tile("RB", 0xCC342D),
-        "swift" => tile("SW", 0xF05138),
+        "cs" => logo('\u{e7b2}', 102, two(0x813084, 0x9A4B9D), WHITE),
+        "fs" | "fsx" | "fsi" => logo('\u{e7a7}', 100, one(0x378BBA), None),
+        "php" => logo('\u{e73d}', 106, one(0x777BB4), WHITE),
+        "rb" | "erb" | "rake" | "gemspec" => logo('\u{e739}', 100, two(0xCC342D, 0xE0514A), None),
+        "swift" => logo('\u{e755}', 100, one(0xF05138), WHITE),
         "m" | "mm" => tile("OC", 0x438EFF),
-        "zig" | "zon" => tile("Z", 0xEC915C),
+        "zig" | "zon" => logo('\u{e8ef}', 100, one(0xF7A41D), None),
         "dfy" => tile("DF", 0xD9A520),
-        "sol" => tile("SO", 0x62a0b0),
+        "blood" => tile("BL", 0xA4161A),
+        "sol" => logo('\u{e8a6}', 100, one(0x62A0B0), None),
         "lean" => tile("LN", 0x4E70B8),
         "tex" | "ltx" | "latex" | "sty" | "cls" | "clo" | "dtx" | "ins" | "tikz" => {
-            tile("TEX", 0x5F8A1E)
+            logo('\u{e8be}', 100, one(0x5F8A1E), None)
         }
         "bib" | "bst" | "bbl" | "bbx" | "cbx" | "lbx" => tile("BIB", 0xA07B45),
-        "typ" => tile("TY", 0x239DAD),
-        "hs" | "lhs" => tile("HS", 0x5E5086),
-        "cabal" => tile("HS", 0x5E5086),
-        "erl" | "hrl" => tile("ER", 0xB83998),
-        "ex" | "exs" | "heex" => tile("EX", 0x6E4A7E),
+        "typ" => logo('\u{f37f}', 92, two(0x239DAD, 0x35B2C2), None),
+        "hs" | "lhs" | "cabal" => logo(
+            '\u{e777}',
+            100,
+            Paint::Split(&[
+                (&[0], Ink::Hue(0x453A62, 0x8375B3)),
+                (&[1], Ink::Hue(0x5E5086, 0xA292D4)),
+                (&[2, 3], Ink::Hue(0x8F4E8B, 0xC57FC0)),
+            ]),
+            None,
+        ),
+        "erl" | "hrl" => logo('\u{e7b1}', 96, two(0xA90533, 0xD63A64), None),
+        "ex" | "exs" | "heex" => logo('\u{e62d}', 96, two(0x6E4A7E, 0xA87CBD), None),
         "sql" => tile("SQL", 0xE38C00),
-        "lua" | "rockspec" => tile("LU", 0x000080),
-        "dart" => tile("DT", 0x00B4AB),
-        "r" => tile("R", 0x198CE7),
-        "jl" => tile("JL", 0xA270BA),
-        "ml" | "mli" => tile("ML", 0xEF7A08),
-        "clj" | "cljs" | "cljc" | "edn" => tile("CL", 0xDB5855),
-        "elm" => tile("EL", 0x60B5CC),
-        "nim" => tile("NI", 0xFFC200),
+        "lua" | "rockspec" => logo('\u{e826}', 100, two(0x000080, 0x6F86E8), None),
+        "dart" => logo(
+            '\u{e798}',
+            100,
+            Paint::Split(&[
+                (&[0, 1], Ink::Hue(0x13B9FD, 0x13B9FD)),
+                (&[2, 3, 4, 5], Ink::Hue(0x0175C2, 0x2A94DD)),
+            ]),
+            None,
+        ),
+        "r" => logo('\u{e68a}', 100, one(0x198CE7), None),
+        "jl" => logo(
+            '\u{e80d}',
+            96,
+            Paint::Split(&[
+                (&[0], Ink::Hue(0xCB3C33, 0xD5635C)),
+                (&[1], Ink::Hue(0x9558B2, 0xAA79C1)),
+                (&[2], Ink::Hue(0x389826, 0x60AD51)),
+            ]),
+            None,
+        ),
+        "ml" | "mli" => logo('\u{e84e}', 96, one(0xEF7A08), None),
+        "clj" | "cljs" | "cljc" | "edn" => logo('\u{e768}', 100, one(0x5881D8), None),
+        "elm" => logo('\u{e7ce}', 94, one(0x60B5CC), None),
+        "nim" => logo('\u{e841}', 100, one(0xFFC200), None),
         "v" | "sv" | "vhd" | "vhdl" => tile("HD", 0x848BF3),
-        "pl" | "pm" => tile("PL", 0x0298C3),
-        "vue" => tile("V", 0x41B883),
-        "svelte" => tile("S", 0xFF3E00),
-        "astro" => tile("A", 0xFF5A03),
+        "pl" | "pm" => logo('\u{e769}', 100, one(0x0298C3), None),
+        "vue" => logo(
+            '\u{e8dc}',
+            100,
+            Paint::Split(&[
+                (&[0], Ink::Hue(0x41B883, 0x41B883)),
+                (&[1], Ink::Hue(0x35495E, 0x7A93AB)),
+            ]),
+            None,
+        ),
+        "svelte" => logo('\u{e8b7}', 100, one(0xFF3E00), None),
+        "astro" => logo('\u{e735}', 100, one(0xFF5A03), None),
         "sh" | "bash" | "zsh" | "fish" | "ksh" => tile("SH", 0x4EAA25),
-        "ps1" | "psm1" | "psd1" => tile("PS", 0x2B5797),
+        "ps1" | "psm1" | "psd1" => logo('\u{e86c}', 100, two(0x2B5797, 0x5391FE), WHITE),
         "bat" | "cmd" => tile("BAT", 0xC1F12E),
-        "html" | "htm" | "xhtml" => tile("<>", 0xE34C26),
+        "html" | "htm" | "xhtml" => logo('\u{e736}', 100, one(0xE34C26), WHITE),
         "xml" | "xsd" | "xsl" | "xslt" | "plist" | "csproj" | "fsproj" | "vcxproj" => {
             tile("<>", 0x0060AC)
         }
-        "css" => tile("#", 0x663399),
-        "scss" | "sass" => tile("#", 0xC6538C),
-        "less" => tile("#", 0x1D365D),
-        "md" | "markdown" | "mdx" | "mdown" => tile("M↓", 0x519ABA),
+        "css" => logo('\u{e749}', 100, one(0x2965F1), WHITE),
+        "scss" | "sass" => logo('\u{e74b}', 100, one(0xC6538C), None),
+        "less" => logo('\u{e758}', 100, two(0x1D365D, 0x6F8FC0), None),
+        "md" | "markdown" | "mdx" | "mdown" => logo('\u{e73e}', 100, one(0x519ABA), None),
         "rst" | "adoc" | "asciidoc" | "org" => TEXT,
         "txt" | "log" | "text" => TEXT,
         "json" | "jsonc" | "json5" | "jsonl" | "ndjson" | "geojson" => {
@@ -178,8 +296,8 @@ fn by_extension(ext: &str) -> Option<FileMark> {
         | "editorconfig" | "sln" | "mk" | "cmake" | "nix" | "tf" | "hcl" => SETTINGS,
         "lock" => mark(Glyph::Lock, None),
         "proto" => tile("PB", 0x4285F4),
-        "graphql" | "gql" => tile("GQ", 0xE10098),
-        "wasm" | "wat" => tile("WA", 0x654FF0),
+        "graphql" | "gql" => logo('\u{e7f4}', 100, one(0xE10098), None),
+        "wasm" | "wat" => logo('\u{e8e0}', 94, one(0x654FF0), WHITE),
         "csv" | "tsv" => tile("CSV", 0x2E8B57),
         "xlsx" | "xlsm" | "xls" => tile("XL", 0x1D6F42),
         "parquet" => tile("PQ", 0x3F7CAC),
@@ -209,10 +327,16 @@ fn rgb(hex: u32) -> Color {
 /// stands out as a small mark must — a pale yellow on a light theme
 /// darkened, a deep navy on a dark one lightened.
 fn readable_on(hue: Color, back: Color) -> Color {
+    standing_out(hue, back, MIN_CONTRAST)
+}
+
+/// `hue`, drawn toward the text colour until it stands `contrast` from
+/// `back`.
+fn standing_out(hue: Color, back: Color, contrast: f32) -> Color {
     let toward = theme::fg();
     let mut t = 0.0;
     let mut ink = hue;
-    while theme::contrast(ink, back) < MIN_CONTRAST && t < 1.0 {
+    while theme::contrast(ink, back) < contrast && t < 1.0 {
         t += 0.1;
         ink = theme::mix(hue, toward, t);
     }
@@ -228,6 +352,13 @@ pub(crate) fn readable(hue: Color) -> Color {
 /// graphics (3) and for small text (4.5) — a tile's letters are both.
 const MIN_CONTRAST: f32 = 4.0;
 
+/// How far a logo's colour stands from the panel at the least: a solid
+/// shape in a colour of its own is told by its hue as much as by how dark
+/// it is, and is known by that colour — Python's yellow, drawn toward the
+/// text's until it stood as letters must, was olive on a light theme. Under
+/// this, a colour is all but the panel's (a navy on a dark one).
+const LOGO_CONTRAST: f32 = 1.5;
+
 /// The share of the icon's square a tile fills.
 const TILE_SHARE: f32 = 6.0 / 7.0;
 
@@ -235,6 +366,16 @@ const TILE_SHARE: f32 = 6.0 / 7.0;
 /// than a tile's, as a dark outline out to its edge reads larger than a
 /// pale tile of the same size.
 const GLYPH_SHARE: f32 = 0.74;
+
+/// The side of the square a logo reads as large as, as a share of the
+/// icon's: its ink's width and height taken together, so a wide wordmark
+/// and a round badge take as much room. Held to the icon's own square the
+/// long way.
+const LOGO_SHARE: f32 = 0.8;
+
+/// How much smaller than a badge what shows through it is drawn: inside
+/// its edge, which would else show a rim of it.
+const UNDER_SHARE: f32 = 0.96;
 
 /// The icon of the file named `name`, `size` square; `plain` colours a
 /// mark with no hue of its own (as the row's other icons are).
@@ -246,6 +387,9 @@ pub(crate) fn file_icon<'a>(name: &str, size: f32, plain: Color) -> Element<'a, 
         FileMark::Tile { letters, hue } => {
             tile_icon(letters, hue, size).unwrap_or_else(|| framed(Glyph::File, plain, size))
         }
+        FileMark::Logo(logo) => {
+            logo_icon(logo, size, None).unwrap_or_else(|| framed(Glyph::File, plain, size))
+        }
     };
     container(body).center(Length::Fixed(size)).into()
 }
@@ -255,13 +399,128 @@ pub(crate) fn file_icon<'a>(name: &str, size: f32, plain: Color) -> Element<'a, 
 /// faint (a file the project leaves out, in the Files view), where a kind's
 /// own colour was the brightest thing on it.
 pub(crate) fn file_icon_in<'a>(name: &str, size: f32, ink: Color) -> Element<'a, Message> {
-    let glyph = match mark_of(name) {
-        FileMark::Glyph { glyph, .. } => glyph,
-        FileMark::Tile { .. } => Glyph::File,
+    let body = match mark_of(name) {
+        FileMark::Glyph { glyph, .. } => framed(glyph, ink, size),
+        FileMark::Tile { .. } => framed(Glyph::File, ink, size),
+        FileMark::Logo(logo) => {
+            logo_icon(logo, size, Some(ink)).unwrap_or_else(|| framed(Glyph::File, ink, size))
+        }
     };
-    container(framed(glyph, ink, size))
-        .center(Length::Fixed(size))
-        .into()
+    container(body).center(Length::Fixed(size)).into()
+}
+
+/// The colour a logo's `ink` is on this theme. `badge`: one whose letters
+/// show another colour through it stands out by those, and keeps its own
+/// (JavaScript's yellow, on a light panel).
+fn logo_ink(ink: Ink, badge: bool) -> Option<Color> {
+    let Ink::Hue(light, dark) = ink else {
+        return None;
+    };
+    let hue = rgb(if theme::is_light() { light } else { dark });
+    Some(match badge {
+        true => hue,
+        false => standing_out(hue, theme::bg_panel(), LOGO_CONTRAST),
+    })
+}
+
+/// A language's `logo`, `size` square, in its colours — or, `flat`, all of
+/// it in that one ink. `None` if the icon font has no such glyph.
+fn logo_icon<'a>(logo: Logo, size: f32, flat: Option<Color>) -> Option<Element<'a, Message>> {
+    let cut = logo_cut(logo.code)?;
+    let reads = size * LOGO_SHARE * f32::from(logo.reads) / 100.0;
+    let scale = (reads / (cut.width * cut.height).sqrt()).min(size / cut.width.max(cut.height));
+    let (x, y) = (
+        (size - cut.width * scale) / 2.0,
+        (size - cut.height * scale) / 2.0,
+    );
+    let place = format!("translate({x:.3} {y:.3}) scale({scale:.6})");
+    let mut body = String::new();
+    let badge = logo.under.filter(|_| flat.is_none());
+    if let (Some(under), Some(first)) = (badge, cut.outlines.first()) {
+        let mid = size / 2.0;
+        body.push_str(&format!(
+            "<path transform='translate({mid} {mid}) scale({UNDER_SHARE}) translate(-{mid} -{mid}) {place}' \
+             d='{first}' fill='{}'/>",
+            hex(rgb(under)),
+        ));
+    }
+    let all: Vec<usize> = (0..cut.outlines.len()).collect();
+    let parts: Vec<(&[usize], Ink)> = match &logo.paint {
+        Paint::One(ink) => vec![(&all, *ink)],
+        Paint::Split(parts) => parts.to_vec(),
+    };
+    let mut runs = false;
+    // One ink, one path: an outline inside another of its ink is a hole
+    // in it, as the font draws it.
+    let mut draw = |which: &[usize], fill: String| {
+        let d: String = which
+            .iter()
+            .filter_map(|&at| cut.outlines.get(at))
+            .map(String::as_str)
+            .collect();
+        body.push_str(&format!(
+            "<path transform='{place}' d='{d}' fill='{fill}'/>"
+        ));
+    };
+    match flat {
+        Some(ink) => draw(&all, hex(ink)),
+        None => {
+            for (which, ink) in parts {
+                let fill = match logo_ink(ink, badge.is_some()) {
+                    Some(colour) => hex(colour),
+                    None => {
+                        runs = true;
+                        "url(#k)".to_string()
+                    }
+                };
+                draw(which, fill);
+            }
+        }
+    }
+    let run = match runs {
+        true => {
+            "<linearGradient id='k' x1='1' y1='0' x2='0' y2='1'>\
+             <stop offset='0' stop-color='#e44857'/><stop offset='.47' stop-color='#c711e1'/>\
+             <stop offset='1' stop-color='#7f52ff'/></linearGradient>"
+        }
+        false => "",
+    };
+    let doc = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {size} {size}'>{run}{body}</svg>"
+    );
+    Some(
+        svg(svg::Handle::from_memory(doc.into_bytes()))
+            .width(size)
+            .height(size)
+            .into(),
+    )
+}
+
+/// A logo's outlines, in the icon font's units: each its own path, set
+/// with the whole ink's top left at the origin, y down.
+struct LogoCut {
+    outlines: Vec<String>,
+    width: f32,
+    height: f32,
+}
+
+/// The glyph at `code` of the icon font, cut once.
+fn logo_cut(code: char) -> Option<Arc<LogoCut>> {
+    static CUTS: OnceLock<Mutex<HashMap<char, Option<Arc<LogoCut>>>>> = OnceLock::new();
+    let cuts = CUTS.get_or_init(Default::default);
+    let mut cuts = cuts.lock().unwrap_or_else(|e| e.into_inner());
+    cuts.entry(code)
+        .or_insert_with(|| {
+            let font = ab_glyph::FontRef::try_from_slice(crate::icons::FONT_BYTES).ok()?;
+            let curves = curves_of(&font, &code.to_string())?;
+            let [x0, y0, x1, y1] = ink_of(&curves)?;
+            Some(Arc::new(LogoCut {
+                outlines: paths_of(&curves, x0, y0),
+                width: x1 - x0,
+                height: y1 - y0,
+            }))
+        })
+        .clone()
 }
 
 /// `glyph` framed to its own drawing, filling [`GLYPH_SHARE`] of `size`.
@@ -374,10 +633,23 @@ fn outlines(letters: &'static str) -> Option<Arc<Cut>> {
 }
 
 fn cut(letters: &str) -> Option<Cut> {
-    use ab_glyph::{Font as _, OutlineCurve, Point};
+    use ab_glyph::Font as _;
     let font =
         ab_glyph::FontRef::try_from_slice(crate::fonts::ALL[crate::fonts::CODE_BOLD_FACE]).ok()?;
-    // Each segment of every letter, set along the line, y down.
+    let curves = curves_of(&font, letters)?;
+    let [x0, y0, x1, y1] = ink_of(&curves)?;
+    Some(Cut {
+        path: paths_of(&curves, x0, y0).concat(),
+        width: x1 - x0,
+        height: y1 - y0,
+        em: font.units_per_em().unwrap_or(1000.0),
+    })
+}
+
+/// Each segment of every one of `letters` in `font`, set along the line,
+/// y down. `None` where the font has not one of them.
+fn curves_of(font: &ab_glyph::FontRef, letters: &str) -> Option<Vec<Vec<ab_glyph::Point>>> {
+    use ab_glyph::{Font as _, OutlineCurve, Point};
     let mut curves: Vec<Vec<Point>> = Vec::new();
     let mut pen = 0.0;
     for ch in letters.chars() {
@@ -400,28 +672,41 @@ fn cut(letters: &str) -> Option<Cut> {
         }
         pen += font.h_advance_unscaled(id);
     }
-    // The ink's bounds: each curve walked, not its control points, which
-    // stand off a round letter's edge.
+    Some(curves)
+}
+
+/// The bounds of the ink `curves` draw — left, top, right, bottom: each
+/// curve walked, not its control points, which stand off a round letter's
+/// edge. `None` where they draw nothing.
+fn ink_of(curves: &[Vec<ab_glyph::Point>]) -> Option<[f32; 4]> {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for c in &curves {
+    for c in curves {
         for step in 0..=16 {
             let p = point_on(c, step as f32 / 16.0);
             (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
         }
     }
-    if curves.is_empty() || x1 <= x0 || y1 <= y0 {
-        return None;
-    }
-    let mut path = String::new();
+    (!curves.is_empty() && x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
+}
+
+/// `curves` as paths, one for each outline they close (a segment that
+/// begins where the last did not end begins the next), with (`x0`, `y0`)
+/// at the origin.
+fn paths_of(curves: &[Vec<ab_glyph::Point>], x0: f32, y0: f32) -> Vec<String> {
+    use ab_glyph::Point;
+    let mut paths: Vec<String> = Vec::new();
     let mut last: Option<Point> = None;
     let f = |p: &Point| format!("{:.1} {:.1}", p.x - x0, p.y - y0);
-    for c in &curves {
+    for c in curves {
         if last.is_none_or(|l| (l.x - c[0].x).abs() > 0.01 || (l.y - c[0].y).abs() > 0.01) {
-            if last.is_some() {
+            if let Some(path) = paths.last_mut() {
                 path.push('Z');
             }
-            path.push_str(&format!("M{}", f(&c[0])));
+            paths.push(format!("M{}", f(&c[0])));
         }
+        let Some(path) = paths.last_mut() else {
+            continue;
+        };
         match c.len() {
             2 => path.push_str(&format!("L{}", f(&c[1]))),
             3 => path.push_str(&format!("Q{} {}", f(&c[1]), f(&c[2]))),
@@ -429,13 +714,10 @@ fn cut(letters: &str) -> Option<Cut> {
         }
         last = c.last().copied();
     }
-    path.push('Z');
-    Some(Cut {
-        path,
-        width: x1 - x0,
-        height: y1 - y0,
-        em: font.units_per_em().unwrap_or(1000.0),
-    })
+    if let Some(path) = paths.last_mut() {
+        path.push('Z');
+    }
+    paths
 }
 
 /// The point at `t` along a line or Bézier curve through `c`.
@@ -463,28 +745,38 @@ fn hex(c: Color) -> String {
 mod tests {
     use super::*;
 
-    /// Each file is marked by what it is: its language's letters, a glyph
-    /// for what is not source, its whole name before its extension, and
-    /// the plain page for anything else.
+    /// Each file is marked by what it is: its language's logo, or its
+    /// letters where the icon font has no logo of it, a glyph for what is
+    /// not source, its whole name before its extension, and the plain page
+    /// for anything else.
     #[test]
     fn files_are_marked_by_what_they_are() {
         let letters = |name: &str| match mark_of(name) {
             FileMark::Tile { letters, .. } => Some(letters),
-            FileMark::Glyph { .. } => None,
+            FileMark::Glyph { .. } | FileMark::Logo(_) => None,
         };
         let glyph = |name: &str| match mark_of(name) {
             FileMark::Glyph { glyph, .. } => Some(glyph),
-            FileMark::Tile { .. } => None,
+            FileMark::Tile { .. } | FileMark::Logo(_) => None,
         };
-        assert_eq!(letters("lib.rs"), Some("RS"));
-        assert_eq!(letters("main.py"), Some("PY"));
-        assert_eq!(letters("App.TSX"), Some("TS"), "any case");
-        assert_eq!(letters("index.mjs"), Some("JS"));
-        assert_eq!(letters("server.go"), Some("GO"));
-        assert_eq!(letters("engine.cpp"), Some("C++"));
+        let logo = |name: &str| match mark_of(name) {
+            FileMark::Logo(logo) => Some(logo.code),
+            FileMark::Tile { .. } | FileMark::Glyph { .. } => None,
+        };
+        assert_eq!(logo("lib.rs"), Some('\u{e7a8}'));
+        assert_eq!(logo("main.py"), Some('\u{e73c}'));
+        assert_eq!(logo("App.TSX"), Some('\u{e8ca}'), "any case");
+        assert_eq!(logo("index.mjs"), Some('\u{e781}'));
+        assert_eq!(logo("server.go"), Some('\u{f07d3}'));
+        assert_eq!(logo("engine.cpp"), Some('\u{e7a3}'));
+        assert_eq!(logo("guide.md"), Some('\u{e73e}'));
+        // A header is no language, and these have no logo in the font.
+        assert_eq!(letters("engine.h"), Some("H"));
         assert_eq!(letters("Proof.lean"), Some("LN"));
+        assert_eq!(letters("cart.blood"), Some("BL"));
+        assert_eq!(letters("schema.sql"), Some("SQL"));
         assert_eq!(letters("README.md"), None, "README is a book first");
-        assert_eq!(letters("guide.md"), Some("M↓"));
+        assert_eq!(logo("README.md"), None);
         assert_eq!(glyph("README.md"), Some(Glyph::OpenBook));
         assert_eq!(glyph("Cargo.lock"), Some(Glyph::Lock));
         assert_eq!(glyph("yarn.lock"), Some(Glyph::Lock));
@@ -513,25 +805,45 @@ mod tests {
         assert_eq!(mark_of("rs"), PLAIN);
     }
 
-    /// Every mark is drawn to its frame: each tile's letters cut from the
-    /// code font, to fit the tile, and each glyph framed to its drawing.
+    /// Every mark is drawn to its frame: each logo cut from the icon
+    /// font, with every outline its colours name, each tile's letters cut
+    /// from the code font, to fit the tile, and each glyph framed to its
+    /// drawing.
     #[test]
     fn every_mark_is_drawn_to_its_frame() {
         let exts = [
             "rs", "py", "ipynb", "ts", "js", "go", "c", "h", "cpp", "hpp", "java", "kt", "scala",
-            "groovy", "cs", "fs", "php", "rb", "swift", "m", "zig", "dfy", "sol", "lean", "hs",
-            "cabal", "erl", "ex", "sql", "lua", "rockspec", "dart", "r", "jl", "ml", "clj", "elm",
-            "nim", "v", "pl", "vue", "svelte", "astro", "sh", "ps1", "bat", "html", "xml", "css",
-            "scss", "less", "md", "rst", "txt", "json", "toml", "lock", "proto", "graphql", "wasm",
-            "csv", "xlsx", "parquet", "pdf", "png", "tex", "sty", "bib", "typ",
+            "groovy", "cs", "fs", "php", "rb", "swift", "m", "zig", "dfy", "blood", "sol", "lean",
+            "hs", "cabal", "erl", "ex", "sql", "lua", "rockspec", "dart", "r", "jl", "ml", "clj",
+            "elm", "nim", "v", "pl", "vue", "svelte", "astro", "sh", "ps1", "bat", "html", "xml",
+            "css", "scss", "less", "md", "rst", "txt", "json", "toml", "lock", "proto", "graphql",
+            "wasm", "csv", "xlsx", "parquet", "pdf", "png", "tex", "sty", "bib", "typ",
         ];
         let names = [".gitignore", "Dockerfile", "README", "Makefile", "data.xyz"];
         let all = exts
             .iter()
             .map(|e| format!("a.{e}"))
             .chain(names.iter().map(|n| n.to_string()));
+        let mut logos = 0;
         for name in all {
             match mark_of(&name) {
+                FileMark::Logo(logo) => {
+                    logos += 1;
+                    let cut = logo_cut(logo.code).unwrap_or_else(|| panic!("{name}: no logo cut"));
+                    assert!(cut.width > 0.0 && cut.height > 0.0, "{name}");
+                    for outline in &cut.outlines {
+                        assert!(outline.starts_with('M') && outline.ends_with('Z'), "{name}");
+                    }
+                    if let Paint::Split(parts) = logo.paint {
+                        let mut named: Vec<usize> = parts
+                            .iter()
+                            .flat_map(|(which, _)| which.iter().copied())
+                            .collect();
+                        named.sort_unstable();
+                        let all: Vec<usize> = (0..cut.outlines.len()).collect();
+                        assert_eq!(named, all, "{name}: each outline in one colour");
+                    }
+                }
                 FileMark::Tile { letters, .. } => {
                     let cut = outlines(letters).unwrap_or_else(|| panic!("{name}: {letters} cut"));
                     assert!(cut.width > 0.0 && cut.height > 0.0, "{name}");
@@ -549,6 +861,7 @@ mod tests {
                 }
             }
         }
+        assert!(logos > 40, "{logos} languages by their logo");
     }
 
     /// A tile's letters stand out from the tile under them, and a glyph's
@@ -599,6 +912,25 @@ mod tests {
             crate::theme::set_light(light);
             for name in names {
                 let (ink, back) = match mark_of(name) {
+                    // A logo's every colour, but a badge's, which what
+                    // shows through it tells from the panel.
+                    FileMark::Logo(logo) => {
+                        let inks: Vec<Ink> = match logo.paint {
+                            Paint::One(ink) => vec![ink],
+                            Paint::Split(parts) => parts.iter().map(|(_, ink)| *ink).collect(),
+                        };
+                        for ink in inks {
+                            let Some(ink) = logo_ink(ink, false) else {
+                                continue;
+                            };
+                            let contrast = theme::contrast(ink, theme::bg_panel());
+                            assert!(
+                                logo.under.is_some() || contrast >= LOGO_CONTRAST - 0.01,
+                                "{name} (light {light}): {contrast:.2}"
+                            );
+                        }
+                        continue;
+                    }
                     FileMark::Tile { hue, .. } => {
                         let alpha = if light { 0.14 } else { 0.24 };
                         let back = theme::mix(theme::bg_panel(), rgb(hue), alpha);

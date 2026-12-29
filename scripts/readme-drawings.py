@@ -103,6 +103,7 @@ LANGUAGES = [
     ("Dafny", "Df", 0.98, [((0,), "#d9a520", "#e3b341"), (REST, "#1d1d1f", "#1d1d1f")], None),
     ("Solidity", 0xE8A6, 1.0, [(None, INK, INK)], None),
     ("Lua", 0xE826, 1.0, [(None, "#000080", "#6f86e8")], None),
+    ("Blood", "Bl", 0.98, [((0,), "#a4161a", "#c9353d"), (REST, "#ffffff", "#ffffff")], None),
     ("PHP", 0xE73D, 1.06, [(None, "#777bb4", "#777bb4")], "#fff"),
     ("LaTeX", 0xE81F, 1.0, [(None, INK, INK)], None),
     ("Typst", 0xF37F, 0.92, [(None, "#239dad", "#35b2c2")], None),

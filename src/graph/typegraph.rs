@@ -94,7 +94,9 @@ fn names_its_own_record(signature: &str, name: &str) -> bool {
 /// enum or a union can be a base.
 fn inheritable(kind: &str, lang: Option<&str>) -> bool {
     match lang {
+        // (As in Blood, whose services are what a layer gives.)
         Some("rust") => kind == "trait",
+        Some("blood") => matches!(kind, "trait" | "interface"),
         // `extends` takes a structure or a class.
         Some("lean") => matches!(kind, "struct" | "class"),
         _ => !matches!(kind, "enum" | "union"),
@@ -333,6 +335,19 @@ impl TypeGraph {
                                 of: vec![item.name.clone()],
                                 rel: rel.to_string(),
                                 lang: "swift",
+                            });
+                        }
+                        None
+                    }
+                    // A Blood `impl Priced for Line` gives the type the
+                    // trait, wherever it is written.
+                    (Some("blood"), "impl") => {
+                        if let Some((protocol, of)) = clew_core::blood::implemented(&item.name) {
+                            into.impls.push(Impl {
+                                protocol: protocol.to_string(),
+                                of: vec![of.to_string()],
+                                rel: rel.to_string(),
+                                lang: "blood",
                             });
                         }
                         None

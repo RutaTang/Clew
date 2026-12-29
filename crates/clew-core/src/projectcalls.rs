@@ -2952,6 +2952,18 @@ pub fn context_in(src: &str, lang: Lang, symbols: &[Located]) -> FileContext {
             ..context
         };
     }
+    // Blood's namespaces, the type each function belongs to, and the
+    // traits its types implement ([`crate::blood::Context`]).
+    if lang == Lang::Blood {
+        let said = crate::blood::context(src);
+        let mut types = context.types.clone();
+        types.extend(said.types);
+        return FileContext {
+            namespaces: said.places,
+            types,
+            ..context
+        };
+    }
     // Solidity's state variables and struct members, what its functions
     // return and what its value types wrap ([`crate::solidity::Context`]).
     if lang == Lang::Solidity {
@@ -6597,6 +6609,49 @@ impl ProjectCallGraph {
                 None => (place, false),
             }
         };
+        // Where a Blood function is: its namespace, and whether it is a
+        // type's; the namespace it is written in ([`crate::blood::within`]);
+        // and every namespace one is in.
+        let blood_said = |c: usize| -> (&str, bool, &str) {
+            let place = node_namespace
+                .get(&(nodes[c].file.as_path(), nodes[c].line))
+                .copied()
+                .unwrap_or("");
+            let (space, of, written_in) = crate::blood::within(place);
+            (space, of.is_some(), written_in)
+        };
+        let blood_place = |c: usize| -> (&str, bool) {
+            let (space, member, _) = blood_said(c);
+            (space, member)
+        };
+        // Each Blood type with the namespace it is in.
+        let blood_types: HashSet<(&str, &str)> = files
+            .iter()
+            .filter(|f| f.lang == Lang::Blood)
+            .flat_map(|f| f.context.namespaces.iter())
+            .filter_map(|(_, place)| {
+                let (space, of, _) = crate::blood::within(place);
+                Some((space, of?))
+            })
+            .collect();
+        let blood_spaces: HashSet<&str> = files
+            .iter()
+            .filter(|f| f.lang == Lang::Blood)
+            .flat_map(|f| f.context.namespaces.iter())
+            .map(|(_, place)| crate::blood::within(place).0)
+            .collect();
+        // Each Blood namespace with the names of those under it: `image`
+        // with `png` for `image.png`.
+        let blood_under: HashSet<(&str, &str)> = blood_spaces
+            .iter()
+            .copied()
+            .flat_map(|space| {
+                space.match_indices('.').map(move |(dot, _)| {
+                    let rest = &space[dot + 1..];
+                    (&space[..dot], rest.split('.').next().unwrap_or(rest))
+                })
+            })
+            .collect();
         // Each Solidity contract's bases as written, in order: what its C3
         // order is made of ([`crate::solidity::linearization`]).
         let solidity_bases: HashMap<&str, &Vec<String>> = files
@@ -7494,6 +7549,110 @@ impl ProjectCallGraph {
                         }
                         continue;
                     }
+                }
+                // A Blood call by a bare name, or through a path
+                // (`shop.tax.rate(n)`, `Line.new("a")`, `l.total()` with
+                // `l: Line`): its own namespace's function, the named
+                // namespace's, or the type's — whatever file each is in.
+                if fc.lang == Lang::Blood
+                    && cs.receiver.is_none()
+                    && (!cs.method || cs.qualifier.is_some())
+                {
+                    let named: Vec<usize> = defs
+                        .named
+                        .get(cs.callee.as_str())
+                        .into_iter()
+                        .flat_map(|named| named.all.iter().copied())
+                        .filter(|&c| facts[c].lang == Some(Lang::Blood))
+                        .collect();
+                    // A name alone is the namespace's the caller is
+                    // written in, and after it the one the caller's own
+                    // name puts it in (`fn shop.rounding.even` under
+                    // `namespace shop;`): one namespace, as a rule.
+                    let (own, _, written_in) = blood_said(caller);
+                    let alone = [written_in, own];
+                    let alone = &alone[..if own == written_in { 1 } else { 2 }];
+                    let found: Vec<usize> = match cs.qualifier.as_deref() {
+                        None => alone
+                            .iter()
+                            .map(|space| {
+                                named
+                                    .iter()
+                                    .copied()
+                                    .filter(|&c| blood_place(c) == (*space, false))
+                                    .collect::<Vec<usize>>()
+                            })
+                            .find(|found| !found.is_empty())
+                            .unwrap_or_default(),
+                        Some(path) => {
+                            // A namespace under the caller's own is named
+                            // by what comes after it: `png.encode(x)` in
+                            // `namespace image` is `image.png`'s. (Not one
+                            // beside it or above: Blood's checker refuses
+                            // those.)
+                            let first = path.split('.').next().unwrap_or(path);
+                            let under = alone
+                                .iter()
+                                .find(|own| blood_under.contains(&(**own, first)))
+                                .map(|own| format!("{own}.{path}"));
+                            let path = under.as_deref().unwrap_or(path);
+                            match crate::blood::reached(path, written_in, &blood_spaces) {
+                                (Some(space), None) => named
+                                    .iter()
+                                    .copied()
+                                    .filter(|&c| blood_place(c) == (space, false))
+                                    .collect(),
+                                // (The type's own, or one of a trait it
+                                // implements; in the namespace named —
+                                // for a type named alone, the caller's
+                                // two — where any of them is there.)
+                                (space, Some(ty)) => {
+                                    let mut of_type: Vec<usize> = family(ty, &cs.callee, false)
+                                        .into_iter()
+                                        .filter(|&c| {
+                                            facts[c].lang == Some(Lang::Blood) && blood_place(c).1
+                                        })
+                                        .collect();
+                                    let named_in: &[&str] = match space {
+                                        _ if !path.contains('.') => alone,
+                                        Some(space) => &[space],
+                                        None => &[],
+                                    };
+                                    let has = named_in.iter().find(|space| {
+                                        of_type.iter().any(|&c| blood_place(c).0 == **space)
+                                    });
+                                    match has {
+                                        Some(space) => {
+                                            of_type.retain(|&c| blood_place(c).0 == *space)
+                                        }
+                                        // (A type the namespace named has,
+                                        // with no function of the name
+                                        // written for it — one derived,
+                                        // say — borrows no other
+                                        // namespace's type of its name.)
+                                        None if named_in
+                                            .iter()
+                                            .any(|space| blood_types.contains(&(*space, ty))) =>
+                                        {
+                                            of_type.clear()
+                                        }
+                                        None => {}
+                                    }
+                                    of_type
+                                }
+                                (None, None) => Vec::new(),
+                            }
+                        }
+                    };
+                    for callee in found {
+                        if edges.len() < MAX_EDGES
+                            && (in_test || !test_node[callee])
+                            && facts[callee].takes_call(cs, fc.lang, owner[callee])
+                        {
+                            edges.insert((caller, callee));
+                        }
+                    }
+                    continue;
                 }
                 // A Dafny call by a bare name, or through a path of names
                 // (`Math.Max(a, b)`, `Cart.Empty()`): looked up as Dafny
@@ -12342,6 +12501,13 @@ fn lang_spec(lang: Lang) -> Option<LangSpec> {
             &["apply", "variable", "qualified", "infix", "prefix_id"],
         ),
         Lang::Zig => spec(&["function_declaration"], &["call_expression"]),
+        // A test is a block with a name of its own, and what it calls is
+        // its calls.
+        // (Read by a reader of its own, `crate::blood::calls`.)
+        Lang::Blood => spec(
+            &["fn_item", "test_item"],
+            &["call_expr", "generic_call_expr"],
+        ),
         // `Foo(…)` constructs a class as a function is called; `a.b(…)`
         // is a `navigation_expression` callee.
         Lang::Kotlin => spec(
@@ -12464,6 +12630,11 @@ pub fn calls_in(tree: &Tree, source: &str, lang: Lang, symbols: &[Located]) -> V
     // is looked up by module, not by file ([`crate::dafny`]).
     if lang == Lang::Dafny {
         return crate::dafny::calls(tree.root_node(), source, symbols);
+    }
+    // Blood's, by a reader of its own: a call is through a namespace's
+    // path, a type, or a value whose type the code says ([`crate::blood`]).
+    if lang == Lang::Blood {
+        return crate::blood::calls(tree.root_node(), source, symbols);
     }
     // Solidity's, by a reader of its own: what a receiver is declared as,
     // and what `using L for T` binds to a value of `T`.
@@ -21502,6 +21673,7 @@ fn owner_from(node: Node, src: &str, lang: Lang) -> Option<String> {
         Lang::Erlang => return erlang_module_of(node, src),
         Lang::Zig => return zig_container_of(node, src),
         Lang::Dafny => return crate::dafny::owner_of(node, src),
+        Lang::Blood => return crate::blood::owner_of(node, src),
         Lang::Solidity => return crate::solidity::owner_of(node, src),
         Lang::Lua => return crate::lua::owner_of(node, src),
         // (An extension's members are the type's it extends.)
@@ -23065,6 +23237,7 @@ fn is_builtin(lang: Lang, name: &str) -> bool {
         | Lang::Lean
         | Lang::CSharp
         | Lang::Dafny
+        | Lang::Blood
         | Lang::Solidity => false,
         Lang::Lua => crate::lua::BUILTINS.contains(&name),
         Lang::Swift => crate::swift::is_builtin(name),
@@ -31288,6 +31461,152 @@ final class CartTests: XCTestCase {
         assert_eq!(callers_named(&g, cart, "total", 0), ["testTotal@5"]);
         // A function with a type's capital is called as a function.
         assert_eq!(callers_named(&g, item, "AssertPriced", 0), ["testTotal@5"]);
+    }
+
+    /// A Blood call is looked up as Blood does, whatever file a definition
+    /// is in: a bare name in the caller's own namespace; a name through a
+    /// path in the namespace the path names, or of the type it ends in —
+    /// the caller's namespace's where the type is written alone; a method
+    /// of the type a value is declared or built as, the type's own or one
+    /// of a trait it implements. A test is a caller, and what builds an
+    /// enum's value is no call.
+    #[test]
+    fn a_blood_call_is_looked_up_by_namespace_and_type() {
+        let cart = "\
+namespace shop.cart
+pub struct Line { qty: u64 }
+pub trait Priced {
+    fn price(l: Self) -> u64;
+    fn label(l: Self) -> u64 { 7 }
+}
+impl Priced for Line {
+    fn price(l: Self) -> u64 { tax(l.qty) }
+}
+pub fn Line.new() -> Line { Line { qty: 1 } }
+pub fn Line.total(l: Line) -> u64 { l.price() + shop.tax.of(1) + tax(2) }
+priv fn tax(n: u64) -> u64 { n }
+pub fn pick(x: Option<u64>, f: fn(u64) -> u64) -> u64 {
+    if x is .Some(v) { f(v) } else { 0 }
+}
+test \"a line\" {
+    let l = Line.new()
+    assert l.total() == 3
+}
+";
+        let tax = "\
+namespace shop.tax
+pub fn of(n: u64) -> u64 { tax(n) }
+priv fn tax(n: u64) -> u64 { n / 10 }
+pub struct Line { n: u64 }
+pub fn Line.new() -> Line { Line { n: 0 } }
+pub fn make() -> u64 {
+    let a = Line.new()
+    let b = shop.cart.Line.new()
+    b.total() + b.label()
+}
+";
+        let g = graph(&[("/p/cart.blood", cart), ("/p/tax.blood", tax)]);
+        // Each namespace's own `tax`, by a bare name.
+        assert_eq!(
+            callers_named(&g, "/p/cart.blood", "tax", 0),
+            ["price@8", "total@11"]
+        );
+        assert_eq!(callers_named(&g, "/p/tax.blood", "tax", 0), ["of@2"]);
+        // `shop.tax.of`, by its namespace's path.
+        assert_eq!(callers_named(&g, "/p/tax.blood", "of", 0), ["total@11"]);
+        // `Line.new`: the caller's namespace's `Line`, or the one a path
+        // names.
+        assert_eq!(
+            callers_named(&g, "/p/cart.blood", "new", 0),
+            ["a line@16", "make@6"]
+        );
+        assert_eq!(callers_named(&g, "/p/tax.blood", "new", 0), ["make@6"]);
+        // A method of the type a value is declared (`l: Line`, `l: Self`)
+        // or built as (`Line.new()`, `shop.cart.Line.new()`): the `impl`'s
+        // function, never the trait's signature; and the trait's own
+        // function for a type that implements it.
+        assert_eq!(
+            callers_named(&g, "/p/cart.blood", "total", 0),
+            ["a line@16", "make@6"]
+        );
+        assert!(callers_named(&g, "/p/cart.blood", "price", 0).is_empty());
+        assert_eq!(callers_named(&g, "/p/cart.blood", "price", 1), ["total@11"]);
+        assert_eq!(callers_named(&g, "/p/cart.blood", "label", 0), ["make@6"]);
+        // `f(v)` calls what was passed, and `.Some(v)` builds a value.
+        assert!(
+            !g.nodes
+                .iter()
+                .any(|n| matches!(n.name.as_str(), "f" | "Some")),
+        );
+    }
+
+    /// Inside a Blood function its name puts in another namespace
+    /// (`fn shop.rounding.even` under `namespace shop`), a name alone is
+    /// the namespace's the function is written in first, and the
+    /// function's own after — as Blood's own checker reads it. And a type
+    /// a namespace has, with no function of the name written for it (one
+    /// derived), borrows no other namespace's type of its name; a type no
+    /// namespace here has may be anyone's.
+    #[test]
+    fn a_blood_name_alone_is_the_namespace_written_in_first() {
+        let shop = "\
+namespace shop
+fn helper() -> u64 { 1 }
+pub fn shop.rounding.helper() -> u64 { 2 }
+pub fn shop.rounding.even(n: u64) -> u64 { helper() + only() }
+pub fn shop.rounding.only() -> u64 { 3 }
+";
+        let g = graph(&[("/p/shop.blood", shop)]);
+        assert_eq!(callers_named(&g, "/p/shop.blood", "helper", 0), ["even@4"]);
+        assert!(callers_named(&g, "/p/shop.blood", "helper", 1).is_empty());
+        assert_eq!(callers_named(&g, "/p/shop.blood", "only", 0), ["even@4"]);
+
+        let a = "\
+namespace a
+pub struct Options { n: u64 }
+pub fn derived() -> u64 { Options.default().n }
+pub fn named() -> u64 { b.Options.default().n }
+";
+        let b = "\
+namespace b
+pub struct Options { n: u64 }
+pub fn Options.default() -> Options { Options { n: 0 } }
+pub fn other() -> Options { Options.default() }
+";
+        let c = "\
+namespace c
+pub fn loose() -> u64 { Options.default().n }
+";
+        let g = graph(&[("/p/a.blood", a), ("/p/b.blood", b), ("/p/c.blood", c)]);
+        assert_eq!(
+            callers_named(&g, "/p/b.blood", "default", 0),
+            ["loose@2", "named@4", "other@4"]
+        );
+
+        // A namespace under the caller's own, by the name after it: a
+        // function of it, and a type's there. One beside the caller's is
+        // not reached so.
+        let image = "\
+namespace image
+pub fn save(n: u64) -> u64 { png.encode(n) + png.Enc.new().n }
+";
+        let png = "\
+namespace image.png
+pub struct Enc { n: u64 }
+pub fn Enc.new() -> Enc { Enc { n: 1 } }
+pub fn encode(n: u64) -> u64 { n }
+";
+        let jpeg = "\
+namespace image.jpeg
+pub fn beside(n: u64) -> u64 { png.encode(n) }
+";
+        let g = graph(&[
+            ("/p/image.blood", image),
+            ("/p/png.blood", png),
+            ("/p/jpeg.blood", jpeg),
+        ]);
+        assert_eq!(callers_named(&g, "/p/png.blood", "encode", 0), ["save@2"]);
+        assert_eq!(callers_named(&g, "/p/png.blood", "new", 0), ["save@2"]);
     }
 
     /// A Dafny call is looked up as Dafny does, whatever file a definition

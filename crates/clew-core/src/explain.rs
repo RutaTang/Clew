@@ -4054,6 +4054,11 @@ end N
                 "D C M",
             ),
             (
+                "a.blood",
+                "namespace a\n\npub struct S {\n    a: u64,\n}\n\npub enum E {\n    A,\n    B,\n}\n\npub trait T {\n    fn f(s: Self) -> u64;\n}\n\nimpl T for S {\n    fn f(s: Self) -> u64 { s.a }\n}\n\npub service Sv {\n    fn g() -> u64\n}\n",
+                "S E T T for S Sv",
+            ),
+            (
                 "a.sol",
                 "interface I {\n  function f() external;\n}\nlibrary L {\n  function g() internal {}\n}\ncontract C {\n  struct S {\n    uint a;\n  }\n  enum E { A }\n}\n",
                 "I L C S E",

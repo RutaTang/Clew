@@ -784,6 +784,14 @@ fn dafny_lookups(name: &str, scope: &str) -> Vec<String> {
     out
 }
 
+/// The namespaces a path a Blood file names may be through, the longest
+/// first: `shop.tax.rate`, `shop.tax`, `shop`.
+fn blood_namespaces(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(path), |name| {
+        name.rsplit_once('.').map(|(shorter, _)| shorter)
+    })
+}
+
 /// Whether `raw`, an import of a `lang` file, is a declaration of what the
 /// file is part of (a Java package, a C# namespace) rather than an import:
 /// no edge of its own. A Rust `mod x;` is an edge — the module tree's.
@@ -791,7 +799,7 @@ fn is_declaration(lang: &str, raw: &RawImport) -> bool {
     raw.is_mod_decl
         && matches!(
             lang,
-            "java" | "kotlin" | "scala" | "csharp" | "elixir" | "dafny"
+            "java" | "kotlin" | "scala" | "csharp" | "elixir" | "dafny" | "blood"
         )
 }
 
@@ -1405,6 +1413,7 @@ impl Resolver {
             "haskell" => self.resolve_haskell(raw, from),
             "zig" => self.resolve_zig(raw, from),
             "dafny" => self.resolve_dafny(raw, from, declared),
+            "blood" => self.resolve_blood(raw, from, declared.namespaces),
             "solidity" => self.resolve_solidity(raw, from),
             "c" | "cpp" => self.resolve_c(raw, from),
             "bash" => self.resolve_shell(raw, from),
@@ -2475,6 +2484,49 @@ impl Resolver {
             })
             .map(Target::Internal)
             .unwrap_or_else(|| Target::External(name.split('.').next().unwrap_or(name).to_string()))
+    }
+
+    // --- Blood ---
+
+    /// A Blood file has no imports: it names another namespace's item by
+    /// its path (`shop.tax.rate`, [`clew_core::blood::imports`]). The
+    /// longest beginning of the path that is a namespace the project
+    /// declares is the one named — a node of its own, as a C# namespace's
+    /// is ([`Self::namespace_node`]), since any file may declare it. A
+    /// namespace under one the file is in is named by what comes after
+    /// that one's name (`png.encode` in `namespace image` is `image.png`'s)
+    /// and is looked for first; not one beside the file's or above it,
+    /// which Blood refuses. A path through none is a package's the project
+    /// does not hold (`std`, `http`), by its first name.
+    fn resolve_blood(
+        &self,
+        raw: &RawImport,
+        from: &Path,
+        namespaces: Option<&Namespaces>,
+    ) -> Target {
+        let declared = |name: &str| {
+            let node = self.namespace_node(name);
+            namespaces
+                .is_some_and(|n| n.files(&node).is_some())
+                .then_some(node)
+        };
+        let own: Vec<&str> = namespaces
+            .map(|n| n.of(from))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|node| node.file_name()?.to_str()?.strip_prefix("namespace "))
+            .collect();
+        let under = blood_namespaces(&raw.module).find_map(|name| {
+            own.iter()
+                .find_map(|own| declared(&format!("{own}.{name}")))
+        });
+        under
+            .or_else(|| blood_namespaces(&raw.module).find_map(declared))
+            .map(Target::Internal)
+            .unwrap_or_else(|| {
+                let first = raw.module.split('.').next().unwrap_or(&raw.module);
+                Target::External(first.to_string())
+            })
     }
 
     // --- Shell ---
@@ -4941,7 +4993,8 @@ impl ImportGraph {
                 facts_changed.push(file.clone());
             }
             let declares: Vec<PathBuf> = match lang_of(file) {
-                Some("csharp") => queued
+                // (A Blood file's namespaces are what a C# file's are.)
+                Some("csharp" | "blood") => queued
                     .raw
                     .iter()
                     .filter(|r| r.is_mod_decl)
@@ -5109,6 +5162,24 @@ impl ImportGraph {
                             })
                     })
                 }
+                Some("blood") => {
+                    // (Under a namespace the file is in, too: `png.encode`
+                    // in `namespace image`.)
+                    let own: Vec<&str> = raws
+                        .iter()
+                        .filter(|r| r.is_mod_decl)
+                        .map(|r| r.module.as_str())
+                        .collect();
+                    raws.iter().filter(|r| !r.is_mod_decl).any(|r| {
+                        blood_namespaces(&r.module).any(|name| {
+                            changed.contains(&resolver.namespace_node(name))
+                                || own.iter().any(|own| {
+                                    let name = format!("{own}.{name}");
+                                    changed.contains(&resolver.namespace_node(&name))
+                                })
+                        })
+                    })
+                }
                 Some("dafny") => raws.iter().filter(|r| !r.is_mod_decl).any(|r| {
                     let (name, scope) = dafny_import_parts(&r.module);
                     dafny_lookups(name, scope)
@@ -5230,6 +5301,12 @@ impl ImportGraph {
                     lang,
                     "rust" | "java" | "kotlin" | "scala" | "elixir" | "dafny" | "markdown"
                 ) && e.target == Target::Internal(file.to_path_buf()))
+            })
+            // Nor is a Blood file's naming of a namespace it is itself in.
+            .filter(|e| {
+                !(lang == "blood"
+                    && matches!(&e.target, Target::Internal(node)
+                        if self.namespaces.of(file).contains(node)))
             })
             // A script a shell script runs is a dependency where the project
             // has it; any other (`./configure`) is the machine's. So is a

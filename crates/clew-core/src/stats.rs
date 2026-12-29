@@ -66,6 +66,41 @@ struct Counted {
     blanks: usize,
 }
 
+/// A file's lines of code, of comments and blank ones, with the lines tokei
+/// reads as another language inside the file — which it counts apart, so
+/// they were in none of the three: a `///` doc comment's lines (Markdown to
+/// it, in Rust and in what is counted as Rust) and an HTML page's scripts
+/// and styles.
+///
+/// A doc comment's lines are comment lines, all of them: the example in
+/// one is no code of the file, and the empty `///` between two paragraphs
+/// no blank line. They are what is left of the file's lines, since tokei
+/// drops the blank ends of each comment as it cuts it out. What is
+/// embedded as code (a page's script) is counted as tokei counts it.
+fn lines_by_kind(
+    lang: LanguageType,
+    bytes: &[u8],
+    config: &tokei::Config,
+) -> (usize, usize, usize) {
+    let stats = lang.parse_from_slice(bytes, config);
+    if stats.blobs.is_empty() {
+        return (stats.code, stats.comments, stats.blanks);
+    }
+    if lang == LanguageType::Rust {
+        let rest = line_count(bytes).saturating_sub(stats.code + stats.blanks);
+        return (stats.code, rest.max(stats.comments), stats.blanks);
+    }
+    let whole = stats.summarise();
+    (whole.code, whole.comments, whole.blanks)
+}
+
+/// How many lines `bytes` are: an end of line ends a line, and what
+/// follows the last one is a line too.
+fn line_count(bytes: &[u8]) -> usize {
+    let ended = bytes.iter().filter(|b| **b == b'\n').count();
+    ended + usize::from(bytes.last().is_some_and(|b| *b != b'\n'))
+}
+
 fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> StatsReport {
     let config = tokei::Config::default();
     let next = AtomicUsize::new(0);
@@ -123,16 +158,16 @@ fn compute_files_capped(root: &Path, files: &[FileEntry], max_bytes: u64) -> Sta
                         true => LanguageType::Tex,
                         false => lang,
                     };
-                    let stats = lang.parse_from_slice(&bytes, &config);
+                    let (code, comments, blanks) = lines_by_kind(lang, &bytes, &config);
                     mine.push(Counted {
                         lang,
                         named: own
                             .map(|(name, _)| name)
                             .filter(|name| *name != lang.name()),
                         rel: file.rel.clone(),
-                        code: stats.code,
-                        comments: stats.comments,
-                        blanks: stats.blanks,
+                        code,
+                        comments,
+                        blanks,
                     });
                 }
                 counted
@@ -301,6 +336,9 @@ fn is_data(lang: LanguageType) -> bool {
 fn own_language(path: &Path) -> Option<(&'static str, LanguageType)> {
     match path.extension()?.to_str()? {
         "dfy" => Some(("Dafny", LanguageType::Kotlin)),
+        // Blood's are Rust's: `//` and `///`, strings in double quotes and
+        // raw ones between `r#"` and `"#`.
+        "blood" => Some(("Blood", LanguageType::Rust)),
         // TeX's under its other extensions; `.cls` is told by what the file
         // says ([`is_latex_class`]).
         "ltx" | "latex" | "clo" | "dtx" | "ins" | "bbx" | "cbx" | "lbx" | "tikz" => {
@@ -399,6 +437,56 @@ mod tests {
         );
         assert_eq!(of("Kotlin").files, 1);
         assert_eq!(report.top_files[0].lang, "Dafny");
+    }
+
+    /// A doc comment's lines are comment lines: every line of the file is
+    /// code, a comment or blank, in Blood and in Rust alike. (tokei reads a
+    /// `///` comment as Markdown inside the file and counts it apart, so
+    /// those lines were in none of the three: a file of 782 lines was shown
+    /// as 741.)
+    #[test]
+    fn a_doc_comments_lines_are_comment_lines() {
+        let dir = TempDir::new("stats-docs");
+        let text = "/// A line of an order.\n///\n/// ```\n/// let l = Line { qty: 1 }\n/// ```\npub struct Line {\n    // How many.\n    qty: u64,\n}\n\n/// Its total.\npub fn total(l: Line) -> u64 { l.qty }\n";
+        std::fs::write(dir.join("shop.blood"), text).unwrap();
+        std::fs::write(dir.join("shop.rs"), text).unwrap();
+        std::fs::write(
+            dir.join("plain.rs"),
+            "// No docs.\nfn main() {}\n\nfn other() {}",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("page.html"),
+            "<html>\n<script>\nlet a = 1;\nlet b = 2;\n</script>\n</html>\n",
+        )
+        .unwrap();
+        let report = compute(dir.path());
+        let of = |name: &str| {
+            report
+                .langs
+                .iter()
+                .find(|l| l.name == name)
+                .unwrap_or_else(|| panic!("{name}: {:?}", report.langs))
+        };
+        let blood = of("Blood");
+        assert_eq!(
+            (blood.files, blood.code, blood.comments, blood.blanks),
+            (1, 4, 7, 1),
+            "the example and the empty `///` are the comment's lines"
+        );
+        let rust = of("Rust");
+        assert_eq!(
+            (rust.files, rust.code, rust.comments, rust.blanks),
+            (2, 6, 8, 2)
+        );
+        let lines = |name: &str| {
+            let file = report.top_files.iter().find(|f| f.rel == name);
+            file.unwrap_or_else(|| panic!("{name}: {:?}", report.top_files))
+                .lines
+        };
+        assert_eq!(lines("shop.blood"), 12);
+        assert_eq!(lines("plain.rs"), 4, "a last line with no end is a line");
+        assert!(of("HTML").code >= 4, "a page's script is its code");
     }
 
     /// A LaTeX class is TeX, not Visual Basic, under one row with the rest
