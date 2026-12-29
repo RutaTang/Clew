@@ -75,6 +75,7 @@ pub(crate) mod glossary;
 mod graph;
 pub(crate) mod history;
 pub(crate) mod leanmath;
+pub(crate) mod leftout;
 pub(crate) mod proof;
 pub(crate) mod roadpage;
 pub(crate) mod runchoice;

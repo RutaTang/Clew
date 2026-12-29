@@ -223,6 +223,7 @@ fn request_index(r: &Request) -> usize {
         Request::ExpandMacro { .. } => 32,
         Request::RunTask { .. } => 33,
         Request::DebugTask { .. } => 34,
+        Request::LeftOut { .. } => 35,
     }
 }
 
@@ -323,6 +324,7 @@ fn event_index(e: &Event) -> usize {
         Event::AgentDraftEnd { .. } => 37,
         Event::Usage { .. } => 38,
         Event::FileData { .. } => 39,
+        Event::LeftOut { .. } => 40,
     }
 }
 
@@ -1396,6 +1398,7 @@ fn request_samples() -> Vec<Request> {
         Request::ListDir {
             path: Some("~".into()),
         },
+        Request::LeftOut { dir: "src".into() },
         Request::BuildDocs,
         Request::LanguageOptions {
             languages: vec![],
@@ -1588,6 +1591,21 @@ fn reply_samples() -> Vec<Event> {
         Event::ChatResult { text: "t".into() },
         Event::Embeddings {
             vecs: vec![vec![0.5]],
+        },
+        Event::LeftOut {
+            root: "/p".into(),
+            dir: "".into(),
+            entries: vec![
+                DirEntry {
+                    name: "target".into(),
+                    is_dir: true,
+                },
+                DirEntry {
+                    name: ".env".into(),
+                    is_dir: false,
+                },
+            ],
+            omitted: 3,
         },
         Event::DirListing {
             path: "/home".into(),

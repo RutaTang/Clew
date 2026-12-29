@@ -903,6 +903,92 @@ async fn stats_compute_where_the_project_lives() {
     }
 }
 
+/// `LeftOut` lists what a folder of the open project holds that its tree
+/// leaves out, where the project is: one level, a folder left out named and
+/// not entered until it is asked of in its turn. Confined to the project —
+/// a path out of it is refused, and a folder reached through a link has
+/// nothing — and refused with no project open.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_a_folder_leaves_out_is_listed_where_the_project_lives() {
+    let (mut server, mut rx) = server();
+    let root = temp_project("left-out");
+    // Before a project is open: refused.
+    assert!(matches!(
+        server.handle(9, Request::LeftOut { dir: "".into() }).await,
+        Some(Event::Error { .. })
+    ));
+    // A repository: its `.gitignore` is read as git reads it.
+    git(&root, &["init", "-q"]);
+    std::fs::write(root.join(".gitignore"), ".env\nout/\n").unwrap();
+    std::fs::write(root.join(".env"), "KEY=1\n").unwrap();
+    std::fs::create_dir_all(root.join("out/deep")).unwrap();
+    std::fs::write(root.join("out/app.js"), "x\n").unwrap();
+    std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+    let outside = TempDir::new("left-out-outside");
+    std::fs::write(outside.join("secret.txt"), "SECRET").unwrap();
+    std::os::unix::fs::symlink(&*outside, root.join("linked")).unwrap();
+    let files = open_project(&mut server, &mut rx, 1, &root).await;
+    assert!(
+        !files
+            .iter()
+            .any(|rel| rel == ".env" || rel.starts_with("out/"))
+    );
+
+    let mut id = 1;
+    let mut left_out = async |server: &mut Server, rx: &mut Rx, dir: &str| {
+        id += 1;
+        assert!(
+            server
+                .handle(id, Request::LeftOut { dir: dir.into() })
+                .await
+                .is_none()
+        );
+        match recv_reply(rx, id).await {
+            Event::LeftOut {
+                root: of,
+                dir: said,
+                entries,
+                omitted,
+            } => {
+                assert_eq!(of, root.to_string_lossy());
+                assert_eq!((said.as_str(), omitted), (dir, 0));
+                entries
+                    .into_iter()
+                    .map(|e| (e.name, e.is_dir))
+                    .collect::<Vec<_>>()
+            }
+            other => panic!("expected LeftOut of {dir:?}, got {other:?}"),
+        }
+    };
+    let named = |names: &[(&str, bool)]| -> Vec<(String, bool)> {
+        names.iter().map(|(n, d)| (n.to_string(), *d)).collect()
+    };
+    assert_eq!(
+        left_out(&mut server, &mut rx, "").await,
+        named(&[("node_modules", true), ("out", true), (".env", false)])
+    );
+    assert_eq!(
+        left_out(&mut server, &mut rx, "out").await,
+        named(&[("deep", true), ("app.js", false)])
+    );
+    assert_eq!(left_out(&mut server, &mut rx, "src").await, named(&[]));
+    // Through a link, and of no folder: nothing, and nothing of what is
+    // outside.
+    assert_eq!(left_out(&mut server, &mut rx, "linked").await, named(&[]));
+    assert_eq!(left_out(&mut server, &mut rx, "gone").await, named(&[]));
+
+    for bad in ["../", "/etc", "src/../../x"] {
+        let escaped = server
+            .handle(40, Request::LeftOut { dir: bad.into() })
+            .await;
+        assert!(
+            matches!(escaped, Some(Event::Error { ref message, .. }) if message.contains("outside the project")),
+            "{bad} must be refused, got {escaped:?}"
+        );
+    }
+}
+
 /// `ProjectMaps` reads the project's maps where its files are, with
 /// project-relative paths on the wire, and no empty map among them.
 #[tokio::test]

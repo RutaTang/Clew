@@ -385,6 +385,13 @@ pub enum ProjectMsg {
         report: fs_scan::ScanReport,
     },
     ToggleDir(String),
+    /// What folders of the project leave out, read for the Files view
+    /// (`App::sync_left_out`): each folder asked of, and `None` for one
+    /// that could not be.
+    LeftOutRead {
+        stamp: Stamp,
+        listings: Vec<(String, Option<clew_core::fs_scan::LeftOut>)>,
+    },
     /// A folder picked from what the Files view's search found: shown in
     /// the tree (`App::on_folder_found`).
     FolderFound(String),
@@ -2827,6 +2834,13 @@ pub enum WindowMsg {
     RebindResetAll,
     /// Toggle the code minimap.
     ToggleMinimap,
+    /// Show, or no longer, what the project's tree leaves out in the Files
+    /// view: ignored files and folders (`app::leftout`).
+    ToggleIgnoredFiles,
+    /// [`WindowMsg::ToggleIgnoredFiles`] asked for by name, away from the
+    /// Files view (the command palette): with that view brought forward,
+    /// where its rows come and go.
+    IgnoredFilesAsked,
     /// Toggle the caret line's blame, past its end.
     ToggleInlineBlame,
     /// Toggle the lines down the code's indentation.
@@ -3040,6 +3054,7 @@ impl ProjectMsg {
             | ProjectMsg::TreeUpdated { stamp, .. }
             | ProjectMsg::MissingSetupFound { stamp, .. }
             | ProjectMsg::GitStatusRead { stamp, .. }
+            | ProjectMsg::LeftOutRead { stamp, .. }
             | ProjectMsg::HeadRead { stamp, .. } => Some(Origin::Stamped(stamp)),
             ProjectMsg::OpenFolderPressed
             | ProjectMsg::FolderPicked(..)
@@ -3919,6 +3934,8 @@ impl WindowMsg {
             | WindowMsg::RebindReset(..)
             | WindowMsg::RebindResetAll
             | WindowMsg::ToggleMinimap
+            | WindowMsg::ToggleIgnoredFiles
+            | WindowMsg::IgnoredFilesAsked
             | WindowMsg::ToggleInlineBlame
             | WindowMsg::ToggleIndentGuides
             | WindowMsg::TogglePeekOnRest

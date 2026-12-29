@@ -1291,9 +1291,9 @@ impl App {
             }
             // Through the file's problems, as F8 and ⇧F8 go.
             for (title, keys, forward) in [
-                (tr_noop!("Next Problem"), "F8".to_string(), true),
+                (tr_noop!("Next Diagnosis"), "F8".to_string(), true),
                 (
-                    tr_noop!("Previous Problem"),
+                    tr_noop!("Previous Diagnosis"),
                     crate::keymap::local_keys("⇧F8"),
                     false,
                 ),
@@ -1741,6 +1741,19 @@ impl App {
             ] {
                 add(toggle(shown, hide, show), None, send(message));
             }
+            // The Files view's switch, by its name: what the project's
+            // tree leaves out, shown in it or not.
+            if self.proj.project.is_some() {
+                add(
+                    toggle(
+                        self.show_ignored,
+                        tr_noop!("View: Hide Ignored Files"),
+                        tr_noop!("View: Show Ignored Files"),
+                    ),
+                    None,
+                    send(Message::Window(WindowMsg::IgnoredFilesAsked)),
+                );
+            }
             // Lean's goals and statements as mathematics, where Lean is
             // read or a proof stepped through.
             if self.reading_lean() || self.proj.proof.is_some() {
@@ -1911,7 +1924,7 @@ fn sidebar_title(tab: SidebarTab) -> &'static str {
         SidebarTab::Walk => tr_noop!("Sidebar: Walkthroughs"),
         SidebarTab::Notes => tr_noop!("Sidebar: Notes"),
         SidebarTab::Progress => tr_noop!("Sidebar: Progress"),
-        SidebarTab::Problems => tr_noop!("Sidebar: Problems"),
+        SidebarTab::Problems => tr_noop!("Sidebar: Diagnosis"),
         SidebarTab::Docs => tr_noop!("Sidebar: API Docs"),
         SidebarTab::History => tr_noop!("Sidebar: History"),
         // A plugin's view is listed by its own name

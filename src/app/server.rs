@@ -1291,6 +1291,8 @@ impl App {
                     self.proj.head_stale = true;
                     self.proj.repo_tip_stale = true;
                 }
+                // An ignored file made or gone, where they are shown.
+                self.left_out_changed(&rels);
                 // The language servers read these files too, and most watch
                 // none themselves: each is told of those it asked about.
                 self.tell_servers_of_files(&root, &rels);

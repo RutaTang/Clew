@@ -85,14 +85,14 @@ fn problem_found(problem: &Problem<'_>, words: &[String]) -> bool {
 /// open file or, file by file, in the project, under a search of them, the
 /// switch between the two, and the choice of all, the errors or the
 /// warnings. That a server is still at work is the status bar's to say:
-/// until it has spoken the list's place is empty, and "No Problems" is
+/// until it has spoken the list's place is empty, and "No Diagnosis" is
 /// said of what it found none in.
 pub(crate) fn problems_tab(app: &App) -> Element<'_, Message> {
     use crate::{ProblemFilter, ReadLevel};
     const GLYPH: Glyph = Glyph::CircleX;
     // No project: none of its files to speak of.
     if app.proj.project.is_none() {
-        return empty_state(GLYPH, tr!("No Problems"), "", None);
+        return empty_state(GLYPH, tr!("No Diagnosis"), "", None);
     }
     let level = app.proj.problems_level;
     let filter = app.proj.problems_filter;
@@ -106,7 +106,7 @@ pub(crate) fn problems_tab(app: &App) -> Element<'_, Message> {
     let counted = |severity: u8| found.iter().filter(|p| p.said.severity == severity).count();
     let head = record_head(
         search_box(
-            tr!("Search Problems"),
+            tr!("Search Diagnosis"),
             &app.proj.problems_query,
             Some(super::problems_search_id()),
             |query| Message::Reading(ReadingMsg::ProblemsSearch(query)),
@@ -124,7 +124,7 @@ pub(crate) fn problems_tab(app: &App) -> Element<'_, Message> {
     if none_known {
         return match app.problems_coming(level) {
             true => column![head, space().height(Fill)].into(),
-            false => record_empty(head, GLYPH, tr!("No Problems")),
+            false => record_empty(head, GLYPH, tr!("No Diagnosis")),
         };
     }
     let found: Vec<Problem<'_>> = found

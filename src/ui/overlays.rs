@@ -767,10 +767,11 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
     .into()
 }
 
-/// The file tree's right-click menu, at the click, in two groups: open the
+/// The file tree's right-click menu, at the click, in groups: open the
 /// file — here, in the split view, in its own application — or the folder;
-/// and where it is on disk — its path, copied, and it in the system's file
-/// manager.
+/// where it is on disk — its path, copied, and it in the system's file
+/// manager; and the view's own, what the tree leaves out shown in it or no
+/// longer. Of no row (`TreeMenu::rel` empty), the last alone.
 pub(crate) fn tree_menu<'a>(
     app: &'a App,
     menu: &'a crate::app::state::TreeMenu,
@@ -790,7 +791,10 @@ pub(crate) fn tree_menu<'a>(
         able: true,
         icon,
     };
-    let open = if menu.dir {
+    let on_row = !menu.rel.is_empty();
+    let open = if !on_row {
+        Vec::new()
+    } else if menu.dir {
         // The folder as the press leaves it.
         vec![if app.proj.expanded.contains(&menu.rel) {
             plain(Glyph::Folder, tr!("Collapse Folder"), TreeAct::Open)
@@ -821,23 +825,41 @@ pub(crate) fn tree_menu<'a>(
         }
         open
     };
-    let mut on_disk = vec![
-        plain(Glyph::Copy, tr!("Copy Path"), TreeAct::CopyPath),
-        plain(
-            Glyph::Copy,
-            tr!("Copy Relative Path"),
-            TreeAct::CopyRelativePath,
-        ),
-    ];
+    let mut on_disk = if on_row {
+        vec![
+            plain(Glyph::Copy, tr!("Copy Path"), TreeAct::CopyPath),
+            plain(
+                Glyph::Copy,
+                tr!("Copy Relative Path"),
+                TreeAct::CopyRelativePath,
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
     // Only a file on this computer is there to show.
-    if !app.connection.is_remote() {
+    if on_row && !app.connection.is_remote() {
         on_disk.push(plain(
             Glyph::External,
             super::sheet::reveal_label(),
             TreeAct::Reveal,
         ));
     }
-    let groups = [open, on_disk];
+    // What the tree leaves out, as the press leaves it: named for what it
+    // does, as the folder's row is.
+    let view = vec![plain(
+        Glyph::Ignored,
+        if app.show_ignored {
+            tr!("Hide Ignored Files")
+        } else {
+            tr!("Show Ignored Files")
+        },
+        TreeAct::IgnoredFiles,
+    )];
+    let groups: Vec<Vec<Row>> = [open, on_disk, view]
+        .into_iter()
+        .filter(|group| !group.is_empty())
+        .collect();
     // As designed, or as wide as its longest row in the reader's language
     // (its padding and the panel's), as the code's own menu is: French's
     // "Afficher dans le gestionnaire de fichiers" ran past its edge.

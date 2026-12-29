@@ -1346,7 +1346,9 @@ impl TestFailure {
 }
 
 /// The file tree's right-click menu: the file or folder it is of
-/// (project-relative), and where in the window it opens.
+/// (project-relative), and where in the window it opens. Of no row — a
+/// right-click on the room under the rows, or in a view with none — `rel`
+/// is empty, and the menu is the view's own alone ([`TreeAct::IgnoredFiles`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeMenu {
     pub rel: String,
@@ -1369,6 +1371,10 @@ pub enum TreeAct {
     CopyPath,
     CopyRelativePath,
     Reveal,
+    /// What the tree leaves out — ignored files, the build's and the
+    /// packages' folders — shown in it, or no longer (`app::leftout`): the
+    /// view's own, in the menu of every row and of none.
+    IgnoredFiles,
 }
 
 /// Test connection of the model as saved (the tour's sheet asks for it):
@@ -2071,6 +2077,10 @@ pub struct App {
     pub(crate) formulas: crate::app::formulas::Formulas,
     /// Show the code minimap on the right edge of the editor.
     pub show_minimap: bool,
+    /// Show in the Files view what the project's tree leaves out — the
+    /// files and folders an ignore rule hides, the build's and the
+    /// packages' folders — dim, in their place (`app::leftout`).
+    pub show_ignored: bool,
     /// How a data file of each kind was last shown: the next one opens so.
     pub data_forms: HashMap<crate::editor::data::Origin, crate::editor::data::Form>,
     /// The languages whose files were last read as their pages, not as
@@ -3388,6 +3398,9 @@ pub struct ProjectSession {
     /// or the server's `Event::Tree` — marked in the file tree (see
     /// `fs_scan::ScanReport::tracked_ignored`).
     pub tracked_ignored: HashSet<String>,
+    /// What the Files view shows of what the tree leaves out, while it is
+    /// asked for ([`App::show_ignored`]).
+    pub left_out: crate::app::leftout::LeftOutRows,
     /// The local tree rescans started (`App::rescan_tree`), and the one whose
     /// tree is on screen. Each spawns at once, so two can overlap and land in
     /// either order; one that started before the tree on screen saw less of
@@ -3737,6 +3750,7 @@ impl Default for ProjectSession {
             servers_not_now: false,
             servers_asked: Default::default(),
             tracked_ignored: Default::default(),
+            left_out: Default::default(),
             tree_rescans: (0, 0),
             adapter_install_cancel: Default::default(),
             pending_lsp_command: Default::default(),

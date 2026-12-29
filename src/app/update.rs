@@ -187,6 +187,12 @@ impl App {
             Some(reveal) => Task::batch([task, reveal]),
             None => task,
         };
+        // And, asked for, what each open folder has that the project
+        // leaves out.
+        let task = match self.sync_left_out() {
+            Some(read) => Task::batch([task, read]),
+            None => task,
+        };
         // The Outline, where the reader is in the file.
         let task = match self.sync_outline() {
             Some(kept) => Task::batch([task, kept]),

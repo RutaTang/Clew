@@ -221,6 +221,9 @@ pub enum Glyph {
     Diagram,
     /// Values hidden until they are asked for: a field of dots.
     Hidden,
+    /// What a project's tree leaves out, shown or not (the Files view's
+    /// switch): a file drawn in dashes — there, and not the project's.
+    Ignored,
     /// A value's flow: a path that bends back on itself to an arrow.
     Flow,
     /// What the reader shows (the View menu).
@@ -837,6 +840,17 @@ fn body(g: Glyph) -> &'static str {
              <rect x='14.75' y='14' width='6.5' height='6.5' rx='1.75'/>\
              <path d='M9.75 12H12.25'/>\
              <path d='M14.75 6.75H13.75a1.5 1.5 0 0 0-1.5 1.5V15.75a1.5 1.5 0 0 0 1.5 1.5H14.75'/>"
+        }
+        // Lucide's file, its outline in dashes as Lucide's dashed square
+        // is: the corners and the fold whole, and between them dashes two
+        // units long and some three apart — one unit long, as the square
+        // has them, they were dots at a row icon's size.
+        Ignored => {
+            "<path d='M6 2a2 2 0 0 0-2 2'/><path d='M15 2l5 5'/>\
+             <path d='M20 20a2 2 0 0 1-2 2'/><path d='M6 22a2 2 0 0 1-2-2'/>\
+             <path d='M9.25 2h2.5'/><path d='M20 10v2'/><path d='M20 15v2'/>\
+             <path d='M8.7 22h2'/><path d='M13.3 22h2'/>\
+             <path d='M4 7.7v2.4'/><path d='M4 13.9v2.4'/>"
         }
         Hidden => {
             "<rect x='2.5' y='6' width='19' height='12' rx='2.5'/>\

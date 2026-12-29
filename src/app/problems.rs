@@ -162,7 +162,7 @@ impl App {
     }
 
     /// Whether a server is still to say what it found in what the list is
-    /// of: the list waits for it, where "No Problems" would be said too
+    /// of: the list waits for it, where "No Diagnosis" would be said too
     /// soon.
     pub(crate) fn problems_coming(&self, level: ReadLevel) -> bool {
         let link = &self.proj.link;
@@ -237,7 +237,7 @@ impl App {
                 .or(places.last()),
         };
         let Some(&(line, col)) = to else {
-            self.status = tr!("No Problems").into();
+            self.status = tr!("No Diagnosis").into();
             return Task::none();
         };
         let moved = self.caret_to(line, col);

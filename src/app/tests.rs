@@ -20,6 +20,7 @@ mod fakerun;
 mod formats;
 mod graph_search;
 mod graphlang;
+mod ignored;
 mod importmap;
 mod insight;
 mod integrations;
@@ -26476,6 +26477,19 @@ fn stamped_samples(app: &App, stamp: &Stamp) -> Vec<Message> {
             stamp: s(),
             result: Ok(vec![("stale.rs".into(), 'M')]),
         }),
+        Message::Project(ProjectMsg::LeftOutRead {
+            stamp: s(),
+            listings: vec![(
+                String::new(),
+                Some(clew_core::fs_scan::LeftOut {
+                    entries: vec![clew_protocol::DirEntry {
+                        name: "stale.env".into(),
+                        is_dir: false,
+                    }],
+                    omitted: 0,
+                }),
+            )],
+        }),
         Message::Project(ProjectMsg::HeadRead {
             stamp: s(),
             result: Ok(Some(clew_protocol::HeadName::Branch("stale".into()))),
@@ -42502,11 +42516,16 @@ fn the_tree_menu_opens_beside_copies_and_closes() {
         }));
     };
 
-    // A click on no row (the room under the last) opens nothing.
+    // A click on no row (the room under the last) opens the view's own
+    // menu, of no row: nothing of it is a file's or a folder's.
     let _ = app.update(Message::Project(ProjectMsg::TreeMenuAt {
         x: 40.0,
         y: 500.0,
     }));
+    let menu = app.proj.tree_menu.as_ref().expect("the view's menu");
+    assert_eq!((menu.rel.as_str(), menu.x, menu.y), ("", 40.0, 500.0));
+    assert!(app.proj.tree_cursor.is_none(), "no row is rested on");
+    let _ = app.update(Message::Project(ProjectMsg::TreeMenuClosed));
     assert!(app.proj.tree_menu.is_none());
 
     raise(&mut app, "notes.txt", false);

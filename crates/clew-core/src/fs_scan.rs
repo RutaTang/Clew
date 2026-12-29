@@ -765,6 +765,97 @@ pub fn walk_lists(root: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
         .collect()
 }
 
+/// What a folder of the project holds that the scan leaves out, one level
+/// of it ([`left_out`]): its folders, then its files, each in the tree's
+/// order. `omitted` counts those past [`LEFT_OUT_CAP`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    pub entries: Vec<clew_protocol::DirEntry>,
+    pub omitted: usize,
+}
+
+/// The most entries [`left_out`] lists of one folder: a `node_modules` has
+/// thousands, and each is a row.
+pub const LEFT_OUT_CAP: usize = 2000;
+
+/// Names never listed: git's own folder — the repository, not something in
+/// it — and the Finder's notes on how a folder's window was left.
+const NEVER_LISTED: &[&str] = &[".git", ".DS_Store"];
+
+/// The files and folders directly in `dir_rel` (the root's own for `""`)
+/// that the scan does not list: those an ignore rule hides, and the noise
+/// and build-output folders — what the Files view shows, dim, when asked
+/// for ignored files. One level: a folder left out is named, not entered
+/// (a `node_modules`, a `target`), until it is asked of in its turn — and
+/// then everything in it is left out.
+///
+/// Asked of the scan's own walk ([`walk_from`]), no deeper than `dir_rel`:
+/// what it yields there is the project's, and the rest of what the disk has
+/// there is not. As in the scan, only regular files and real folders,
+/// reached through real folders, with names that are UTF-8.
+///
+/// Not told apart here: a file git tracks although a rule ignores it, which
+/// a scan adds outside its walk ([`scan_with_report`]). It is in the tree;
+/// the caller, who has the tree, drops it from these.
+pub fn left_out(root: &Path, dir_rel: &str) -> LeftOut {
+    if !dir_rel.is_empty() && !crate::statefile::safe_rel(dir_rel) {
+        return LeftOut::default();
+    }
+    // The folders on the way to it, each a real one, and itself.
+    let mut dir = root.to_path_buf();
+    let mut within: HashSet<PathBuf> = HashSet::new();
+    for part in dir_rel.split('/').filter(|part| !part.is_empty()) {
+        dir.push(part);
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return LeftOut::default();
+        }
+        within.insert(dir.clone());
+    }
+    let depth = within.len() + 1;
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return LeftOut::default();
+    };
+    let mut there: Vec<(String, bool)> = read
+        .flatten()
+        .filter_map(|entry| {
+            let kind = entry.file_type().ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            ((kind.is_dir() || kind.is_file()) && !NEVER_LISTED.contains(&name.as_str()))
+                .then_some((name, kind.is_dir()))
+        })
+        .collect();
+    if there.is_empty() {
+        return LeftOut::default();
+    }
+    // Its folders are asked of too — a folder not asked of is not yielded —
+    // and none is entered: the walk stops at this folder's own entries.
+    within.extend(
+        there
+            .iter()
+            .filter(|(_, is_dir)| *is_dir)
+            .map(|(name, _)| dir.join(name)),
+    );
+    let listed: HashSet<PathBuf> = walk_from(root, Arc::new(AtomicUsize::new(0)), Some(within))
+        .max_depth(Some(depth))
+        .build()
+        .flatten()
+        .filter(|entry| entry.depth() == depth)
+        .map(ignore::DirEntry::into_path)
+        .collect();
+    there.retain(|(name, _)| !listed.contains(&dir.join(name)));
+    // Folders first, each kind in the tree's order ([`convert`]).
+    there.sort_by_cached_key(|(name, is_dir)| (!is_dir, name.to_lowercase(), name.clone()));
+    let omitted = there.len().saturating_sub(LEFT_OUT_CAP);
+    there.truncate(LEFT_OUT_CAP);
+    LeftOut {
+        entries: there
+            .into_iter()
+            .map(|(name, is_dir)| clew_protocol::DirEntry { name, is_dir })
+            .collect(),
+        omitted,
+    }
+}
+
 /// The absolute path (and metadata) of `rel` when it may be added to the
 /// scan outside the walk (a tracked file the walk left out, a visible `.clew`
 /// config): a safe rel, not under a top-level noise directory (except the
@@ -1453,6 +1544,147 @@ mod tests {
         git(&dir, &["config", "user.name", "t"]);
         git(&dir, &["config", "commit.gpgsign", "false"]);
         dir
+    }
+
+    /// The names [`left_out`] gives for `rel`, a folder's ending in `/`.
+    fn names_left_out(dir: &Path, rel: &str) -> Vec<String> {
+        left_out(dir, rel)
+            .entries
+            .into_iter()
+            .map(|e| {
+                if e.is_dir {
+                    format!("{}/", e.name)
+                } else {
+                    e.name
+                }
+            })
+            .collect()
+    }
+
+    /// What a folder leaves out is what the disk has there and the scan
+    /// does not list: files and folders a rule ignores, and the noise and
+    /// build folders, named and not entered. Git's own folder is no part of
+    /// it. A folder left out, asked of in its turn, has everything in it
+    /// left out.
+    #[test]
+    fn a_folder_leaves_out_what_the_scan_does_not_list() {
+        let scratch = TempDir::new("scan-left-out");
+        let dir = repo(&scratch);
+        for rel in [
+            "src/main.rs",
+            "src/secret.rs",
+            "src/app.ts",
+            "src/app.js",
+            "src/nested/real.py",
+            "src/nested/local_conf.py",
+            "src/target/made.rs",
+            "debug.log",
+            "keep.log",
+            "notes.tmp",
+            ".env",
+            ".DS_Store",
+            "docs/readme.md",
+            "build/out.js",
+            "build/sub/more.js",
+            "node_modules/pkg/index.js",
+        ] {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x\n").unwrap();
+        }
+        std::fs::write(
+            dir.join(".gitignore"),
+            "*.log\n!keep.log\n/src/secret.rs\nsrc/**/*.js\nbuild/\n.env\n.DS_Store\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/nested/.gitignore"), "local_*\n").unwrap();
+        std::fs::write(dir.join(".ignore"), "*.tmp\n").unwrap();
+
+        // (Nor the Finder's `.DS_Store`, ignored here as it mostly is.)
+        assert_eq!(
+            names_left_out(&dir, ""),
+            ["build/", "node_modules/", ".env", "debug.log", "notes.tmp"]
+        );
+        assert_eq!(
+            names_left_out(&dir, "src"),
+            ["target/", "app.js", "secret.rs"]
+        );
+        assert_eq!(names_left_out(&dir, "src/nested"), ["local_conf.py"]);
+        assert_eq!(names_left_out(&dir, "docs"), [] as [&str; 0]);
+        // Left out itself: everything in it.
+        assert_eq!(names_left_out(&dir, "build"), ["sub/", "out.js"]);
+        assert_eq!(names_left_out(&dir, "build/sub"), ["more.js"]);
+        assert_eq!(names_left_out(&dir, "node_modules"), ["pkg/"]);
+        assert_eq!(names_left_out(&dir, "src/target"), ["made.rs"]);
+
+        // With the scan's own files, all the disk has: in every folder the
+        // scan walks, nothing is in both and nothing in neither.
+        let (result, _) = scan_with_report(dir.clone());
+        for folder in ["", "src", "src/nested", "docs"] {
+            let at = if folder.is_empty() {
+                dir.clone()
+            } else {
+                dir.join(folder)
+            };
+            let mut on_disk: Vec<String> = std::fs::read_dir(&at)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|k| k.is_file()))
+                .map(|e| e.file_name().into_string().unwrap())
+                .filter(|name| name != ".DS_Store")
+                .collect();
+            on_disk.sort();
+            let mut told: Vec<String> = result
+                .files
+                .iter()
+                .filter(|f| f.abs.parent() == Some(at.as_path()))
+                .map(|f| f.abs.file_name().unwrap().to_string_lossy().into_owned())
+                .chain(
+                    left_out(&dir, folder)
+                        .entries
+                        .into_iter()
+                        .filter(|e| !e.is_dir)
+                        .map(|e| e.name),
+                )
+                .collect();
+            told.sort();
+            assert_eq!(told, on_disk, "in {folder:?}");
+        }
+
+        // No folder, a path out of the project, a folder reached through a
+        // link: nothing.
+        assert_eq!(left_out(&dir, "gone"), LeftOut::default());
+        assert_eq!(left_out(&dir, "../"), LeftOut::default());
+        assert_eq!(left_out(&dir, "/etc"), LeftOut::default());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("build"), dir.join("linked")).unwrap();
+            assert_eq!(left_out(&dir, "linked"), LeftOut::default());
+            // And a link is no row of the folder it is in.
+            assert!(
+                !names_left_out(&dir, "")
+                    .iter()
+                    .any(|n| n.starts_with("linked"))
+            );
+        }
+    }
+
+    /// A folder with more left out than [`LEFT_OUT_CAP`] is listed up to
+    /// it, its folders first, and the rest counted.
+    #[test]
+    fn a_folder_with_too_much_left_out_says_how_much_more() {
+        let scratch = TempDir::new("scan-left-out-cap");
+        let dir = repo(&scratch);
+        std::fs::write(dir.join(".gitignore"), "out/\n").unwrap();
+        std::fs::create_dir_all(dir.join("out/zz")).unwrap();
+        for i in 0..LEFT_OUT_CAP + 4 {
+            std::fs::write(dir.join(format!("out/f{i:05}")), "").unwrap();
+        }
+        let listed = left_out(&dir, "out");
+        assert_eq!(listed.entries.len(), LEFT_OUT_CAP);
+        assert_eq!(listed.omitted, 5);
+        assert!(listed.entries[0].is_dir && listed.entries[0].name == "zz");
+        assert_eq!(listed.entries[1].name, "f00000");
     }
 
     /// [`walk_lists`] says of a single path what the scan's own walk says of

@@ -1065,6 +1065,7 @@ impl App {
             Task::none()
         };
         self.proj.tracked_ignored = report.tracked_ignored.iter().cloned().collect();
+        self.left_out_after_tree();
         self.refresh_finder();
         // The file set changed, so imports that were unresolved (or
         // resolved to a since-moved file) may now resolve differently.
@@ -1177,6 +1178,7 @@ impl App {
         self.proj.file_languages = file_languages(&project.files);
         // Marked in the tree, as a local rescan marks them.
         self.proj.tracked_ignored = tracked_ignored.into_iter().collect();
+        self.left_out_after_tree();
         self.refresh_finder();
         if configs_changed {
             // The configs are settled before the re-resolve starts, so one
@@ -1252,6 +1254,7 @@ impl App {
                 }
                 Task::none()
             }
+            TreeAct::IgnoredFiles => self.update(Message::Window(WindowMsg::ToggleIgnoredFiles)),
         }
     }
 
@@ -1266,6 +1269,11 @@ impl App {
             return self.show_explanation(node);
         }
         if !self.proj.expanded.remove(&rel) {
+            // Opened: what it leaves out is read as it is now — no change
+            // is told of inside a build's or a package's folder.
+            if self.proj.left_out.listed.contains_key(&rel) {
+                self.proj.left_out.stale.insert(rel.clone());
+            }
             self.proj.expanded.insert(rel.clone());
         }
         // The keyboard rests where the pointer last pressed.
@@ -1585,6 +1593,7 @@ impl App {
                 ..
             } => self.on_tree_updated(seq, result, report),
             ProjectMsg::ToggleDir(rel) => self.on_toggle_dir(rel),
+            ProjectMsg::LeftOutRead { listings, .. } => self.on_left_out_read(listings),
             ProjectMsg::FolderFound(rel) => self.on_folder_found(rel),
             ProjectMsg::TreeMenuFor { rel, dir } => {
                 self.proj.tree_menu_for = Some((rel, dir));
@@ -1592,12 +1601,20 @@ impl App {
                 Task::none()
             }
             ProjectMsg::TreeMenuAt { x, y } => {
-                if let Some((rel, dir)) = self.proj.tree_menu_for.take() {
+                // No row said it was pressed — the room under the rows, a
+                // view with none: the view's own menu, of no row
+                // (`TreeMenu::rel` empty).
+                let on_row = self.proj.tree_menu_for.is_some();
+                if self.proj.project.is_some() {
+                    let (rel, dir) = self.proj.tree_menu_for.take().unwrap_or_default();
                     self.proj.context_menu = None;
-                    self.proj.tree_cursor = Some(rel.clone());
+                    if on_row {
+                        self.proj.tree_cursor = Some(rel.clone());
+                    }
                     // A file on this computer that the system would show, not
                     // run, may be opened in its own application.
-                    let opens = !dir
+                    let opens = on_row
+                        && !dir
                         && !self.connection.is_remote()
                         && self.proj.project.as_ref().is_some_and(|p| {
                             crate::app::content::opens_in_its_app(&crate::app::content::rel_abs(

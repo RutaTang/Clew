@@ -87,7 +87,7 @@ pub(crate) fn tab_name(tab: SidebarTab) -> &'static str {
         SidebarTab::Walk => tr!("Walkthroughs"),
         SidebarTab::Notes => tr!("Notes"),
         SidebarTab::Progress => tr!("Progress"),
-        SidebarTab::Problems => tr!("Problems"),
+        SidebarTab::Problems => tr!("Diagnosis"),
         SidebarTab::Docs => tr!("API Docs"),
         SidebarTab::History => tr!("History"),
         // A plugin's view is named by its plugin (`shown_face`).
@@ -1280,6 +1280,18 @@ fn ways<'a>(
         .into()
 }
 
+/// `shown`, of the Files view, with the view's right-click menu: a
+/// right-click anywhere in it opens a menu where the click was, in the
+/// window — a row's own (the row says which, by its `mouse_area`), or on no
+/// row the view's alone: under the rows, and where there are none. What the
+/// tree leaves out is shown from it, in a folder of nothing else too.
+fn with_tree_menu<'a>(shown: Element<'a, Message>) -> Element<'a, Message> {
+    super::RightPress::new(shown, |at| {
+        Message::Project(ProjectMsg::TreeMenuAt { x: at.x, y: at.y })
+    })
+    .into()
+}
+
 pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
     let Some(project) = &app.proj.project else {
         // Same centered empty-state pattern as the other tabs (Trail, Marks, …).
@@ -1315,8 +1327,14 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
     // blank, as if still loading.
     // In a line: the pane beside it says why, with the way to another
     // folder — the same words in both was noise.
-    if project.tree.dirs.is_empty() && project.tree.files.is_empty() {
-        return compact_empty_state(Glyph::Folder, tr!("Nothing Here to Read"));
+    // (With ignored files shown, the tree with them in it: a folder of
+    // nothing but what is left out has those rows.)
+    let tree = app.files_tree().unwrap_or(&project.tree);
+    if tree.dirs.is_empty() && tree.files.is_empty() {
+        return with_tree_menu(compact_empty_state(
+            Glyph::Folder,
+            tr!("Nothing Here to Read"),
+        ));
     }
     let mut rows: Vec<Element<'_, Message>> = Vec::new();
     let filter = app.file_filter.trim();
@@ -1324,11 +1342,11 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
     let cursor = app.tree_cursor_rel();
     let cursor = cursor.as_deref();
     if filter.is_empty() {
-        append_tree_rows(&mut rows, &project.tree, "", 0, app, cursor);
+        append_tree_rows(&mut rows, tree, "", 0, app, cursor);
     } else {
-        found_rows(&mut rows, project, filter, app, cursor);
+        found_rows(&mut rows, filter, app, cursor);
         if rows.is_empty() {
-            return empty_state(Glyph::Search, tr!("No Matches"), "", None);
+            return with_tree_menu(empty_state(Glyph::Search, tr!("No Matches"), "", None));
         }
     }
     let tree = scrollable(
@@ -1339,9 +1357,9 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
         )
         .padding(Padding {
             top: 0.0,
-            right: 10.0,
+            right: TREE_SIDE_PAD,
             bottom: 12.0,
-            left: 10.0,
+            left: TREE_SIDE_PAD,
         }),
     )
     .id(crate::ui::files_tree_id())
@@ -1354,11 +1372,7 @@ pub(crate) fn files_tab(app: &App) -> Element<'_, Message> {
     .direction(thin_scroll())
     .style(theme::overlay_scrollbar)
     .height(Fill);
-    // A right-click on a row opens its menu where the click was: the row
-    // says which (`mouse_area`), this says where, in the window.
-    let tree = super::RightPress::new(tree, |at| {
-        Message::Project(ProjectMsg::TreeMenuAt { x: at.x, y: at.y })
-    });
+    let tree = with_tree_menu(tree.into());
     // Something over the tree holding the keys takes them from it.
     let held_above =
         super::active_overlay(app).is_some_and(|o| o.holds_keys()) || app.tutorial.is_some();
@@ -1468,7 +1482,7 @@ pub(crate) fn tree_rows(app: &App) -> Vec<TreeRow> {
     };
     let filter = app.file_filter.trim();
     if !filter.is_empty() {
-        return files_found(project, filter)
+        return files_shown_found(app, filter)
             .into_iter()
             .map(|f| TreeRow {
                 dir: f.dir.is_some(),
@@ -1501,7 +1515,12 @@ pub(crate) fn tree_rows(app: &App) -> Vec<TreeRow> {
         }
     }
     let mut rows = Vec::new();
-    walk(&project.tree, "", &app.proj.expanded, &mut rows);
+    walk(
+        app.files_tree().unwrap_or(&project.tree),
+        "",
+        &app.proj.expanded,
+        &mut rows,
+    );
     rows
 }
 
@@ -1514,9 +1533,10 @@ pub(crate) fn tree_has_rows(app: &App) -> bool {
     };
     let filter = app.file_filter.trim();
     if filter.is_empty() {
-        !project.tree.dirs.is_empty() || !project.tree.files.is_empty()
+        let tree = app.files_tree().unwrap_or(&project.tree);
+        !tree.dirs.is_empty() || !tree.files.is_empty()
     } else {
-        !files_found(project, filter).is_empty()
+        !files_shown_found(app, filter).is_empty()
     }
 }
 
@@ -1580,6 +1600,41 @@ pub(crate) struct Found<'a> {
 /// Folders were not found at all: "src" listed the hundred files under it
 /// in the order they came, and the folder itself nowhere.
 pub(crate) fn files_found<'a>(project: &'a crate::Project, typed: &str) -> Vec<Found<'a>> {
+    found_among(
+        &project.tree,
+        project.files.iter().map(|file| file.rel.as_str()),
+        typed,
+    )
+}
+
+/// [`files_found`] of what the Files view shows: with ignored files shown
+/// ([`App::files_tree`]), the folders and files of them that are listed
+/// too — a `.env` in the tree is found by its name, as any row of it is.
+pub(crate) fn files_shown_found<'a>(app: &'a App, typed: &str) -> Vec<Found<'a>> {
+    let Some(project) = &app.proj.project else {
+        return Vec::new();
+    };
+    let Some(tree) = app.files_tree().filter(|_| app.show_ignored) else {
+        return files_found(project, typed);
+    };
+    found_among(
+        tree,
+        project
+            .files
+            .iter()
+            .map(|file| file.rel.as_str())
+            .chain(app.proj.left_out.files.iter().map(String::as_str)),
+        typed,
+    )
+}
+
+/// What a search of the folders of `tree` and of `files` lists
+/// ([`files_found`]).
+fn found_among<'a>(
+    tree: &'a DirNode,
+    files: impl Iterator<Item = &'a str>,
+    typed: &str,
+) -> Vec<Found<'a>> {
     let needle = typed.trim().to_lowercase();
     if needle.is_empty() {
         return Vec::new();
@@ -1619,14 +1674,14 @@ pub(crate) fn files_found<'a>(project: &'a crate::Project, typed: &str) -> Vec<F
         }
     }
     let mut found: [Vec<Found<'a>>; 4] = Default::default();
-    folders(&project.tree, "", &rank, &mut found);
+    folders(tree, "", &rank, &mut found);
     for ranked in &mut found {
         ranked.sort_by_key(|folder| folder.rel.matches('/').count());
     }
-    for file in project.files.iter() {
-        if let Some(at) = rank(&file.rel) {
+    for rel in files {
+        if let Some(at) = rank(rel) {
             found[at].push(Found {
-                rel: file.rel.as_str().into(),
+                rel: rel.into(),
                 dir: None,
             });
         }
@@ -1647,27 +1702,62 @@ fn menu_on(app: &App, rel: &str) -> bool {
 /// ([`ProjectMsg::FolderFound`]).
 fn found_rows<'a>(
     rows: &mut Vec<Element<'a, Message>>,
-    project: &'a crate::Project,
     typed: &str,
     app: &'a App,
     cursor: Option<&str>,
 ) {
-    for found in files_found(project, typed) {
+    // What a row's name and folder share: the row, less its icon, the mark
+    // at its end, the steps between the three, and the one from the name
+    // to the folder.
+    let room = (tree_row_room(app, TREE_ROW_PAD_END)
+        - TREE_ICON_W
+        - change_mark_room()
+        - 3.0 * TREE_ROW_STEP
+        - 1.0)
+        .max(0.0);
+    for found in files_shown_found(app, typed) {
         let rel: &str = &found.rel;
         let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        // The name whole while it can be, cut at its end past that; the
+        // folder what is left, its middle let go — as a file is named in
+        // the lists beside this one ([`file_named`]).
+        let name_shown = super::steady::elide_end(
+            &crate::highlight::in_order(name),
+            ts::BASE,
+            crate::fonts::UI,
+            room,
+        );
+        let left = room - super::steady::width_of(&name_shown, ts::BASE, crate::fonts::UI);
+        let folder_shown = match left >= 24.0 {
+            true => super::steady::cut_middle(&crate::highlight::in_order(folder), left, ts::SMALL),
+            false => String::new(),
+        };
         let is_current = found.dir.is_none() && app.active_viewer().is_some_and(|v| v.rel == rel);
+        // Not the project's (an ignored file, shown): dim, as in the tree.
+        let left_out = app.left_out_row(rel);
         let menu = Message::Project(ProjectMsg::TreeMenuFor {
             rel: rel.to_string(),
             dir: found.dir.is_some(),
         });
         let (icon, mark, press) = match found.dir {
             Some(node) => (
-                quiet_icon(Glyph::Folder, theme::fg_muted()),
+                quiet_icon(
+                    Glyph::Folder,
+                    if left_out {
+                        left_out_ink()
+                    } else {
+                        theme::fg_muted()
+                    },
+                ),
                 dir_change_mark(app, rel, node),
                 Message::Project(ProjectMsg::FolderFound(rel.to_string())),
             ),
             None => (
-                super::file_icon::file_icon(name, 14.0, theme::dim()),
+                if left_out {
+                    super::file_icon::file_icon_in(name, 14.0, left_out_ink())
+                } else {
+                    super::file_icon::file_icon(name, 14.0, theme::dim())
+                },
                 file_change_mark(app, rel),
                 Message::Editor(EditorMsg::OpenRel {
                     rel: rel.to_string(),
@@ -1680,22 +1770,30 @@ fn found_rows<'a>(
                 button(
                     row![
                         icon,
-                        text(crate::highlight::in_order(name).into_owned())
-                            .size(ts::BASE)
-                            .color(if is_current {
-                                theme::fg_bright()
-                            } else {
-                                theme::fg()
-                            })
-                            .wrapping(Wrapping::None),
-                        text(crate::highlight::in_order(folder).into_owned())
-                            .size(ts::SMALL)
-                            .color(theme::dim())
-                            .wrapping(Wrapping::None),
-                        space().width(Fill),
+                        container(
+                            row![
+                                text(name_shown)
+                                    .size(ts::BASE)
+                                    .color(if is_current {
+                                        theme::fg_bright()
+                                    } else if left_out {
+                                        left_out_ink()
+                                    } else {
+                                        theme::fg()
+                                    })
+                                    .wrapping(Wrapping::None),
+                                text(folder_shown)
+                                    .size(ts::SMALL)
+                                    .color(theme::dim())
+                                    .wrapping(Wrapping::None),
+                            ]
+                            .spacing(TREE_ROW_STEP)
+                            .align_y(iced::Center)
+                        )
+                        .width(Fill),
                         mark,
                     ]
-                    .spacing(6)
+                    .spacing(TREE_ROW_STEP)
                     // In the middle of the row's height, as the tree's rows
                     // are: left as tall as its words, it stood at the top
                     // of the row's ring and of its lit ground.
@@ -1708,7 +1806,7 @@ fn found_rows<'a>(
                 ))
                 .width(Fill)
                 .height(Length::Fixed(TREE_ROW_H))
-                .padding([0, 8])
+                .padding([0.0, TREE_ROW_PAD_END])
                 .on_press(super::heard::row(|| rel.to_string(), press)),
             )
             .on_right_press(menu)
@@ -1721,6 +1819,32 @@ fn found_rows<'a>(
 /// tree's fixed icon column.
 fn quiet_icon(glyph: Glyph, color: iced::Color) -> Element<'static, Message> {
     container(glyph::icon(glyph, color, 14.0)).width(14).into()
+}
+
+/// How far in from the sidebar's edges the Files view's rows are, and what
+/// a row keeps inside its own end.
+const TREE_SIDE_PAD: f32 = 10.0;
+const TREE_ROW_PAD_END: f32 = 8.0;
+/// The step between the parts of a row of the Files view.
+const TREE_ROW_STEP: f32 = 6.0;
+/// The columns before a row's name: the chevron's, and the icon's.
+const TREE_CHEVRON_W: f32 = 12.0;
+const TREE_ICON_W: f32 = 14.0;
+
+/// How wide a row of the Files view is inside its padding, `before` of it
+/// kept at its start (a tree row's indent, a found row's padding): what
+/// its parts are fitted into. Without it a long name ran on past the
+/// row's lit ground to the sidebar's edge, over the mark of a change at
+/// the row's end.
+fn tree_row_room(app: &App, before: f32) -> f32 {
+    (app.sidebar_width - 2.0 * TREE_SIDE_PAD - before - TREE_ROW_PAD_END).max(0.0)
+}
+
+/// What a row of the Files view keeps at its end for the mark of a change
+/// — a file's letter, a folder's dot — whether it has one or not: names
+/// cut to fit end on one edge.
+fn change_mark_room() -> f32 {
+    super::steady::width_of("M", ts::SMALL, crate::fonts::CODE).max(8.0)
 }
 
 /// Height of a row of the file tree, and the gap between rows.
@@ -1750,14 +1874,31 @@ pub(crate) fn append_tree_rows<'a>(
     let indent = 6.0 + depth as f32 * 14.0;
     let pad = Padding {
         top: 0.0,
-        right: 8.0,
+        right: TREE_ROW_PAD_END,
         bottom: 0.0,
         left: indent,
     };
+    // What a name has of its row: the row, less the chevron's column and
+    // the icon's, the mark at its end, and the steps between the four. A
+    // hair under, for a width rounded up.
+    let name_room = (tree_row_room(app, indent)
+        - TREE_CHEVRON_W
+        - TREE_ICON_W
+        - change_mark_room()
+        - 3.0 * TREE_ROW_STEP
+        - 1.0)
+        .max(0.0);
 
     for (name, child) in &node.dirs {
         let rel = join_rel(prefix, name);
         let expanded = app.proj.expanded.contains(&rel);
+        // A folder the project leaves out, shown because it is asked for:
+        // dim, and a row like any other — it opens, and is read then.
+        let ink = if app.left_out_row(&rel) {
+            left_out_ink()
+        } else {
+            theme::fg_muted()
+        };
         let content = row![
             container(glyph::icon(
                 if expanded {
@@ -1770,20 +1911,27 @@ pub(crate) fn append_tree_rows<'a>(
             ))
             .width(12)
             .align_x(iced::Center),
-            quiet_icon(Glyph::Folder, theme::fg_muted()),
-            // A name in the order it is spelled (`highlight::in_order`).
-            ts::set_in(
-                text(crate::highlight::in_order(name))
-                    .color(theme::fg_muted())
-                    .wrapping(Wrapping::None),
+            quiet_icon(Glyph::Folder, ink),
+            // A name in the order it is spelled (`highlight::in_order`),
+            // cut at its end where the row has no room for all of it: in
+            // a place that takes the row up to the mark at its end.
+            container(ts::set_in(
+                text(super::steady::elide_end(
+                    &crate::highlight::in_order(name),
+                    ts::BASE,
+                    crate::fonts::UI,
+                    name_room,
+                ))
+                .color(ink)
+                .wrapping(Wrapping::None),
                 TREE_ROW_H,
                 ts::INTER,
                 ts::BASE,
-            ),
-            space().width(Fill),
+            ))
+            .width(Fill),
             dir_change_mark(app, &rel, child),
         ]
-        .spacing(6)
+        .spacing(TREE_ROW_STEP)
         .height(Fill)
         .align_y(iced::Center);
         rows.push(
@@ -1815,50 +1963,83 @@ pub(crate) fn append_tree_rows<'a>(
     for name in &node.files {
         let rel = join_rel(prefix, name);
         let is_current = app.active_viewer().is_some_and(|v| v.rel == rel);
+        // A file the project leaves out, shown because it is asked for:
+        // dim — until it is the one being read, lit as any is.
+        let left_out = !is_current && app.left_out_row(&rel);
         // A file git tracks although the ignore rules would hide it: listed
         // (what the repository contains is never invisible), and said so.
-        let mark: Element<'_, Message> = if app.proj.tracked_ignored.contains(&rel) {
-            text(crate::i18n::lookup(TRACKED_IGNORED_MARK))
+        let tracked = app
+            .proj
+            .tracked_ignored
+            .contains(&rel)
+            .then(|| crate::i18n::lookup(TRACKED_IGNORED_MARK));
+        let font = if is_current {
+            crate::fonts::UI_MEDIUM
+        } else {
+            crate::fonts::UI
+        };
+        // The name whole while the row has room for it, cut at its end
+        // past that; what is said after it has what the name leaves.
+        let name_shown =
+            super::steady::elide_end(&crate::highlight::in_order(name), ts::BASE, font, name_room);
+        let after_name =
+            name_room - super::steady::width_of(&name_shown, ts::BASE, font) - TREE_ROW_STEP;
+        let mut named = row![ts::set_in(
+            text(name_shown)
+                .font(font)
+                .color(if is_current {
+                    theme::fg()
+                } else if left_out {
+                    left_out_ink()
+                } else {
+                    theme::fg_muted()
+                })
+                .wrapping(Wrapping::None),
+            TREE_ROW_H,
+            ts::INTER,
+            ts::BASE,
+        )]
+        .spacing(TREE_ROW_STEP)
+        .align_y(iced::Center);
+        // (Only where it is said: a part of no width still has its step.)
+        // Cut at its end too, where it does not all fit — whole then under
+        // the pointer — and left out where next to nothing of it would.
+        if let Some(said) = tracked.filter(|_| after_name >= 24.0) {
+            let shown = super::steady::elide_end(said, ts::CAPTION, crate::fonts::UI, after_name);
+            let cut = shown != said;
+            let mark: Element<'_, Message> = text(shown)
                 .size(ts::CAPTION)
                 .color(theme::dim())
                 .wrapping(Wrapping::None)
-                .into()
-        } else {
-            space().width(0).into()
-        };
+                .into();
+            named = named.push(if cut {
+                super::toolbar::tip_at(mark, said, None, iced::widget::tooltip::Position::Right)
+            } else {
+                mark
+            });
+        }
         let content = row![
-            space().width(12), // align names under the folders' chevron column
-            super::file_icon::file_icon(
-                name,
-                14.0,
-                if is_current {
-                    theme::fg()
-                } else {
-                    theme::dim()
-                }
-            ),
-            ts::set_in(
-                text(crate::highlight::in_order(name))
-                    .font(if is_current {
-                        crate::fonts::UI_MEDIUM
-                    } else {
-                        crate::fonts::UI
-                    })
-                    .color(if is_current {
+            space().width(TREE_CHEVRON_W), // align names under the folders' chevron column
+            if left_out {
+                super::file_icon::file_icon_in(name, 14.0, left_out_ink())
+            } else {
+                super::file_icon::file_icon(
+                    name,
+                    14.0,
+                    if is_current {
                         theme::fg()
                     } else {
-                        theme::fg_muted()
-                    })
-                    .wrapping(Wrapping::None),
-                TREE_ROW_H,
-                ts::INTER,
-                ts::BASE,
-            ),
-            mark,
-            space().width(Fill),
+                        theme::dim()
+                    },
+                )
+            },
+            // Cut at its end where the row has no room for all of it: in
+            // a place, with what is said after it, that takes the row up
+            // to the mark at its end.
+            container(named).width(Fill),
             file_change_mark(app, &rel),
         ]
-        .spacing(6)
+        .spacing(TREE_ROW_STEP)
         .height(Fill)
         .align_y(iced::Center);
         let style = theme::tree_row(
@@ -2954,6 +3135,12 @@ pub(crate) fn beside_search<'a>(
 /// The mark of what stands beside a view's search: a bin, and the arrow
 /// that takes the trail's place.
 const BESIDE_ICON: f32 = 14.0;
+
+/// The ink of a row the project leaves out, in the Files view: fainter
+/// than a row of the project's, its name and its mark alike.
+fn left_out_ink() -> iced::Color {
+    theme::with_alpha(theme::dim(), 0.62)
+}
 
 /// A lane of the trail: a fork's branches are each one in from it, as a
 /// walkthrough's are.

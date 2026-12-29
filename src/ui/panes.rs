@@ -76,12 +76,13 @@ pub(crate) fn pane_view(app: &App, pane: usize) -> Element<'_, Message> {
         // A folder with no file Clew reads: there is no tree to pick from,
         // so it is not "No File Open" that is the news here. Said as every
         // empty place is, with no button to another folder under it.
+        // (The tree as the Files view shows it: with what the project
+        // leaves out in it, there are rows to pick from.)
         (None, None)
-            if app
-                .proj
-                .project
-                .as_ref()
-                .is_some_and(|p| p.tree.dirs.is_empty() && p.tree.files.is_empty()) =>
+            if app.proj.project.as_ref().is_some_and(|p| {
+                let tree = app.files_tree().unwrap_or(&p.tree);
+                tree.dirs.is_empty() && tree.files.is_empty()
+            }) =>
         {
             mouse_area(empty_state(
                 Glyph::Folder,

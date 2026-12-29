@@ -191,11 +191,11 @@ async fn the_problems_view_says_when_there_are_none() {
     let mut none = told(&[]).await;
     none.show_left_sidebar = true;
     none.sidebar = SidebarTab::Problems;
-    assert!(shows(&mut sim_of(&none), "No Problems"));
+    assert!(shows(&mut sim_of(&none), "No Diagnosis"));
     // No server at all: nothing is known to be wrong.
     none.proj.link.lsp.clear();
     let _ = none.update(Message::Noop);
-    assert!(shows(&mut sim_of(&none), "No Problems"));
+    assert!(shows(&mut sim_of(&none), "No Diagnosis"));
     // One starting: not known yet.
     none.proj
         .link
@@ -204,7 +204,7 @@ async fn the_problems_view_says_when_there_are_none() {
     let _ = none.update(Message::Noop);
     {
         let mut sim = sim_of(&none);
-        assert!(!shows(&mut sim, "No Problems"), "said too soon");
+        assert!(!shows(&mut sim, "No Diagnosis"), "said too soon");
         assert!(shows(&mut sim, "This File"), "its head stays");
     }
     // No file open: none to be the list of.

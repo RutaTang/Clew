@@ -172,6 +172,7 @@ impl App {
             lean_math: Default::default(),
             formulas: Default::default(),
             show_minimap: view_pref(VIEW_MINIMAP, false),
+            show_ignored: view_pref(VIEW_IGNORED_FILES, false),
             data_forms: HashMap::new(),
             read_as_pages: HashSet::new(),
             show_inline_blame: view_pref(VIEW_BLAME, false),
@@ -900,6 +901,9 @@ impl App {
                     self.proj.git_status_stale = true;
                     self.proj.head_stale = true;
                     self.proj.repo_tip_stale = true;
+                    // And what a build or an install made meanwhile, among
+                    // the ignored files shown.
+                    self.left_out_all_stale();
                     // The History view on screen is read again: a branch or
                     // a tag deleted elsewhere moves no HEAD, and stayed.
                     if self.sidebar == SidebarTab::History && self.show_left_sidebar {
@@ -1197,12 +1201,10 @@ impl App {
             // row would — a file opened, a folder shown in the tree: typing
             // a file's name and pressing Enter did nothing.
             WindowMsg::FileFilterSubmitted => {
-                let first = self.proj.project.as_ref().and_then(|p| {
-                    crate::ui::files_found(p, &self.file_filter)
-                        .into_iter()
-                        .next()
-                        .map(|f| (f.dir.is_some(), f.rel.into_owned()))
-                });
+                let first = crate::ui::files_shown_found(self, &self.file_filter)
+                    .into_iter()
+                    .next()
+                    .map(|f| (f.dir.is_some(), f.rel.into_owned()));
                 match first {
                     Some((true, rel)) => Task::done(Message::Project(ProjectMsg::FolderFound(rel))),
                     Some((false, rel)) => {
@@ -1296,6 +1298,11 @@ impl App {
                 self.keep_view_pref(VIEW_MINIMAP, self.show_minimap);
                 Task::none()
             }
+            WindowMsg::ToggleIgnoredFiles => self.on_toggle_ignored_files(),
+            WindowMsg::IgnoredFilesAsked => {
+                let shown = self.on_sidebar_tab_picked(SidebarTab::Files);
+                Task::batch([shown, self.on_toggle_ignored_files()])
+            }
             WindowMsg::ToggleInlineBlame => {
                 self.show_inline_blame = !self.show_inline_blame;
                 self.keep_view_pref(VIEW_BLAME, self.show_inline_blame);
@@ -1344,6 +1351,8 @@ pub(crate) const VIEW_INLAY_HINTS: &str = "view_inlay_hints";
 pub(crate) const VIEW_SYNC_PDF: &str = "view_sync_pdf";
 pub(crate) const VIEW_LEAN_MATH: &str = "view_lean_math";
 pub(crate) const VIEW_MINIMAP: &str = "view_minimap";
+/// Whether the Files view shows ignored files ([`App::show_ignored`]).
+pub(crate) const VIEW_IGNORED_FILES: &str = "view_ignored_files";
 pub(crate) const VIEW_BLAME: &str = "view_inline_blame";
 pub(crate) const VIEW_INDENT_GUIDES: &str = "view_indent_guides";
 pub(crate) const VIEW_PEEK_ON_REST: &str = "view_peek_on_rest";
@@ -1404,6 +1413,7 @@ fn saved_code_size() -> f32 {
 pub(crate) struct Shared {
     pub font_size: f32,
     pub minimap: bool,
+    pub ignored_files: bool,
     pub inline_blame: bool,
     pub indent_guides: bool,
     pub peek_on_rest: bool,
@@ -1420,6 +1430,7 @@ impl App {
         Shared {
             font_size: self.font_size,
             minimap: self.show_minimap,
+            ignored_files: self.show_ignored,
             inline_blame: self.show_inline_blame,
             indent_guides: self.show_indent_guides,
             peek_on_rest: self.peek_on_rest,
@@ -1436,6 +1447,7 @@ impl App {
     pub(crate) fn join(&mut self, shared: Shared) {
         self.font_size = shared.font_size;
         self.show_minimap = shared.minimap;
+        self.show_ignored = shared.ignored_files;
         self.show_inline_blame = shared.inline_blame;
         self.show_indent_guides = shared.indent_guides;
         self.peek_on_rest = shared.peek_on_rest;
@@ -1462,6 +1474,10 @@ impl App {
             (
                 mine.minimap != shared.minimap,
                 Message::Window(WindowMsg::ToggleMinimap),
+            ),
+            (
+                mine.ignored_files != shared.ignored_files,
+                Message::Window(WindowMsg::ToggleIgnoredFiles),
             ),
             (
                 mine.inline_blame != shared.inline_blame,

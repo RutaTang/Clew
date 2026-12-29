@@ -605,12 +605,12 @@ pub(crate) fn statusbar(app: &App) -> Element<'_, Message> {
             .style(theme::icon_button(false))
             .padding([2, 8])
             .on_press(super::heard::said(
-                tr!("Problems"),
+                tr!("Diagnosis"),
                 Message::Reading(ReadingMsg::ProblemsShow),
             ));
             bar = bar.push(super::toolbar::tip_at(
                 counts,
-                tr!("Problems"),
+                tr!("Diagnosis"),
                 None,
                 tooltip::Position::Top,
             ));

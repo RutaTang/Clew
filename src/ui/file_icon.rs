@@ -250,6 +250,20 @@ pub(crate) fn file_icon<'a>(name: &str, size: f32, plain: Color) -> Element<'a, 
     container(body).center(Length::Fixed(size)).into()
 }
 
+/// [`file_icon`] in one ink, whatever the file's kind — its mark's shape
+/// without its colour, a lettered tile as the plain file: for a row drawn
+/// faint (a file the project leaves out, in the Files view), where a kind's
+/// own colour was the brightest thing on it.
+pub(crate) fn file_icon_in<'a>(name: &str, size: f32, ink: Color) -> Element<'a, Message> {
+    let glyph = match mark_of(name) {
+        FileMark::Glyph { glyph, .. } => glyph,
+        FileMark::Tile { .. } => Glyph::File,
+    };
+    container(framed(glyph, ink, size))
+        .center(Length::Fixed(size))
+        .into()
+}
+
 /// `glyph` framed to its own drawing, filling [`GLYPH_SHARE`] of `size`.
 fn framed<'a>(glyph: Glyph, color: Color, size: f32) -> Element<'a, Message> {
     let [x0, y0, x1, y1] = drawn(glyph);
