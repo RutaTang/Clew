@@ -793,3 +793,149 @@ fn time_travels_banner_sets_its_time_under_a_name_that_fills_the_line() {
         "on the name's line: {name:?} {time:?}"
     );
 }
+
+/// Every kind of file's icon beside its name, as a list draws it (14
+/// points) and twice as large, on the panel of the light theme and of the
+/// dark one: `ICONS_SHOT` names the folder the two pictures go to. Not a
+/// test: run by hand, to look at a logo beside the others.
+#[test]
+#[ignore = "by hand: every file icon drawn to pictures (ICONS_SHOT)"]
+fn by_hand_every_file_icon_drawn_to_pictures() {
+    use crate::theme;
+    use iced::advanced::renderer::{Headless, Style};
+    use iced::widget::{Column, Row};
+    let Some(dir) = std::env::var_os("ICONS_SHOT").map(std::path::PathBuf::from) else {
+        return;
+    };
+    crate::fonts::load();
+    std::fs::create_dir_all(&dir).unwrap();
+    let names = [
+        "lib.rs",
+        "main.py",
+        "notes.ipynb",
+        "app.ts",
+        "index.js",
+        "server.go",
+        "main.c",
+        "main.h",
+        "engine.cpp",
+        "engine.hpp",
+        "Main.java",
+        "App.kt",
+        "Shop.scala",
+        "build.groovy",
+        "Program.cs",
+        "Lib.fs",
+        "index.php",
+        "cart.rb",
+        "App.swift",
+        "View.m",
+        "main.zig",
+        "Proof.dfy",
+        "cart.blood",
+        "Token.sol",
+        "Proof.lean",
+        "paper.tex",
+        "refs.bib",
+        "paper.typ",
+        "Main.hs",
+        "shop.erl",
+        "cart.ex",
+        "schema.sql",
+        "init.lua",
+        "main.dart",
+        "plot.r",
+        "sim.jl",
+        "parser.ml",
+        "core.clj",
+        "Main.elm",
+        "tool.nim",
+        "cpu.v",
+        "script.pl",
+        "App.vue",
+        "App.svelte",
+        "page.astro",
+        "run.sh",
+        "build.ps1",
+        "run.bat",
+        "index.html",
+        "pom.xml",
+        "site.css",
+        "site.scss",
+        "site.less",
+        "guide.md",
+        "api.proto",
+        "schema.graphql",
+        "mod.wasm",
+        "data.json",
+        "Cargo.toml",
+        "Cargo.lock",
+        "data.csv",
+        "book.xlsx",
+        "paper.pdf",
+        "logo.png",
+        "README.md",
+        "Dockerfile",
+        ".gitignore",
+        "notes.txt",
+        "data.xyz",
+    ];
+    let was = crate::theme::is_light();
+    for light in [true, false] {
+        crate::theme::set_light(light);
+        const ACROSS: usize = 5;
+        let cell = |name: &'static str| -> Element<'_, Message> {
+            Row::new()
+                .push(crate::ui::file_icon::file_icon(name, 14.0, theme::dim()))
+                .push(crate::ui::file_icon::file_icon_in(
+                    name,
+                    14.0,
+                    theme::mix(theme::dim(), theme::bg_panel(), 0.45),
+                ))
+                .push(crate::ui::file_icon::file_icon(name, 28.0, theme::dim()))
+                .push(iced::widget::text(name).size(13).color(theme::fg()))
+                .spacing(8)
+                .align_y(iced::Alignment::Center)
+                .width(190)
+                .height(34)
+                .into()
+        };
+        let mut sheet = Column::new().padding(12);
+        for line in names.chunks(ACROSS) {
+            sheet = sheet.push(Row::with_children(line.iter().map(|name| cell(name))));
+        }
+        let size = Size::new(
+            24.0 + 190.0 * ACROSS as f32,
+            24.0 + 34.0 * names.len().div_ceil(ACROSS) as f32,
+        );
+        let mut renderer = renderer();
+        let sheet: Element<'_, Message> = sheet.into();
+        let mut ui = UserInterface::build(sheet, size, Cache::default(), &mut renderer);
+        let theme = crate::theme::app_theme();
+        let style = Style {
+            text_color: crate::theme::fg(),
+        };
+        // (An image is drawn from the frame after it was first asked for.)
+        for _ in 0..2 {
+            ui.draw(&mut renderer, &theme, &style, mouse::Cursor::Unavailable);
+        }
+        let scale = 2.0;
+        let px = Size::new((size.width * scale) as u32, (size.height * scale) as u32);
+        let rgba = renderer.screenshot(px, scale, crate::theme::bg_panel());
+        let to = dir.join(if light {
+            "icons-light.png"
+        } else {
+            "icons-dark.png"
+        });
+        iced_test::renderer::graphics::image::Buffer::from_raw(
+            px.width,
+            px.height,
+            iced_test::core::Bytes::from(rgba),
+        )
+        .expect("a picture the sheet's size")
+        .save(&to)
+        .expect("saved");
+        eprintln!("{}", to.display());
+    }
+    crate::theme::set_light(was);
+}

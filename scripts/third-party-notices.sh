@@ -66,7 +66,10 @@ cargo tree "${PACKAGES[@]}" "${TREE_ARGS[@]}" \
     echo "License: ${license:-(not declared)}"
     [[ -n "$repo" ]] && echo "Repository: $repo"
     found=0
-    if [[ -d "$VENDOR/$name" ]]; then
+    if [[ "$name" == "tree-sitter-blood" ]]; then
+      # No release to patch: the parser as its authors publish it.
+      echo "Built from the parser its authors publish, kept in vendor/$name"
+    elif [[ -d "$VENDOR/$name" ]]; then
       echo "Built from clew's patched copy of the release (vendor/$name)"
     fi
     for dir in "$VENDOR/$name" "$REGISTRY"/*/"$name-$version"; do

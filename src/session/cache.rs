@@ -318,10 +318,12 @@ use crate::incremental::Version;
 ///     symbol, no longer two; each binding of a statement of several has its
 ///     own line, and symbols that begin on one line are in the order they
 ///     are written in.
+/// 116: Blood's files: their outline, calls, namespaces and places, which
+///     an index kept by a Clew that did not read the language has none of.
 ///
 /// (`graph::index`'s `what_is_kept_changes_with_its_version` fails where what
 /// is kept of a file has changed and this has not.)
-pub(crate) const CACHE_VERSION: u32 = 115;
+pub(crate) const CACHE_VERSION: u32 = 116;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

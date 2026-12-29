@@ -34,6 +34,7 @@ pub fn handles(lang: &str) -> bool {
             | "solidity"
             | "lua"
             | "swift"
+            | "blood"
             | "c"
             | "cpp"
     )
@@ -63,6 +64,7 @@ pub fn tests(lang: &str, rel: &str, source: &str) -> Vec<Runnable> {
         ),
         "ruby" => minitest_tests(&lines),
         "zig" => zig_tests(&lines),
+        "blood" => blood_tests(&lines),
         "dafny" => dafny_tests(&lines),
         "solidity" => crate::solidity::tests(rel, source),
         // busted's spec files (`describe`, `it`), else LuaUnit's tests.
@@ -269,6 +271,10 @@ pub fn main_line(lang: &str, lines: &[&str]) -> Option<usize> {
                 .any(|p| t.starts_with(p))
         }),
         "zig" => at(&|l, t| top(l) && t.starts_with("pub fn main(")),
+        // Each `pub fn main()` is a program.
+        "blood" => {
+            at(&|l, t| top(l) && (t.starts_with("pub fn main(") || t.starts_with("fn main(")))
+        }
         // The type marked `@main`: its attribute's line, where its
         // declaration starts.
         "swift" => at(&|_, t| t == "@main" || t.starts_with("@main ") || t.starts_with("@main\t")),
@@ -676,6 +682,63 @@ fn zig_tests(lines: &[&str]) -> Vec<Runnable> {
         out.push(test(name, i, end, Vec::new()));
     }
     out
+}
+
+/// Blood: `test "name" {` and a property's `prop "name" (…) {`, past what
+/// may stand before either on its line (`pub`, `@tag("slow")`).
+fn blood_tests(lines: &[&str]) -> Vec<Runnable> {
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let mut rest = line.trim_start();
+        loop {
+            let before = rest;
+            for word in ["pub ", "priv "] {
+                rest = rest.strip_prefix(word).map_or(rest, str::trim_start);
+            }
+            // (An attribute: its name, and its arguments where it has any.)
+            rest = crate::blood::past_attributes(rest);
+            if rest == before {
+                break;
+            }
+        }
+        let Some(title) = ["test ", "prop "]
+            .iter()
+            .find_map(|word| rest.strip_prefix(word))
+            .and_then(crate::blood::test_title)
+        else {
+            continue;
+        };
+        if title.is_empty() {
+            continue;
+        }
+        let end = span_from(lines, i);
+        out.push(test(title, i, end, Vec::new()));
+    }
+    out
+}
+
+/// The folder a Blood file's commands are run in, and the file as it is
+/// named from there: the nearest folder above it that holds a
+/// `workspace.blood`, else the nearest with a `package.blood` — where
+/// `blood` itself looks — else the file's own.
+fn blood_target(root: &Path, file: &Path) -> (String, PathBuf) {
+    let dir = above(root, file, &["workspace.blood"])
+        .or_else(|| above(root, file, &["package.blood"]))
+        .unwrap_or_else(|| file.parent().unwrap_or(root).to_path_buf());
+    let target = file.strip_prefix(&dir).unwrap_or(file);
+    (target.to_string_lossy().into_owned(), dir)
+}
+
+/// The program a Blood file's `main` is, as `blood run` names it: its
+/// namespace's path and `main` (`shop.tools.main`). `None` for a file with
+/// no `main`, or one outside every namespace — a script, run as its file.
+fn blood_entry(lines: &[&str]) -> Option<String> {
+    let at = main_line("blood", lines)?;
+    lines[..at - 1]
+        .iter()
+        .rev()
+        .find_map(|l| l.strip_prefix("namespace "))
+        .map(|path| format!("{}.main", path.trim().trim_end_matches(';').trim()))
 }
 
 /// The method a Dafny line declares: its name, and what stands between
@@ -1272,6 +1335,17 @@ pub fn test_command(
             }
             let dir = file.parent().unwrap_or(root);
             Ok(command(tool("zig")?, args, dir))
+        }
+        // `blood test`, of the file, from its workspace or package — with
+        // the one test by its title, whole.
+        "blood" => {
+            let (target, dir) = blood_target(root, file);
+            let mut args = vec!["test".to_string()];
+            if !whole_file {
+                args.extend(["--exact".into(), "-k".into(), runnable.name.clone()]);
+            }
+            args.push(target);
+            Ok(command(tool("blood")?, args, &dir))
         }
         // `dafny test`, of the file — or of its project, where a
         // `dfyconfig.toml` above it says which files and options make
@@ -2667,7 +2741,16 @@ pub fn test_end(lang: &str, said: &str) -> Option<i64> {
 pub fn handles_main(lang: &str) -> bool {
     matches!(
         lang,
-        "kotlin" | "scala" | "elixir" | "csharp" | "zig" | "bash" | "dafny" | "lua" | "swift"
+        "kotlin"
+            | "scala"
+            | "elixir"
+            | "csharp"
+            | "zig"
+            | "bash"
+            | "dafny"
+            | "lua"
+            | "swift"
+            | "blood"
     ) || crate::typeset::compiles(lang)
 }
 
@@ -3181,6 +3264,23 @@ pub fn main_command_given(
                 ))
             }
         },
+        // `blood run`, of the file's own `main` by its namespace's path
+        // (`shop.tools.main`), from its workspace or package — a file
+        // outside every namespace is a script, run as its file.
+        "blood" => {
+            let source = std::fs::read_to_string(file).unwrap_or_default();
+            let lines: Vec<&str> = source.lines().collect();
+            if main_line("blood", &lines).is_none() {
+                return Err(no_main(file));
+            }
+            let (target, dir) = blood_target(root, file);
+            let entry = blood_entry(&lines).unwrap_or(target);
+            Ok(command(
+                tool("blood")?,
+                after(vec!["run".into(), entry], Some("--")),
+                &dir,
+            ))
+        }
         // `dafny run`, of the file with a `Main` — or of its project,
         // where a `dfyconfig.toml` above it makes one.
         "dafny" => {
@@ -4859,6 +4959,119 @@ mod tests {
             (
                 vec!["test".to_string(), "dfyconfig.toml".into()],
                 root.join("proj")
+            )
+        );
+    }
+
+    /// Blood's tests are its `test` and `prop` blocks, each by its title,
+    /// whatever stands before it on its line. `blood test` runs one by its
+    /// title whole, a file's by its path, from the nearest workspace above
+    /// it or else its package; `blood run` its `main` by its namespace's
+    /// path. It has no debugger.
+    #[cfg(unix)]
+    #[test]
+    fn blood_runs_and_tests_by_its_own_tool() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = include_str!("../tests/fixtures/langs/a.blood");
+        let found = tests("blood", "a.blood", fixture);
+        let got: Vec<(RunnableKind, &str, usize)> = found
+            .iter()
+            .map(|r| (r.kind, r.name.as_str(), r.line))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (RunnableKind::Tests, "", 1),
+                (RunnableKind::Test, "a line costs its quantity", 62),
+                (RunnableKind::Main, "main", 56),
+            ]
+        );
+        let other = "namespace a.b\n@tag(\"slow\") test \"one\" { }\npub prop \"two\" (seed: u64) where seed > 0 {\n}\nlet test = \"three\"\n";
+        let titles: Vec<String> = tests("blood", "b.blood", other)
+            .into_iter()
+            .filter(|r| r.kind == RunnableKind::Test)
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(titles, ["one", "two"]);
+        // A title is what Blood reads of it, which `-k` is given: its
+        // escapes decoded, `$$` a dollar; past an attribute named through
+        // a path, with a bracket in what it is given.
+        let escaped = "namespace a.b\ntest \"remove_all(\\\"link/\\\") costs $$5\" { }\n@std.Tag(kind: \"a)b\") test \"\\\\p{Is} and a\\ttab\" { }\n";
+        let titles: Vec<String> = tests("blood", "b.blood", escaped)
+            .into_iter()
+            .filter(|r| r.kind == RunnableKind::Test)
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(
+            titles,
+            ["remove_all(\"link/\") costs $5", "\\p{Is} and a\ttab"]
+        );
+
+        let tmp = crate::testutil::TempDir::new("langtests-blood");
+        let root = tmp.path().to_path_buf();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let blood = write("bin/blood", "#!/bin/sh\n");
+        std::fs::set_permissions(&blood, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let search = root.join("bin");
+        let search = search.as_os_str();
+        write("shop/package.blood", "Package { name: \"shop\" }\n");
+        let file = write("shop/src/cart.blood", fixture);
+        let one = test_command(&root, &file, "blood", fixture, &found[1], search).unwrap();
+        assert_eq!(one.program, blood);
+        assert_eq!(
+            one.args,
+            [
+                "test",
+                "--exact",
+                "-k",
+                "a line costs its quantity",
+                "src/cart.blood"
+            ]
+        );
+        assert_eq!(one.cwd, root.join("shop"));
+        let all = test_command(&root, &file, "blood", fixture, &found[0], search).unwrap();
+        assert_eq!(all.args, ["test", "src/cart.blood"]);
+        assert!(handles_main("blood") && main_debugger(&root, &file, "blood").is_none());
+        let run = main_command(&root, &file, "blood", search).unwrap();
+        assert_eq!(
+            (run.args, run.cwd),
+            (
+                vec!["run".to_string(), "shop.cart.main".into()],
+                root.join("shop")
+            )
+        );
+        let given = ["--fast".to_string()];
+        let run = main_command_given(&root, &file, "blood", search, &given, None).unwrap();
+        assert_eq!(run.args, ["run", "shop.cart.main", "--", "--fast"]);
+        // A workspace above the package is where its commands run.
+        write("workspace.blood", "Workspace { members: [\"shop\"] }\n");
+        let one = test_command(&root, &file, "blood", fixture, &found[0], search).unwrap();
+        assert_eq!(
+            (one.args, one.cwd),
+            (
+                vec!["test".to_string(), "shop/src/cart.blood".into()],
+                root.clone()
+            )
+        );
+        // A file with no `main` is no program; one outside every namespace
+        // is a script, run as its file.
+        let lib = write(
+            "shop/src/lib.blood",
+            "namespace shop\npub fn twice(n: u64) -> u64 { n + n }\n",
+        );
+        assert!(main_command(&root, &lib, "blood", search).is_err());
+        let script = write("tools/go.blood", "pub fn main() -> u8 { 0 }\n");
+        let run = main_command(&root, &script, "blood", search).unwrap();
+        assert_eq!(
+            (run.args, run.cwd),
+            (
+                vec!["run".to_string(), "tools/go.blood".into()],
+                root.clone()
             )
         );
     }

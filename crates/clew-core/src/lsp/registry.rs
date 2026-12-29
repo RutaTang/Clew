@@ -702,6 +702,16 @@ pub static SERVERS: &[ServerSpec] = &[
         source: Source::Toolchain { binary: "dafny" },
     },
     ServerSpec {
+        name: "blood",
+        version: "toolchain",
+        languages: &["blood"],
+        args: &["lsp"],
+        // (It checks the project's code and runs none of it.)
+        runs_project_code: None,
+        // Blood's own language server, a command of the `blood` program.
+        source: Source::Toolchain { binary: "blood" },
+    },
+    ServerSpec {
         name: "lua-language-server",
         version: "toolchain",
         languages: &["lua"],

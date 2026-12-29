@@ -2432,6 +2432,125 @@ end
     );
 }
 
+/// (Checked, and its test run, by Blood 0.0.26 as it stands.)
+#[test]
+fn every_graph_of_a_blood_project() {
+    let drawn = drawn(
+        "everylang-blood",
+        &[
+            (
+                "package.blood",
+                r#"Package {
+    name: "shop"
+    src: "src"
+    entry: "shop.main"
+}
+"#,
+            ),
+            (
+                "src/main.blood",
+                r#"namespace shop
+
+pub fn run() -> u64 {
+    let order = shop.model.Order.new()
+    shop.pricing.total_of(order)
+}
+
+/// A namespace under this one, by the name after it.
+pub fn limits() -> u64 { model.limit() + pricing.Fee.flat() }
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let total = run()
+    std.sys.Stdio.eprintln("$total")
+    0
+}
+
+test "an order costs its lines and tax" {
+    assert run() == 4
+}
+"#,
+            ),
+            (
+                "src/pricing.blood",
+                r#"namespace shop.pricing
+
+priv fn with_tax(amount: u64) -> u64 { shop.rounding.even(amount + amount / 10) }
+
+/// To the even number at or under `n`: of another namespace by its name.
+pub fn shop.rounding.even(n: u64) -> u64 { n - n % 2 }
+
+pub fn total_of(order: shop.model.Order) -> u64 { with_tax(order.price()) }
+
+pub struct Fee { n: u64 }
+
+pub fn Fee.flat() -> u64 { 1 }
+"#,
+            ),
+            (
+                "src/model.blood",
+                r#"namespace shop.model
+
+/// What has a price.
+pub trait Priced {
+    fn price(p: Self) -> u64;
+}
+
+pub struct Line { cost: u64 }
+
+pub struct Order { lines: Vec<Line>, tax: u64 }
+
+pub fn Order.new() -> Order { Order { lines: [Line { cost: 3 }], tax: 2 } }
+
+impl Priced for Order {
+    fn price(p: Self) -> u64 { sum(p.lines) + p.tax }
+}
+
+priv fn sum(lines: Vec<Line>) -> u64 {
+    let total = 0u64
+    for l in lines { total = total + l.cost }
+    total
+}
+
+pub fn limit() -> u64 { 9 }
+"#,
+            ),
+        ],
+    );
+    // (`model` and `pricing`, named from `shop`, are its own: no packages.)
+    let outside: Vec<&str> = drawn.external.iter().map(String::as_str).collect();
+    assert_eq!(outside, ["std"], "{}", drawn.said());
+    drawn.has(
+        &[
+            "main -> run",
+            // A namespace under the caller's, by the name after it.
+            "limits -> limit",
+            "limits -> flat",
+            "an order costs its lines and tax -> run",
+            "run -> new",
+            "run -> total_of",
+            "total_of -> with_tax",
+            "total_of -> price",
+            "price -> sum",
+            // A function put in another namespace by its name.
+            "with_tax -> even",
+        ],
+        &[
+            "src/main.blood -> namespace shop.model",
+            "src/main.blood -> namespace shop.pricing",
+            "src/pricing.blood -> namespace shop.model",
+        ],
+        &["Order extends Priced", "Order uses Line"],
+        // A file's own namespace is no dependency of it — the one a
+        // function's name puts it in neither — nor is a value's member a
+        // namespace.
+        &[
+            "src/main.blood -> namespace shop",
+            "src/model.blood -> namespace shop.model",
+            "src/pricing.blood -> namespace shop.rounding",
+        ],
+    );
+}
+
 /// (Verified and run by Dafny 4.11 as it stands.)
 #[test]
 fn every_graph_of_a_dafny_project() {

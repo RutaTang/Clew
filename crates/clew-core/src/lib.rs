@@ -79,6 +79,7 @@ impl Drop for EnvLock {
 pub mod acp;
 pub mod acronyms;
 pub mod apidoc;
+pub mod blood;
 pub mod buildfacts;
 pub mod cargorun;
 pub mod cmacro;

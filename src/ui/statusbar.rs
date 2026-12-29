@@ -12,7 +12,8 @@ pub(crate) fn short_kind(kind: &str) -> &'static str {
         "union" => "union",
         "trait" => "trait",
         "interface" => "iface",
-        "implementation" => "impl",
+        // (The outline's own word for one: `impl`, a Swift `extension`.)
+        "implementation" | "impl" => "impl",
         "module" => "mod",
         "macro" => "macro",
         "constant" => "const",

@@ -190,7 +190,7 @@ pub fn block_word<'a>(lang: &str, kind: &'a str) -> &'a str {
         ("impl", "swift" | "dart" | "kotlin" | "scala") => "extension",
         ("impl", _) => "implementation",
         ("module", "solidity") => "library",
-        ("module", "csharp" | "php" | "cpp" | "typescript" | "tsx") => "namespace",
+        ("module", "csharp" | "php" | "cpp" | "typescript" | "tsx" | "blood") => "namespace",
         ("static", _) => "constant",
         _ => kind,
     }
@@ -1587,6 +1587,32 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
         let name: std::borrow::Cow<str> = match lang {
             Lang::Lean => lean_name(def, source).unwrap_or(name).into(),
             Lang::Sql => crate::apidoc::unquote_sql(name).into(),
+            // (A namespace by its whole path: its pattern names the first
+            // part of it.)
+            Lang::Blood if def.kind() == "namespace_item" => {
+                crate::blood::namespace_name(def, source).into()
+            }
+            // (And an `impl` by what it gives to what.)
+            Lang::Blood if def.kind() == "impl_item" => {
+                match crate::blood::impl_name(def, source) {
+                    Some(name) => name.into(),
+                    None => continue,
+                }
+            }
+            // (A test by its title as Blood reads it, escapes and all.)
+            Lang::Blood if def.kind() == "test_item" => match crate::blood::test_title(name) {
+                Some(title) if !title.is_empty() => title.into(),
+                _ => continue,
+            },
+            // (What a path names, `struct std.rand.Rng`, by the path's
+            // last word: its pattern names the first.)
+            Lang::Blood => match crate::blood::last_name(def, source) {
+                Some((last, at)) => {
+                    name_at = at;
+                    last.into()
+                }
+                None => name.into(),
+            },
             Lang::Css | Lang::Scss | Lang::Less => stylesheet_name(kind, name).into(),
             // (What its pattern names is the tag.)
             Lang::Html if kind == "section" => {
@@ -1665,7 +1691,12 @@ fn located_in_tree(tree: &Tree, source: &str, lang: Lang) -> Vec<Located> {
         {
             continue;
         }
-        let line = def.start_position().row + 1;
+        // (A Blood declaration holds its attributes: it is at the line
+        // its own words begin on, after them.)
+        let line = match lang {
+            Lang::Blood => crate::blood::declared_line(def),
+            _ => def.start_position().row + 1,
+        };
         let (decl_line, body) = shape_of(def, lang);
         let (declaration, signature_end, declaration_line) = declaration_bytes(def, lang, source);
         // The whole definition's last line. For C/C++ the tag is the
@@ -2666,6 +2697,11 @@ fn shape_of(def: Node, lang: Lang) -> (usize, Option<(usize, usize)>) {
         },
         Lang::Python | Lang::JavaScript | Lang::Sql | Lang::Lean => (first(def), whole),
         Lang::Ruby | Lang::Erlang | Lang::Haskell | Lang::Zig | Lang::Lua => (first(def), whole),
+        // A trait's or a service's function may be its signature alone.
+        Lang::Blood => match def.kind() {
+            "fn_item" if def.child_by_field_name("body").is_none() => (first(def), None),
+            _ => (first(def), whole),
+        },
         // An interface's or an abstract class's function has no body.
         Lang::Kotlin => match def.kind() {
             "function_declaration" if !has_child(def, "function_body") => (first(def), None),
@@ -2736,7 +2772,10 @@ fn owner_of(def: Node, source: &str, lang: Lang) -> Owner {
             break;
         };
         node = parent;
-        if is_scope(parent.kind()) {
+        // (Blood's types, and what holds functions there, keep their
+        // members between their own braces with no body node around
+        // them — under names that are Rust's for other things.)
+        if is_scope(parent.kind()) || (lang == Lang::Blood && crate::blood::holds(parent.kind())) {
             scope = Some(parent);
             break;
         }
@@ -2748,6 +2787,8 @@ fn owner_of(def: Node, source: &str, lang: Lang) -> Owner {
             Lang::Cpp => cpp_member_of(def, scope, source),
             // `function Cart:add` is `Cart`'s, written apart from it.
             Lang::Lua => crate::lua::member_of(def, source),
+            // As `fn Line.total` is `Line`'s.
+            Lang::Blood => crate::blood::member_of(def, source),
             _ => None,
         },
     }
@@ -2892,6 +2933,7 @@ fn container_of(def: Node, lang: Lang) -> Option<Container> {
         | Lang::Scala
         | Lang::Elixir
         | Lang::Dafny
+        | Lang::Blood
         | Lang::Solidity
         | Lang::Lua
         | Lang::Swift
@@ -3646,7 +3688,7 @@ impl<'a> EntryPoints<'a> {
                 kind: None,
             },
             // A `test "name" { … }` block is a test by its keyword.
-            Lang::Zig => Marks {
+            Lang::Zig | Lang::Blood => Marks {
                 test: false,
                 kind: None,
             },
@@ -4151,6 +4193,7 @@ impl<'a> EntryPoints<'a> {
             | Lang::Sql
             | Lang::Lean
             | Lang::Elixir
+            | Lang::Blood
             | Lang::Lua => {}
             // A Dafny program starts at `Main`.
             Lang::Dafny => {
@@ -4938,6 +4981,7 @@ mod entry_tests {
             "java",
             "javascript",
             "zig",
+            "blood",
         ] {
             assert_eq!(
                 kind_of("main() {}\n", 1, "main", lang),
@@ -7739,6 +7783,15 @@ mod test_block_outline_tests {
                 "zig",
                 "test \"adds\" {\n    x();\n}\ntest add {\n    y();\n}\n",
                 vec![row(1, 3, "test", "adds"), row(4, 6, "test", "add")],
+            ),
+            // Blood's, and a property's (`prop`), by their titles.
+            (
+                "blood",
+                "namespace a\n\ntest \"adds\" {\n    assert 1 + 1 == 2\n}\n\nprop \"sums either way\" (x: u64, y: u64) {\n    assert x + y == y + x\n}\n",
+                vec![
+                    row(3, 5, "test", "adds"),
+                    row(7, 9, "test", "sums either way"),
+                ],
             ),
             (
                 "cpp",

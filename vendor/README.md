@@ -4,7 +4,8 @@ Third-party crates clew builds from this directory instead of crates.io,
 through `[patch.crates-io]` in the root `Cargo.toml`. Each is the published
 release, cut down to what a build needs (its `Cargo.toml` without the test and
 bench targets, its `src/` and its license files), plus a fix of clew's. Each
-fix is marked `clew patch` in the source.
+fix is marked `clew patch` in the source. One has no release on crates.io and
+is a dependency by its path instead: tree-sitter-blood, below.
 
 ## cosmic-text 0.15.0
 
@@ -278,6 +279,29 @@ release calls) were capped while it came from crates.io. The release
 ships no license file; its manifest declares MIT, and `LICENSE` is iced's.
 When iced lets an application ask for this, ask for it there and delete
 this copy and the patch entry.
+
+## tree-sitter-blood (anomalyco/tree-sitter-blood at 5386830)
+
+The grammar of Blood (<https://blood-lang.org>), which has no release on
+crates.io: the parser its authors generate from the grammar in the language's
+own repository and publish for editors, at commit
+`53868306130cb4039580b2d12bf9d57684f93ab8` (22 December 2026). `src/parser.c`,
+`src/scanner.c`, `src/tree_sitter/` and the two queries are that commit's
+files, byte for byte, and `LICENSE` is its MIT license. The manifest, the
+build script and `src/lib.rs` are clew's: they expose the grammar as a
+`tree_sitter_language::LanguageFn`, as every other grammar crate does, and
+compile the parser as the Lean one's is compiled. `clew-core` depends on it by
+its path. Clew lays its own highlight patterns over the grammar's
+(`clew_core::blood`), and writes its own outline query: the published one
+names captures as another editor does.
+
+The language is younger than its grammar: code written since may use a form
+this parser does not know, which it reads as an error and goes on after (2% of
+the files of the language's own repository on 29 December 2026, a `let assert`
+among them). To take a newer parser, copy the same files from a later commit
+of that repository and write the commit here and in `Cargo.toml`. When the
+grammar is released on crates.io with a binding for `tree-sitter-language`,
+depend on that and delete this copy.
 
 ## tree-sitter-lean4 0.3.0
 

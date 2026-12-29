@@ -712,6 +712,7 @@ fn user_tool_dirs(home: Option<&Path>, var: &dyn Fn(&str) -> Option<OsString>) -
         home.map(|h| h.join(".fnm/aliases/default/bin")),
         at("BUN_INSTALL", ".bun").map(|d| d.join("bin")),
         at("DENO_INSTALL", ".deno").map(|d| d.join("bin")),
+        at("BLOOD_HOME", ".blood").map(|d| d.join("bin")),
     ]
     .into_iter()
     .flatten()
@@ -1107,6 +1108,7 @@ mod tests {
                 "/home/me/.fnm/aliases/default/bin",
                 "/home/me/.bun/bin",
                 "/home/me/.deno/bin",
+                "/home/me/.blood/bin",
             ]
             .map(PathBuf::from)
         );

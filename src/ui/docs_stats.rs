@@ -182,6 +182,7 @@ pub(crate) fn module_label(rel: &str) -> String {
         Some("scala") | Some("sc") => "scala",
         Some("ex") | Some("exs") => "elixir",
         Some("dfy") => "dafny",
+        Some("blood") => "blood",
         Some("sol") => "solidity",
         Some("lua") => "lua",
         Some("swift") => "swift",
@@ -230,7 +231,8 @@ pub(crate) fn module_label(rel: &str) -> String {
     }
     // Go's unit is the package = the directory; Swift's a target's
     // folder (`Sources/Shop`), named without SwiftPM's `Sources`.
-    if matches!(lang, "go" | "swift") && !segs.is_empty() {
+    // (A Blood folder's files are one package's, of its namespaces.)
+    if matches!(lang, "go" | "swift" | "blood") && !segs.is_empty() {
         segs.pop();
     }
     if lang == "swift" && segs.len() > 1 && matches!(segs[0], "Sources" | "Source") {

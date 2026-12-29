@@ -350,6 +350,9 @@ fn has_overloading(lang: Lang) -> bool {
         Lang::Php | Lang::Ruby | Lang::Erlang | Lang::Haskell | Lang::Elixir => false,
         // One name, one declaration: Dafny has no overloading.
         Lang::Dafny => false,
+        // Nor has Blood: a type's `new` and another's are named through
+        // their types.
+        Lang::Blood => false,
         // `f(uint)` and `f(address)` are two functions of one contract.
         Lang::Solidity => true,
         // A second `function f` replaces the first.
@@ -463,7 +466,7 @@ impl DocStyle {
             // Dart dartdoc uses `///` line comments (same shape as Rust `///`);
             // the `@`-annotation skip in `above_doc` already handles `@override`
             // etc. sitting between the doc and the declaration.
-            Lang::Rust | Lang::Dart | Lang::CSharp | Lang::Zig => DocStyle::RustLike,
+            Lang::Rust | Lang::Dart | Lang::CSharp | Lang::Zig | Lang::Blood => DocStyle::RustLike,
             Lang::Php => DocStyle::Block(&C_BLOCK),
             Lang::Ruby => DocStyle::Hash,
             Lang::Erlang => DocStyle::Percent,
@@ -1463,7 +1466,9 @@ fn clean_doc_text(s: &str, lang: Lang) -> String {
         Lang::Scala => scaladoc_markdown(s),
         // KDoc and Elixir's docs are Markdown; Dafny's are plain text its
         // own tools read as Markdown.
-        Lang::Ruby | Lang::Haskell | Lang::Kotlin | Lang::Elixir | Lang::Dafny => s.to_string(),
+        Lang::Ruby | Lang::Haskell | Lang::Kotlin | Lang::Elixir | Lang::Dafny | Lang::Blood => {
+            s.to_string()
+        }
         Lang::Solidity => crate::solidity::natspec_markdown(s),
         // LDoc's and LuaLS's tags, read as JSDoc's ([`crate::lua::doc_above`]).
         Lang::Lua => jsdoc_markdown(s, "lua"),

@@ -338,6 +338,12 @@ fn risks(lang: Lang) -> &'static [(&'static str, Risk)] {
             ("!= tx.origin", Risk::TxOrigin),
         ],
         Lang::Lua => crate::lua::RISKS,
+        // What lets raw pointers be read and written, and arithmetic that
+        // wraps where it would trap.
+        Lang::Blood => &[
+            ("std.Unsafe", Risk::Unsafe),
+            ("@overflow(wrap)", Risk::Unchecked),
+        ],
         // A Typst function's: what stops the compiler, and text run as code.
         Lang::Typst => &[("panic(", Risk::Panic), ("eval(", Risk::Eval)],
         // `x!`, `try!` and `as!` trap where the value is not there; the
@@ -466,6 +472,10 @@ pub fn is_test_path(rel: &str) -> bool {
         // suite.
         || rel.split('/').any(|part| part.ends_with(".Tests") || part.ends_with(".UnitTests"))
         || name.ends_with("_SUITE.erl")
+        // Blood's tests beside the code they are of.
+        || name.ends_with("_tests.blood")
+        || name.ends_with("_spec.blood")
+        || name == "tests.blood"
 }
 
 /// Whether a path is of code brought in from elsewhere — a vendored
@@ -922,6 +932,14 @@ fn measure(node: Node, source: &str, lang: Lang) -> Measured {
         if n > 0 {
             counts.push((Risk::Eval, n));
         }
+    }
+    // Blood's `if`s, loops and `match`es, its `catch`'s arms and its `&&`
+    // and `||`: under names of its grammar's own, some of them another
+    // grammar's for other things ([`crate::blood::decisions`]).
+    if lang == Lang::Blood {
+        let (branches, depth) = crate::blood::decisions(node);
+        m.branches += branches;
+        m.depth = m.depth.max(depth);
     }
     m.risks = counts;
     m
@@ -1484,6 +1502,13 @@ fn a_test() {
                 "func load(_ p: String?) -> Int {\n    let s = \"x!.\"\n    let d = try! read(p!)\n    do { try go() } catch {}\n    return unsafeBitCast(d, to: Int.self)\n}\n",
                 "load",
                 &[Risk::Unwrap, Risk::Unsafe],
+            ),
+            (
+                "blood",
+                "src/cart.blood",
+                "namespace shop\n\n@overflow(wrap)\npub fn raw(p: u64) -> u64 {\n    provide { std.Unsafe } { p + 1 }\n}\n",
+                "raw",
+                &[Risk::Unsafe, Risk::Unchecked],
             ),
             (
                 "java",

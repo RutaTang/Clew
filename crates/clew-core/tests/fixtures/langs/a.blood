@@ -1,0 +1,70 @@
+/// A shop's cart, and what it costs.
+namespace shop.cart
+
+/// The most lines a cart holds.
+pub const MAX_LINES: u64 = 9
+
+/// One line of a cart.
+@derive(Eq)
+pub struct Line {
+    sku: str,
+    /// How many of it.
+    qty: u64 = 1,
+}
+
+/// Where an order stands.
+pub enum Status {
+    Open,
+    Paid { at: u64 },
+}
+
+/// What has a price.
+pub trait Priced {
+    /// The price, in cents.
+    fn price(l: Self) -> u64;
+}
+
+impl Priced for Line {
+    fn price(l: Self) -> u64 { l.qty * 3 }
+}
+
+/// A line of one `sku`.
+pub fn Line.new(move sku: str) -> Line { Line { sku, qty: 1 } }
+
+/// What a line costs, with its tax.
+pub fn Line.total(l: Line) -> u64 { l.price() + shop.tax.of(l.price()) }
+
+/// What every line costs together.
+pub fn sum(lines: Vec<Line>) -> u64 fails { std.Malformed } {
+    let total = 0u64
+    for l in lines {
+        total = total + l.total()
+    }
+    if total > MAX_LINES * 1000 {
+        fail std.Malformed { at: total }
+    }
+    total
+}
+
+/// Where orders are kept.
+pub service Store {
+    fn save(l: Line) -> u64
+}
+
+priv fn first() -> Line { Line.new("apple") }
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let l = first()
+    std.sys.Stdio.eprintln("${l.total()}")
+    0
+}
+
+test "a line costs its quantity" {
+    let l = Line.new("apple")
+    assert l.total() == 3
+}
+
+namespace shop.tax
+
+/// The tax on `cents`.
+pub fn of(cents: u64) -> u64 { cents / 10 }

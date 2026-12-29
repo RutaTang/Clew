@@ -47,6 +47,7 @@ fn graph_language_name(lang: &str) -> bool {
             | "scala"
             | "elixir"
             | "dafny"
+            | "blood"
             | "solidity"
             | "lua"
             | "swift"

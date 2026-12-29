@@ -266,6 +266,29 @@ pub fn module_doc(source: &str, lang_key: &str) -> String {
             doc.join("\n").trim().to_string()
         }
         "lean" => lean_module_doc(lines),
+        // Blood's `///` lines at the top of the file, before its
+        // `namespace`: what the file is.
+        "blood" => {
+            let all: Vec<&str> = lines.map(str::trim_start).collect();
+            let from = all.iter().position(|t| !t.is_empty()).unwrap_or(all.len());
+            let doc: Vec<&str> = all[from..]
+                .iter()
+                .take_while(|t| t.starts_with("///"))
+                .map(|t| {
+                    let rest = &t[3..];
+                    rest.strip_prefix(' ').unwrap_or(rest)
+                })
+                .collect();
+            let next = all[from + doc.len()..].iter().find(|t| !t.is_empty());
+            match next.is_some_and(|t| {
+                t.starts_with("namespace ")
+                    || t.starts_with("Package ")
+                    || t.starts_with("Workspace ")
+            }) {
+                true => doc.join("\n").trim().to_string(),
+                false => String::new(),
+            }
+        }
         // Zig's `//!` lines, at the top of the file.
         "zig" => {
             let doc: Vec<&str> = lines
@@ -714,6 +737,9 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
             (Lang::Python, _) if parent[i].is_none() && python_all.is_some() => python_all
                 .as_ref()
                 .is_some_and(|all| all.contains(raws[i].name.as_str())),
+            // What a Blood enum, trait, service or layer holds says
+            // nothing of its own: it is no more public than a `priv` one.
+            (Lang::Blood, _) if parent[i].is_some_and(|p| !public[p]) => false,
             // An enum's variants, and the fields of a variant, carry no
             // `pub`: they are as public as the enum.
             (Lang::Rust, _)
@@ -2437,6 +2463,8 @@ fn is_public(decl: &str, name: &str, lang: Lang, is_member: bool) -> bool {
         }
         // Zig's `pub`.
         Lang::Zig => d.starts_with("pub ") || d.starts_with("pub\t"),
+        // Everything but what is declared `priv` ([`crate::blood::is_public`]).
+        Lang::Blood => crate::blood::is_public(d),
         // A leading underscore is Ruby's own marker of a private helper; the
         // `private` sections a class opens are decided in `build_file`'s
         // caller as they are for C++.
@@ -2608,6 +2636,29 @@ mod module_export_tests {
             .find(|(n, _)| n == name)
             .unwrap_or_else(|| panic!("{name} in {items:?}"))
             .1
+    }
+
+    /// What a Blood file declares `priv` is its own, behind any
+    /// attribute; so is what a `priv` enum or trait holds, which says
+    /// nothing of itself. Everything else is the package's to give.
+    #[test]
+    fn a_blood_files_api_is_what_is_not_priv() {
+        let source = "namespace shop;\n\npub struct Line { qty: u64 }\n\n@std.Json(tag: \"type\")\npriv enum Event {\n    Started,\n    Stopped(u64),\n}\n\npub enum Status {\n    Open,\n}\n\npriv trait Hidden {\n    fn peek(x: Self) -> u64;\n}\n\n@inline(always) priv fn code() -> u64 { 1 }\n\nfn total() -> u64 { 2 }\n";
+        let items = verdicts(source, "blood");
+        for (name, want) in [
+            ("Line", true),
+            ("Event", false),
+            ("Started", false),
+            ("Stopped", false),
+            ("Status", true),
+            ("Open", true),
+            ("Hidden", false),
+            ("peek", false),
+            ("code", false),
+            ("total", true),
+        ] {
+            assert_eq!(public(&items, name), want, "{name}: {items:?}");
+        }
     }
 
     /// An Erlang module's API is what it exports: `helper` and a type not
