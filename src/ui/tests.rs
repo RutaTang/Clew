@@ -5,6 +5,7 @@
 mod data;
 mod faces;
 mod formulas;
+mod ignored;
 mod outline;
 mod pages;
 #[cfg(target_os = "macos")]
@@ -10526,7 +10527,9 @@ fn every_question_is_drawn_fresh_for_what_it_asks() {
 }
 
 /// A14/A16: a file git tracks although `.gitignore` would hide it is listed
-/// in the tree — and marked as such; other files are not.
+/// in the tree — and marked as such; other files are not. In a sidebar too
+/// narrow for the name and the mark, the name is whole and the mark has
+/// what is left, cut at its end: it ran on past the row.
 #[test]
 fn a_tracked_but_ignored_file_is_marked_in_the_tree() {
     let mut app = blank_app();
@@ -10545,17 +10548,42 @@ fn a_tracked_but_ignored_file_is_marked_in_the_tree() {
     app.sidebar = crate::SidebarTab::Files;
     app.window_width = WINDOW.width;
     app.window_height = WINDOW.height;
-    let mut sim = sim_of(&app);
-    assert!(shows(&mut sim, "payload.rs"));
-    let marks = {
-        let mark = super::TRACKED_IGNORED_MARK.to_string();
+    // Every text that is the mark, whole (`cut` false) or cut at its end.
+    let marks = |app: &App, cut: bool| {
+        let mut sim = sim_of(app);
+        assert!(shows(&mut sim, "payload.rs") && shows(&mut sim, "plain.rs"));
         let mut n = 0;
-        while text_at(&mut sim, |t| t == mark, n).is_some() {
+        while text_at(
+            &mut sim,
+            |t| match cut {
+                false => t == super::TRACKED_IGNORED_MARK,
+                true => {
+                    t.starts_with("tracked")
+                        && t.ends_with('…')
+                        && super::TRACKED_IGNORED_MARK
+                            .starts_with(t.trim_end_matches('…').trim_end())
+                }
+            },
+            n,
+        )
+        .is_some()
+        {
             n += 1;
         }
         n
     };
-    assert_eq!(marks, 1, "exactly the tracked-but-ignored file is marked");
+    app.sidebar_width = 420.0;
+    assert_eq!(
+        (marks(&app, false), marks(&app, true)),
+        (1, 0),
+        "exactly the tracked-but-ignored file is marked"
+    );
+    app.sidebar_width = 254.0;
+    assert_eq!(
+        (marks(&app, false), marks(&app, true)),
+        (0, 1),
+        "cut to fit"
+    );
 }
 
 /// A folder listing the server cut at its cap says what it left out where
@@ -28726,7 +28754,9 @@ fn the_arrows_walk_a_menu_and_enter_presses_its_row() {
     app.ring = None;
     let mut driven = Driven::sized(&app, size);
     let _ = driven.key(&mut app, Key::Named(Named::ArrowUp), none);
-    assert_eq!(app.status, reveal_row(), "on its last row");
+    assert_eq!(app.status, "Show Ignored Files", "on its last row");
+    let _ = driven.key(&mut app, Key::Named(Named::ArrowUp), none);
+    assert_eq!(app.status, reveal_row(), "the last of the row's own");
     let _ = driven.key(&mut app, Key::Named(Named::ArrowUp), none);
     let row = app.status.clone();
     let _ = driven.key(&mut app, Key::Named(Named::Enter), none);
@@ -28795,7 +28825,9 @@ fn a_menus_ring_goes_with_it_and_the_keys_go_back() {
     let _ = driven.key(&mut app, Key::Named(Named::F10), keyboard::Modifiers::SHIFT);
     assert!(app.proj.tree_menu.is_some(), "the tree's menu");
     let _ = driven.key(&mut app, Key::Named(Named::ArrowUp), none);
-    assert_eq!(app.status, reveal_row(), "on its last row");
+    assert_eq!(app.status, "Show Ignored Files", "on its last row");
+    let _ = driven.key(&mut app, Key::Named(Named::ArrowUp), none);
+    assert_eq!(app.status, reveal_row(), "the last of the row's own");
     // Up to Copy Relative Path, and pressed.
     while app.status != "Copy Relative Path" {
         let said = app.status.clone();

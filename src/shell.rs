@@ -3242,6 +3242,7 @@ mod tests {
         assert!(before.keep_fresh && !before.minimap);
         for message in [
             Message::Window(WindowMsg::ToggleMinimap),
+            Message::Window(WindowMsg::ToggleIgnoredFiles),
             Message::Window(WindowMsg::ToggleIndentGuides),
             Message::Editor(EditorMsg::FontSizeDelta(3.0)),
             Message::Usage(crate::UsageMsg::KeepFresh(false)),
@@ -3256,6 +3257,7 @@ mod tests {
         );
         assert_eq!(one, other);
         assert!(other.minimap && other.indent_guides && !other.keep_fresh);
+        assert!(other.ignored_files && !before.ignored_files);
         assert!(!other.suggest_questions && other.inlay_hints != before.inlay_hints);
         assert_eq!(other.font_size, before.font_size + 3.0);
         // And a window opened now has them as it opens.

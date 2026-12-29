@@ -472,6 +472,7 @@ pub(crate) fn event_name(event: &clew_protocol::Event) -> &'static str {
         Event::Usage { .. } => "Usage",
         Event::Embeddings { .. } => "Embeddings",
         Event::DirListing { .. } => "DirListing",
+        Event::LeftOut { .. } => "LeftOut",
         Event::Docs { .. } => "Docs",
         Event::AgentStep { .. } => "AgentStep",
         Event::AgentToolCall { .. } => "AgentToolCall",
@@ -760,6 +761,64 @@ mod tests {
             seen
         });
         (ai, server)
+    }
+
+    /// What folders leave out, asked of a server (`app::leftout`): each
+    /// folder its own request, in the order asked; an answer for another
+    /// project, or a refusal, is no listing of that folder — and the rest
+    /// are still asked of.
+    #[tokio::test]
+    async fn what_folders_leave_out_is_asked_of_the_server_folder_by_folder() {
+        use clew_protocol::DirEntry;
+        let (ai, server) = client(|_, request| match request {
+            Request::LeftOut { dir } if dir.is_empty() || dir == "out" => Event::LeftOut {
+                root: "/p".into(),
+                dir: dir.clone(),
+                entries: vec![DirEntry {
+                    name: format!("in-{dir}"),
+                    is_dir: dir.is_empty(),
+                }],
+                omitted: 2,
+            },
+            // Another project's, under the same folder's name.
+            Request::LeftOut { dir } if dir == "theirs" => Event::LeftOut {
+                root: "/q".into(),
+                dir: dir.clone(),
+                entries: Vec::new(),
+                omitted: 0,
+            },
+            _ => Event::error(ErrorCode::Refused, "outside the project"),
+        });
+        let source = crate::app::leftout::FolderSource::Remote(ai, "/p".into());
+        let asked = ["", "theirs", "../x", "out"].map(String::from).to_vec();
+        let listed = source.left_out(asked.clone()).await;
+        let dirs: Vec<&str> = listed.iter().map(|(dir, _)| dir.as_str()).collect();
+        assert_eq!(dirs, ["", "theirs", "../x", "out"]);
+        let got: Vec<Option<(String, bool, usize)>> = listed
+            .iter()
+            .map(|(_, left)| {
+                left.as_ref()
+                    .map(|l| (l.entries[0].name.clone(), l.entries[0].is_dir, l.omitted))
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                Some(("in-".to_string(), true, 2)),
+                None,
+                None,
+                Some(("in-out".to_string(), false, 2)),
+            ]
+        );
+        let seen = server.await.unwrap();
+        let sent: Vec<String> = seen
+            .into_iter()
+            .map(|request| match request {
+                Request::LeftOut { dir } => dir,
+                other => panic!("asked {other:?}"),
+            })
+            .collect();
+        assert_eq!(sent, asked);
     }
 
     /// W2-S S6: a background request meets a full request queue by WAITING

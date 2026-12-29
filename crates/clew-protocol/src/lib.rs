@@ -208,7 +208,12 @@ pub use table::{Cell, CellKind, Holds, Sheets, Table, TableColumn};
 /// text ([`FileBody::Json`]).
 ///
 /// v43: the terms a text defines, for the glossary: [`DocFile::terms`].
-pub const PROTOCOL_VERSION: u32 = 43;
+///
+/// v44: what a folder holds that the project's tree leaves out — the files
+/// and folders an ignore rule hides, the build's and the packages' folders —
+/// one level of it, for a Files view asked to show them:
+/// [`Request::LeftOut`], answered by [`Event::LeftOut`].
+pub const PROTOCOL_VERSION: u32 = 44;
 
 /// A hash of this crate's source as a token stream — comments and whitespace
 /// removed — computed at build time (see `build.rs`). Carried in `Hello` /
@@ -378,6 +383,7 @@ pub struct DirNode {
 
 /// One entry in a `DirListing` — a child of the directory being browsed in the
 /// remote folder picker. `is_dir` is what makes a row navigable vs. a leaf.
+/// And one of a `LeftOut`: a file or a folder the project's tree leaves out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirEntry {
     pub name: String,
@@ -1105,6 +1111,13 @@ pub enum Request {
     /// runs as the user on their own host, so browsing their filesystem is theirs
     /// to do. Reply: `DirListing`.
     ListDir { path: Option<String> },
+    /// What the folder `dir` of the open project (its root for `""`) holds
+    /// that the project's tree leaves out: the files and folders an ignore
+    /// rule hides, and the build's and the packages' folders, named and not
+    /// entered. One level; a folder left out is asked of in its turn, and
+    /// then everything in it is left out. Confined to the project. Reply:
+    /// `LeftOut`.
+    LeftOut { dir: Rel },
     /// Build the project's API documentation index (per-file documented
     /// symbols). Reply: `Docs`.
     BuildDocs,
@@ -1578,6 +1591,17 @@ pub enum Event {
     DirListing {
         path: String,
         parent: Option<String>,
+        entries: Vec<DirEntry>,
+        omitted: usize,
+    },
+    /// What the folder `dir` of the project at `root` holds that its tree
+    /// leaves out (a reply to `LeftOut`): its folders, then its files, each
+    /// in the tree's order. `omitted` counts the entries past the listing's
+    /// cap — `0` when it is whole. A folder that is not there, or is
+    /// reached through a link, has none.
+    LeftOut {
+        root: String,
+        dir: Rel,
         entries: Vec<DirEntry>,
         omitted: usize,
     },

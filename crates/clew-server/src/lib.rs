@@ -2361,6 +2361,31 @@ impl Server {
             }
             // Off the request loop, and answered within LIST_DIR_TIMEOUT even
             // when the directory sits on a mount that hangs.
+            // One level of what the tree leaves out of a folder, read off
+            // the loop like a file: a `node_modules` is thousands of names.
+            // Confined as ReadFile is — the shape here, and in the listing
+            // itself every folder on the way a real one, no link followed.
+            Request::LeftOut { dir } => {
+                let root = match self.root_or_refuse() {
+                    Ok(root) => root,
+                    Err(refusal) => return Some(*refusal),
+                };
+                if !dir.is_empty()
+                    && let Err(e) = clew_core::confine::check_lexical(&dir)
+                {
+                    return Some(files::confine_refusal(&dir, &e));
+                }
+                spawn_reply(&self.out, id, "listing the folder", move || {
+                    let listed = clew_core::fs_scan::left_out(&root, &dir);
+                    Event::LeftOut {
+                        root: root.to_string_lossy().into_owned(),
+                        dir,
+                        entries: listed.entries,
+                        omitted: listed.omitted,
+                    }
+                });
+                None
+            }
             Request::ListDir { path } => {
                 let out = self.out.clone();
                 tokio::spawn(async move {

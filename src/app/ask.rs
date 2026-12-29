@@ -504,8 +504,21 @@ impl App {
     /// grounds it (no index, nothing pinned, no debugger paused): up to
     /// [`OPEN_FILE_LINES`] of it. Without it such a question was refused,
     /// said why only on the status line, while the card waited.
+    ///
+    /// Not a file of variables (a `.env`): its values are hidden on screen
+    /// until they are asked for (`editor::data`), and are what a rule keeps
+    /// out of the repository — one press from the tree now that ignored
+    /// files can be shown in it. They do not go to the model with a
+    /// question that did not ask for them; a selection of it pinned is
+    /// asked for, and goes.
     pub(crate) fn open_file_pin(&self) -> Option<AskPin> {
         let v = self.active_viewer()?;
+        if v.data
+            .as_ref()
+            .is_some_and(|data| data.origin == crate::editor::data::Origin::Env)
+        {
+            return None;
+        }
         let lines: Vec<&str> = v.source.lines().collect();
         if lines.is_empty() {
             return None;

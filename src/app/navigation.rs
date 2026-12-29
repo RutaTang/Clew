@@ -1405,7 +1405,7 @@ impl App {
         for (at, _) in rel.match_indices('/') {
             self.proj.expanded.insert(rel[..at].to_string());
         }
-        let tree = &self.proj.project.as_ref()?.tree;
+        let tree = self.files_tree()?;
         let row = ui::tree_row_index(tree, &self.proj.expanded, &rel)?;
         let pitch = ui::TREE_ROW_H + ui::TREE_ROW_GAP;
         let (top, bottom) = (row as f32 * pitch, (row + 1) as f32 * pitch);

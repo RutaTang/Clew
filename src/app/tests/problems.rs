@@ -233,7 +233,7 @@ async fn the_keys_step_through_a_files_problems() {
     app.status.clear();
     step(&mut app, true);
     assert_eq!(caret(&app), Some((1, 4)));
-    assert_eq!(app.status, "No Problems");
+    assert_eq!(app.status, "No Diagnosis");
 }
 
 /// The status bar's counts open the view on the file being read, and a
