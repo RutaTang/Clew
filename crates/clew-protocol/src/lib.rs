@@ -213,7 +213,13 @@ pub use table::{Cell, CellKind, Holds, Sheets, Table, TableColumn};
 /// and folders an ignore rule hides, the build's and the packages' folders —
 /// one level of it, for a Files view asked to show them:
 /// [`Request::LeftOut`], answered by [`Event::LeftOut`].
-pub const PROTOCOL_VERSION: u32 = 44;
+///
+/// v45: Rattle's crates and AnTT's libraries, as the project's own files
+/// name them — [`SourceManifests::rattle`] and [`SourceManifests::antt`] —
+/// and the files of the project that links stand for elsewhere in it
+/// ([`SourceManifests::links`]), which Rattle's code is read by the place
+/// of.
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// A hash of this crate's source as a token stream — comments and whitespace
 /// removed — computed at build time (see `build.rs`). Carried in `Hello` /
@@ -324,6 +330,20 @@ pub struct SourceManifests {
     /// workspace's packages import one another as `package:<name>/…`, the
     /// file under that package's `lib/`.
     pub dart: Vec<(Rel, String)>,
+    /// Each Bazel package that holds Rattle code (`BUILD.bazel`, by rel)
+    /// with the crates its rules name: Rattle's crates `use` one another by
+    /// their names, which a folder's need not be.
+    pub rattle: Vec<(Rel, RattlePackage)>,
+    /// Each AnTT library's `antt-project.json` (by rel) with its name,
+    /// where its modules are and the libraries it gives names to: a module
+    /// is named from its library's name down (`std.List`).
+    pub antt: Vec<(Rel, AnttLibrary)>,
+    /// Each link of the project that stands for a file of it — where the
+    /// link is, then the file — for the code that is read by where it
+    /// stands: Rattle's own repository keeps what it took from elsewhere
+    /// under `third_party/` and links each file into its crate. No file is
+    /// read by a link's name; the name is only known to be that file's.
+    pub links: Vec<(Rel, Rel)>,
 }
 
 impl SourceManifests {
@@ -336,7 +356,42 @@ impl SourceManifests {
             && self.js.is_empty()
             && self.zig.is_empty()
             && self.dart.is_empty()
+            && self.rattle.is_empty()
+            && self.antt.is_empty()
+            && self.links.is_empty()
     }
+}
+
+/// What a `BUILD.bazel` says of the Rattle crates in its folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RattlePackage {
+    /// Each library (`rattle_library`): the name code calls it by (`use
+    /// name::…`), and its root file where the rule names one — relative to
+    /// the folder; `src/lib.rt` otherwise.
+    pub libraries: Vec<(String, Option<String>)>,
+    /// Each other crate — a program (`rattle_binary`), a project's own
+    /// rule's — by the name its proofs call it (`Rattle.<name>.…`), with
+    /// its root file where the rule names one (`root = "main.rt"`),
+    /// relative to the folder.
+    pub programs: Vec<(String, Option<String>)>,
+    /// What its rules are built with, as the labels they write
+    /// (`//library/std`, `:machine`): among two libraries of one name, the
+    /// one a crate means.
+    pub deps: Vec<String>,
+}
+
+/// What an `antt-project.json` says of the library in its folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnttLibrary {
+    /// The name its modules begin with (`std` of `std.List`).
+    pub name: String,
+    /// The folder its modules are in, relative to its own (`src` where it
+    /// names none).
+    pub src: String,
+    /// Each other library it gives a name to, with that library's folder
+    /// relative to its own (`native` → `../lib/native`) — where the folder
+    /// really is, for one written through a link of folders.
+    pub mounts: Vec<(String, String)>,
 }
 
 /// What a `package.json` says of the package: its name, and each subpath it

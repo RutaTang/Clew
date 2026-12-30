@@ -78,6 +78,7 @@ impl Drop for EnvLock {
 
 pub mod acp;
 pub mod acronyms;
+pub mod antt;
 pub mod apidoc;
 pub mod blood;
 pub mod buildfacts;
@@ -136,6 +137,7 @@ pub mod passages;
 pub mod printed;
 pub mod procgroup;
 pub mod projectcalls;
+pub mod rattle;
 pub mod runnables;
 pub mod rustapi;
 pub mod rustscope;

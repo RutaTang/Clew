@@ -339,6 +339,14 @@ fn own_language(path: &Path) -> Option<(&'static str, LanguageType)> {
         // Blood's are Rust's: `//` and `///`, strings in double quotes and
         // raw ones between `r#"` and `"#`.
         "blood" => Some(("Blood", LanguageType::Rust)),
+        // So are Rattle's. AnTT's are Haskell's: `--`, a `{- … -}` that
+        // nests, strings in double quotes.
+        "rt" => Some(("Rattle", LanguageType::Rust)),
+        // (Not what AnTT's kernel keeps of what it has checked,
+        // `x.core.antt`: no one wrote it.)
+        "antt" if !path.to_string_lossy().ends_with(".core.antt") => {
+            Some(("AnTT", LanguageType::Haskell))
+        }
         // TeX's under its other extensions; `.cls` is told by what the file
         // says ([`is_latex_class`]).
         "ltx" | "latex" | "clo" | "dtx" | "ins" | "bbx" | "cbx" | "lbx" | "tikz" => {
@@ -487,6 +495,50 @@ mod tests {
         assert_eq!(lines("shop.blood"), 12);
         assert_eq!(lines("plain.rs"), 4, "a last line with no end is a line");
         assert!(of("HTML").code >= 4, "a page's script is its code");
+    }
+
+    /// Rattle and AnTT are counted under their own names, each line of
+    /// theirs code, a comment or blank: Rattle's comments are Rust's, a
+    /// contract's lines code; AnTT's are `--` to the line's end and
+    /// `{- … -}` over lines.
+    #[test]
+    fn rattle_and_antt_are_counted_under_their_own_names() {
+        let dir = TempDir::new("stats-rattle");
+        std::fs::write(
+            dir.join("cart.rt"),
+            "/// A cart.\npub struct Cart {\n    // How many.\n    n: u32,\n}\n\nfn one() -> u32\n    ensures { result ≡ 1 }\n{\n    1\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Totals.antt"),
+            "-- A price.\nprice : ℕ → ℕ\nprice n = n\n\n{- Many\n   lines. -}\nsum : ℕ\nsum = 0\n",
+        )
+        .unwrap();
+        let report = compute(dir.path());
+        let of = |name: &str| {
+            report
+                .langs
+                .iter()
+                .find(|l| l.name == name)
+                .unwrap_or_else(|| panic!("{name}: {:?}", report.langs))
+        };
+        let rattle = of("Rattle");
+        assert_eq!(
+            (rattle.files, rattle.code, rattle.comments, rattle.blanks),
+            (1, 8, 2, 1)
+        );
+        let antt = of("AnTT");
+        assert_eq!(
+            (antt.files, antt.code, antt.comments, antt.blanks),
+            (1, 4, 3, 1)
+        );
+        assert!(report.langs.iter().all(|l| l.name != "Rust"));
+        assert!(report.langs.iter().all(|l| l.name != "Haskell"));
+        // What AnTT's kernel keeps of a checked file is no source.
+        std::fs::write(dir.join("Totals.core.antt"), "price : N\nprice = 1\n").unwrap();
+        let again = compute(dir.path());
+        let antt = again.langs.iter().find(|l| l.name == "AnTT").unwrap();
+        assert_eq!((antt.files, antt.code), (1, 4));
     }
 
     /// A LaTeX class is TeX, not Visual Basic, under one row with the rest

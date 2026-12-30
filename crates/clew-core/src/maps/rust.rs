@@ -15,6 +15,11 @@ use tree_sitter::Node;
 use super::{Corpus, MapBuilder, all_of, ancestor, line, text};
 use crate::highlight::Lang;
 
+/// Whose files these maps read: Rust's, and Rattle's, which writes its
+/// traits, impls, `unsafe` and `pub` as Rust does (a Rattle crate holds
+/// both, `.rt` beside `.rs`).
+const RUST_LIKE: &[Lang] = &[Lang::Rust, Lang::Rattle];
+
 pub fn maps(corpus: &Corpus) -> Vec<ProjectMap> {
     let mut out = Vec::new();
     out.extend(traits(corpus));
@@ -114,7 +119,7 @@ fn traits(corpus: &Corpus) -> Option<ProjectMap> {
         "Traits and Derives",
         "each type and an arrow to each trait it implements (impl Trait for Type) or derives",
     );
-    for source in corpus.in_langs(&[Lang::Rust]) {
+    for source in corpus.in_langs(RUST_LIKE) {
         let Some(tree) = source.tree() else {
             continue;
         };
@@ -196,12 +201,11 @@ fn traits(corpus: &Corpus) -> Option<ProjectMap> {
         };
         if node.file.is_empty() {
             let label = node.label.clone();
-            if let Some(def) = defs.named(&label).iter().find(|d| {
-                d.rel.ends_with(".rs")
-                    && matches!(
-                        d.kind.as_str(),
-                        "struct" | "enum" | "trait" | "union" | "type"
-                    )
+            if let Some(def) = defs.named_in(&label, RUST_LIKE).iter().find(|d| {
+                matches!(
+                    d.kind.as_str(),
+                    "struct" | "enum" | "trait" | "union" | "type"
+                )
             }) {
                 let (rel, line) = (def.rel.clone(), def.line);
                 map.place(Some(at), &rel, line);
@@ -221,7 +225,7 @@ fn fn_name(node: Node<'_>, src: &str) -> String {
 fn unsafe_code(corpus: &Corpus) -> Option<ProjectMap> {
     // The project's unsafe functions, by name.
     let mut unsafe_fns: std::collections::BTreeMap<String, (String, usize)> = Default::default();
-    for source in corpus.in_langs(&[Lang::Rust]) {
+    for source in corpus.in_langs(RUST_LIKE) {
         if let Some(tree) = source.tree() {
             for f in all_of(tree.root_node(), "function_item") {
                 let modifiers = all_of(f, "function_modifiers");
@@ -246,7 +250,7 @@ fn unsafe_code(corpus: &Corpus) -> Option<ProjectMap> {
         let n = map.node("unsafe fn", &format!("{rel}:{at}"), name);
         map.place(n, rel, *at);
     }
-    for source in corpus.in_langs(&[Lang::Rust]) {
+    for source in corpus.in_langs(RUST_LIKE) {
         let Some(tree) = source.tree() else {
             continue;
         };
@@ -321,7 +325,7 @@ fn public_api(corpus: &Corpus) -> Option<ProjectMap> {
         "each module and an arrow to each item it makes pub (not pub(crate)), and to what it re-exports with pub use",
     );
     let sources: Vec<&super::Source> = corpus
-        .in_langs(&[Lang::Rust])
+        .in_langs(RUST_LIKE)
         .filter(|s| {
             !(s.rel.contains("tests/") || s.rel.contains("examples/") || s.rel.contains("benches/"))
         })
@@ -343,9 +347,8 @@ fn public_api(corpus: &Corpus) -> Option<ProjectMap> {
         let src = source.text.as_str();
         let lines: Vec<&str> = src.lines().collect();
         let reachable = hidden.binary_search(&fi).is_err();
-        let file_module = source
-            .rel
-            .trim_end_matches(".rs")
+        let file_module = crate::rustapi::module_stem(&source.rel)
+            .unwrap_or(&source.rel)
             .trim_end_matches("/mod")
             .to_string();
         // The file's items, and those of each inline `pub mod` in it, under
@@ -590,6 +593,35 @@ mod tests {
         for gone in ["own", "helper", "__private"] {
             assert!(!got.iter().any(|(_, b, _)| b == gone), "{gone} in {got:?}");
         }
+    }
+
+    /// A Rattle crate's maps are read as a Rust one's: a trait is placed
+    /// where its `.rt` file defines it — never at a definition of the same
+    /// name in a file of another language — a module is named without its
+    /// file's ending, and what a module the root keeps to itself declares
+    /// is no API.
+    #[test]
+    fn a_rattle_crates_maps_are_read_as_rusts() {
+        let maps = maps(&Corpus::of(&[
+            (
+                "kit/src/lib.rt",
+                "mod internal;\npub mod shapes;\n#[derive(Drop)]\npub struct Circle { r: u32 }\nimpl shapes::Area for Circle as ByRadius {}\n",
+            ),
+            ("kit/src/shapes.rt", "pub trait Area {}\npub fn unit() {}\n"),
+            ("kit/src/internal.rt", "pub fn helper() {}\n"),
+            ("kit/specs/Lib.antt", "pub Area : Type 0\nArea = Area\n"),
+        ]));
+        let traits = maps.iter().find(|m| m.id == "rust.traits").unwrap();
+        let got = edges(traits);
+        for want in [e("Circle", "Drop", "derive"), e("Circle", "Area", "impl")] {
+            assert!(got.contains(&want), "{want:?} in {got:?}");
+        }
+        let area = traits.nodes.iter().find(|n| n.label == "Area").unwrap();
+        assert_eq!((area.file.as_str(), area.line), ("kit/src/shapes.rt", 1));
+        let api = maps.iter().find(|m| m.id == "rust.api").unwrap();
+        let got = edges(api);
+        assert!(got.contains(&e("kit/src/shapes", "unit", "pub")), "{got:?}");
+        assert!(!got.iter().any(|(_, b, _)| b == "helper"), "{got:?}");
     }
 
     #[test]

@@ -120,6 +120,11 @@ tree-sitter-dafny = "0.1.0"
 # Blood's grammar has no crates.io release: the parser its authors publish
 # for editors, built from vendor/ (vendor/README.md).
 tree-sitter-blood = { path = "../../vendor/tree-sitter-blood" }
+# Rattle's and AnTT's grammars have none either: a community grammar that
+# extends tree-sitter-rust's, and the one Anthropic keeps beside AnTT with
+# the parser generated from it, built from vendor/ (vendor/README.md).
+tree-sitter-rattle = { path = "../../vendor/tree-sitter-rattle" }
+tree-sitter-antt = { path = "../../vendor/tree-sitter-antt" }
 tree-sitter-solidity = "1.2.13"
 tree-sitter-lua = "0.5.0"
 tree-sitter-swift = "0.7.4"

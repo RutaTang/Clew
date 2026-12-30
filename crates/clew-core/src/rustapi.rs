@@ -103,8 +103,10 @@ pub(crate) struct Reexport {
 /// tree, one path each — `pub use a::{b::C, d::*}` is `a::b::C` and the
 /// glob of `a::d`. Only `pub`: a `pub(crate) use` is the crate's own, no API.
 /// `as _` exports no name, so it is left out.
-pub(crate) fn reexports(source: &str) -> Vec<Reexport> {
-    let Some(tree) = crate::highlight::parse(source, Lang::Rust) else {
+///
+/// `lang` is the language to read it as: Rust, or Rattle.
+pub(crate) fn reexports(source: &str, lang: Lang) -> Vec<Reexport> {
+    let Some(tree) = crate::highlight::parse(source, lang) else {
         return Vec::new();
     };
     let text = |n: Node| -> String {
@@ -242,7 +244,12 @@ pub struct Facts {
 
 /// The [`Facts`] of Rust `source`.
 pub fn facts(source: &str) -> Facts {
-    let trait_impls = crate::outline::rust_impl_blocks(source)
+    facts_in(source, Lang::Rust)
+}
+
+/// [`facts`] of `source` read as `lang`: Rust, or Rattle.
+pub fn facts_in(source: &str, lang: Lang) -> Facts {
+    let trait_impls = crate::outline::rust_impl_blocks_in(source, lang)
         .into_iter()
         .filter_map(|b| {
             let (tr, _) = b.label.split_once(" for ")?;
@@ -353,19 +360,29 @@ pub(crate) fn unreachable(
     out
 }
 
+/// `rel` less the ending of a Rust file's name, or of a Rattle one's —
+/// whose crates are laid out as Rust's are (`src/lib.rt`, a module to a
+/// file): `None` for a file of neither.
+pub(crate) fn module_stem(rel: &str) -> Option<&str> {
+    rel.strip_suffix(".rs").or_else(|| rel.strip_suffix(".rt"))
+}
+
 /// The module each file of a library crate is, by where it sits.
 fn crate_modules(rels: &[&str]) -> HashMap<usize, ModulePath> {
     // The crates' `src/` folders, the deepest first: a crate nested in
     // another's folder owns its own files.
     let mut roots: Vec<&str> = rels
         .iter()
-        .filter(|rel| **rel == "src/lib.rs" || rel.ends_with("/src/lib.rs"))
+        .filter(|rel| {
+            module_stem(rel).is_some_and(|stem| stem == "src/lib" || stem.ends_with("/src/lib"))
+        })
         .map(|rel| &rel[..rel.len() - "lib.rs".len()])
         .collect();
     roots.sort_by_key(|b| std::cmp::Reverse(b.len()));
+    roots.dedup();
     let mut out = HashMap::new();
     for (fi, rel) in rels.iter().enumerate() {
-        let Some(stem) = rel.strip_suffix(".rs") else {
+        let Some(stem) = module_stem(rel) else {
             continue;
         };
         let Some((krate, base)) = roots.iter().enumerate().find(|(_, b)| rel.starts_with(**b))
@@ -524,7 +541,7 @@ fn inherit_trait_docs(files: &mut [DocFile], facts: &HashMap<String, Facts>) {
     // (trait, item) → (file, doc), every trait of the project's.
     let mut docs: HashMap<(String, String), Vec<(usize, String)>> = HashMap::new();
     for (fi, f) in files.iter().enumerate() {
-        if !f.rel.ends_with(".rs") {
+        if module_stem(&f.rel).is_none() {
             continue;
         }
         let mut stack: Vec<&DocItem> = f.items.iter().collect();
@@ -614,7 +631,7 @@ mod tests {
     #[test]
     fn re_exports_are_every_path_a_pub_use_names() {
         let src = "pub use crate::{builders::string::*, error::Error};\npub use self::a::B as C;\npub(crate) use x::Y;\nuse z::W;\npub use t::Trait as _;\npub use m::{self, n::{O, P}};\n";
-        let got: Vec<(String, Option<String>, usize)> = reexports(src)
+        let got: Vec<(String, Option<String>, usize)> = reexports(src, Lang::Rust)
             .into_iter()
             .map(|r| (r.path, r.name, r.line))
             .collect();
@@ -721,6 +738,51 @@ mod tests {
         assert!(find(&files[0].items, "run").public);
         assert!(find(&files[1].items, "parse").public);
         assert!(find(&files[2].items, "y").public);
+    }
+
+    /// A Rattle crate is laid out as a Rust one, from `src/lib.rt`: what a
+    /// module its root keeps to itself declares is the crate's own, a
+    /// re-export is followed to its item, and an implementation takes its
+    /// trait's docs.
+    #[test]
+    fn a_rattle_crates_modules_are_read_as_rusts() {
+        let rt = |rel: &str, src: &str| DocFile {
+            rel: rel.to_string(),
+            items: crate::apidoc::build_file(src, "rattle"),
+            doc: String::new(),
+            terms: Vec::new(),
+        };
+        let shape = "pub trait Shape {\n    /// The area.\n    fn area(&self) -> u32;\n}\n";
+        let sq = "pub struct Sq;\nimpl crate::shape::Shape for Sq {\n    fn area(&self) -> u32 { 1 }\n}\n";
+        let mut files = vec![
+            rt(
+                "kit/src/lib.rt",
+                "mod inner;\npub mod shape;\npub mod sq;\npub use inner::Deep;\n",
+            ),
+            rt(
+                "kit/src/inner.rt",
+                "/// A thing.\npub struct Deep;\npub fn hidden() {}\n",
+            ),
+            rt("kit/src/shape.rt", shape),
+            rt("kit/src/sq.rt", sq),
+        ];
+        let facts: HashMap<String, Facts> = [
+            (
+                "kit/src/shape.rt".to_string(),
+                facts_in(shape, Lang::Rattle),
+            ),
+            ("kit/src/sq.rt".to_string(), facts_in(sq, Lang::Rattle)),
+        ]
+        .into();
+        link_crates(&mut files, &facts);
+        assert_eq!(find(&files[0].items, "Deep").doc, "A thing.");
+        assert!(!find(&files[1].items, "hidden").public);
+        assert!(find(&files[2].items, "Shape").public);
+        let area = &find(&files[3].items, "Sq").children[0];
+        assert_eq!(
+            (area.name.as_str(), area.doc.as_str()),
+            ("area", "The area.")
+        );
     }
 
     /// An implementation's method with no doc has its trait method's, from

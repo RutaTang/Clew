@@ -1,0 +1,34 @@
+# clew patch: the grammar has no release on crates.io. This is the parser of
+# https://github.com/fakhrul62/tree-sitter-rattle (commit
+# c1c87bfe826f9f6d242028bce6e6a68f31dcd6e8 of 2026-12-20), a community grammar
+# that extends tree-sitter-rust's with what Rattle adds, with a manifest and a
+# build script of clew's, as the other vendored grammars have
+# (vendor/README.md).
+[package]
+edition = "2021"
+name = "tree-sitter-rattle"
+version = "0.1.0"
+authors = ["Md. Fakhrul Alam Shuvo"]
+build = "build.rs"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Rattle grammar for tree-sitter (community, unofficial)"
+readme = false
+keywords = ["tree-sitter", "parser", "rattle"]
+categories = ["parsing", "text-editors"]
+license = "Apache-2.0 AND MIT"
+repository = "https://github.com/fakhrul62/tree-sitter-rattle"
+publish = false
+
+[lib]
+name = "tree_sitter_rattle"
+path = "src/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.0"

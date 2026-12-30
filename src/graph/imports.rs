@@ -35,6 +35,8 @@ use clew_core::rustscope::RustUse;
 
 use crate::{tr, trn};
 
+mod rattle;
+
 // Extraction lives in clew-core (shared with the server's project-symbol
 // snapshot, so a remote client receives raw imports over the protocol
 // instead of reading remote-pathed files off its own disk). The index takes
@@ -133,8 +135,24 @@ pub struct Edge {
 #[derive(Debug)]
 pub struct Resolver {
     root: PathBuf,
+    /// The project's files — and, with them, each place one is linked into
+    /// ([`Resolver::links`]): what finds a file by where it stands finds it
+    /// there.
     files: HashSet<PathBuf>,
     dirs: HashSet<PathBuf>,
+    /// The files linked into place, by the place, and each such file's
+    /// place (the first, of several): Rattle's repository keeps what it
+    /// took from elsewhere under `third_party/` and links each file into
+    /// its crate, where `mod vec;` and `super::Vec` look for it. A file is
+    /// read as of its place, and what is found at a place is the file
+    /// ([`Resolver::resolve_with`]).
+    links: Arc<HashMap<PathBuf, PathBuf>>,
+    placed: Arc<HashMap<PathBuf, Vec<PathBuf>>>,
+    /// [`Resolver::rust_crate_roots`] by the folder each is in, in their
+    /// order: a file's crate is looked for up its own folders, not through
+    /// every root there is — a project of Rattle's has one to a folder, by
+    /// the thousand.
+    rust_roots_in: HashMap<PathBuf, Vec<PathBuf>>,
     /// Every Rust crate-root FILE in the project (a workspace has one per
     /// member, a package one per target). `crate::` resolves against the
     /// importing file's own crate root — not a single project-wide one.
@@ -247,6 +265,9 @@ pub struct Resolver {
     /// elsewhere. Each folder is a package in `packages`, holding every
     /// Swift file under it.
     swift_targets: HashMap<String, PathBuf>,
+    /// The project's Rattle crates and AnTT libraries: which library a
+    /// crate means by a name, and where a module of a name is.
+    rattle: Arc<rattle::Layout>,
 }
 
 /// One of the project's JavaScript packages: its folder, and each subpath
@@ -535,7 +556,7 @@ impl RustCtx {
     ) -> Self {
         let mut ctx = RustCtx::default();
         for (file, imports) in raw {
-            if lang_of(file) == Some("rust") {
+            if matches!(lang_of(file), Some("rust" | "rattle")) {
                 ctx.set(file, RustFacts::of(imports, RustItems::new()));
             }
         }
@@ -605,6 +626,10 @@ impl RustCtx {
 /// ([`ImportGraph::apply`]).
 struct Consulted<'a> {
     ctx: &'a RustCtx,
+    /// The files linked into place, by the place ([`Resolver::links`]): a
+    /// file's facts are held under its own name, and asked for by where it
+    /// stands.
+    links: Option<&'a HashMap<PathBuf, PathBuf>>,
     read: std::cell::RefCell<HashSet<PathBuf>>,
 }
 
@@ -612,8 +637,29 @@ impl<'a> Consulted<'a> {
     fn new(ctx: &'a RustCtx) -> Self {
         Consulted {
             ctx,
+            links: None,
             read: Default::default(),
         }
+    }
+
+    /// [`Consulted::new`] for `resolver`'s lookups, which name a file
+    /// linked into place by the place.
+    fn of(ctx: &'a RustCtx, resolver: &'a Resolver) -> Self {
+        Consulted {
+            links: (!resolver.links.is_empty()).then_some(&*resolver.links),
+            ..Consulted::new(ctx)
+        }
+    }
+
+    /// The file whose facts `file` is asked for by: itself, or the one
+    /// linked there.
+    fn held<'f>(&self, file: &'f Path) -> &'f Path
+    where
+        'a: 'f,
+    {
+        self.links
+            .and_then(|links| links.get(file))
+            .map_or(file, PathBuf::as_path)
     }
 
     fn note(&self, file: &Path) {
@@ -624,26 +670,31 @@ impl<'a> Consulted<'a> {
     }
 
     fn declares(&self, file: &Path, name: &str) -> Option<bool> {
+        let file = self.held(file);
         self.note(file);
         self.ctx.declares(file, name)
     }
 
     fn uses_of(&self, file: &Path) -> &'a [UseDecl] {
+        let file = self.held(file);
         self.note(file);
         self.ctx.uses_of(file)
     }
 
     fn defines(&self, file: &Path, name: &str) -> bool {
+        let file = self.held(file);
         self.note(file);
         self.ctx.defines(file, name)
     }
 
     fn defines_path_head(&self, file: &Path, name: &str) -> bool {
+        let file = self.held(file);
         self.note(file);
         self.ctx.defines_path_head(file, name)
     }
 
     fn defines_macro(&self, file: &Path, name: &str) -> bool {
+        let file = self.held(file);
         self.note(file);
         self.ctx.defines_macro(file, name)
     }
@@ -665,7 +716,7 @@ pub type RustItems = HashSet<u64>;
 /// `symbols` — one file's symbol-index entries — define, as the keys
 /// resolution compares. Empty for a file that is not Rust.
 pub fn rust_item_keys(path: &Path, symbols: &[crate::index::SymbolEntry]) -> RustItems {
-    if path.extension().is_none_or(|e| e != "rs") {
+    if path.extension().is_none_or(|e| e != "rs" && e != "rt") {
         return RustItems::new();
     }
     let mut keys = RustItems::new();
@@ -899,6 +950,56 @@ impl Resolver {
         r
     }
 
+    /// Take the project's links that stand for files of it, each where it
+    /// is with the file ([`clew_protocol::SourceManifests::links`]): every
+    /// place becomes one a file is found at, a crate's root among them.
+    /// Those taken before are let go first.
+    fn take_links(&mut self, links: &[(String, String)]) {
+        for place in self.links.keys() {
+            self.files.remove(place);
+        }
+        let old = std::mem::take(&mut self.links);
+        self.rust_crate_roots.retain(|root| !old.contains_key(root));
+        let mut by_place: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let mut placed: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+        for (place, file) in links {
+            let place = normalize(&self.root.join(place));
+            let file = normalize(&self.root.join(file));
+            // A link to a file of the project, where none is.
+            if !place.starts_with(&self.root)
+                || !self.files.contains(&file)
+                || self.files.contains(&place)
+            {
+                continue;
+            }
+            if by_place.insert(place.clone(), file.clone()).is_none() {
+                placed.entry(file).or_default().push(place);
+            }
+        }
+        placed.values_mut().for_each(|places| places.sort());
+        for place in by_place.keys() {
+            self.files.insert(place.clone());
+            let mut above = place.parent();
+            while let Some(dir) = above {
+                if !self.dirs.insert(dir.to_path_buf()) || dir == self.root {
+                    break;
+                }
+                above = dir.parent();
+            }
+        }
+        let roots: Vec<PathBuf> = by_place
+            .keys()
+            .filter(|place| is_rust_crate_root(place, &self.files))
+            .cloned()
+            .collect();
+        self.rust_crate_roots.extend(roots);
+        self.rust_crate_roots.sort();
+        self.rust_crate_roots.dedup();
+        self.rust_roots_in = roots_by_folder(&self.rust_crate_roots);
+        self.links = Arc::new(by_place);
+        self.placed = Arc::new(placed);
+    }
+
     /// Take the Typst packages the project's `typst.toml`s describe
     /// ([`Resolver::typst_packages`]).
     fn read_typst_manifests(&mut self) {
@@ -950,6 +1051,7 @@ impl Resolver {
     /// server's snapshot. A path a manifest names outside the project is
     /// not taken.
     pub fn with_manifests(mut self, manifests: &clew_protocol::SourceManifests) -> Self {
+        self.take_links(&manifests.links);
         let mut maps: Vec<(String, Vec<PathBuf>)> = Vec::new();
         for (rel, map) in &manifests.psr4 {
             let Some(base) = self.root.join(rel).parent().map(Path::to_path_buf) else {
@@ -1001,10 +1103,16 @@ impl Resolver {
             );
         }
         roots.extend(named.iter().cloned());
+        // Rattle's crates, as their `BUILD.bazel` files name them, and
+        // AnTT's libraries.
+        let rattle = rattle::Layout::of(&self.root, &self.files, manifests);
+        roots.extend(rattle.roots.iter().cloned());
+        self.rattle = Arc::new(rattle);
         roots.sort();
         roots.dedup();
         named.sort();
         named.dedup();
+        self.rust_roots_in = roots_by_folder(&roots);
         self.rust_crate_roots = roots;
         self.rust_named_roots = named;
         self.rust_libs = libs;
@@ -1243,10 +1351,18 @@ impl Resolver {
         for files in lean_modules.values_mut() {
             files.sort();
         }
+        // (With no manifest read, a Rattle crate is told by its files.)
+        let rattle = rattle::Layout::of(root, &file_set, &Default::default());
+        rust_crate_roots.extend(rattle.roots.iter().cloned());
+        rust_crate_roots.sort();
+        rust_crate_roots.dedup();
         let mut resolver = Resolver {
             root: root.to_path_buf(),
             files: file_set,
             dirs,
+            links: Arc::default(),
+            placed: Arc::default(),
+            rust_roots_in: roots_by_folder(&rust_crate_roots),
             rust_crate_roots,
             go_module,
             dart_package,
@@ -1273,6 +1389,7 @@ impl Resolver {
             js_packages: HashMap::new(),
             solidity: clew_core::solidity::Layout::of(root, files, &|_| None),
             swift_targets: HashMap::new(),
+            rattle: Arc::new(rattle),
         };
         resolver.read_swift_manifests(|_| None);
         resolver
@@ -1357,15 +1474,16 @@ impl Resolver {
     /// each member resolves against its own crate, never a sibling's; within
     /// a package, `src/bin/x.rs` resolves against `src/bin/`, not `src/`.
     fn rust_crate_src_for(&self, from: &Path, ctx: &Consulted<'_>) -> Option<PathBuf> {
-        self.rust_crate_roots
-            .iter()
-            .filter(|r| self.rust_is_crate_root(r, ctx))
-            .filter(|r| {
-                // The crate root file itself, or anything under its modules.
-                *r == from || from.starts_with(self.rust_mod_dir(r, ctx))
+        // A crate root's modules are in its own folder: the nearest folder
+        // above `from` — its own first, for a root itself — that holds one.
+        from.ancestors()
+            .skip(1)
+            .find(|dir| {
+                self.rust_roots_in
+                    .get(*dir)
+                    .is_some_and(|roots| roots.iter().any(|r| self.rust_is_crate_root(r, ctx)))
             })
-            .map(|r| self.rust_mod_dir(r, ctx))
-            .max_by_key(|d| d.components().count())
+            .map(Path::to_path_buf)
     }
 
     fn has_file(&self, p: &Path) -> bool {
@@ -1394,8 +1512,89 @@ impl Resolver {
         ctx: &RustCtx,
         declared: &Declared<'_>,
     ) -> Target {
+        // (Rust's rules say how sure an answer is: the surest stands.)
+        if matches!(lang, "rust" | "rattle") {
+            let consulted = Consulted::of(ctx, self);
+            let (target, _, _) = self.rust_where_it_stands(raw, from, &consulted);
+            return self.own_file(target);
+        }
+        let mut first: Option<Target> = None;
+        for at in self.standings(from) {
+            let found = self.own_file(self.resolve_placed(raw, at, lang, ctx, declared));
+            if matches!(found, Target::Internal(_)) {
+                return found;
+            }
+            first.get_or_insert(found);
+        }
+        first.unwrap_or_else(|| Target::Unresolved(raw.module.clone()))
+    }
+
+    /// Where `file` stands for what names things by place: each place it
+    /// is linked into ([`Resolver::links`]), in order, then where it is. A
+    /// file kept apart and linked into its crate is the crate's by its
+    /// place alone; one that is a crate's own and linked into another's
+    /// too is both's, and what it names is looked for from each.
+    fn standings<'p>(&'p self, file: &'p Path) -> impl Iterator<Item = &'p Path> {
+        let places = self.placed.get(file).map(Vec::as_slice).unwrap_or_default();
+        places.iter().map(PathBuf::as_path).chain([file])
+    }
+
+    /// [`Resolver::resolve_rust_inferred`] of a file where it stands
+    /// ([`Resolver::standings`]), with where the file stood for the
+    /// answer: the first that is a file found for certain, else the first
+    /// that is a file reached by elimination (a crate's root, for a path
+    /// no module of it has), else the first.
+    fn rust_where_it_stands<'p>(
+        &'p self,
+        raw: &RawImport,
+        file: &'p Path,
+        ctx: &Consulted<'_>,
+    ) -> (Target, bool, &'p Path) {
+        let mut best: Option<(Target, bool, &'p Path)> = None;
+        for at in self.standings(file) {
+            let (target, inferred) = self.resolve_rust_inferred(raw, at, ctx);
+            let a_file = matches!(target, Target::Internal(_));
+            if a_file && !inferred {
+                return (target, inferred, at);
+            }
+            let better = match &best {
+                None => true,
+                Some((held, _, _)) => a_file && !matches!(held, Target::Internal(_)),
+            };
+            if better {
+                best = Some((target, inferred, at));
+            }
+        }
+        best.unwrap_or_else(|| (Target::Unresolved(raw.module.clone()), false, file))
+    }
+
+    /// `target` as a file of the project: one found at a place it is linked
+    /// into is the file itself.
+    fn own_file(&self, target: Target) -> Target {
+        match target {
+            Target::Internal(file) => match self.links.get(&file) {
+                Some(own) => Target::Internal(own.clone()),
+                None => Target::Internal(file),
+            },
+            other => other,
+        }
+    }
+
+    /// [`Resolver::resolve_with`] among the places files stand at: `from`
+    /// is where the importing file stands, and the answer may be a place
+    /// another is linked into.
+    fn resolve_placed(
+        &self,
+        raw: &RawImport,
+        from: &Path,
+        lang: &str,
+        ctx: &RustCtx,
+        declared: &Declared<'_>,
+    ) -> Target {
         match lang {
-            "rust" => self.resolve_rust(raw, from, &Consulted::new(ctx)),
+            // (A Rattle crate's modules are found as Rust's are.)
+            "rust" | "rattle" => self.resolve_rust(raw, from, &Consulted::of(ctx, self)),
+            "antt" => self.resolve_antt(raw, from),
             "python" => self.resolve_python(raw, from),
             "javascript" | "typescript" | "tsx" | "vue" | "svelte" | "astro" => {
                 self.resolve_js(raw, from)
@@ -2784,6 +2983,11 @@ impl Resolver {
         from: &Path,
         ctx: &Consulted<'_>,
     ) -> (Target, bool) {
+        // What a Rattle file's ghost code takes from AnTT is no path of
+        // Rust's.
+        if clew_core::rattle::ghost(&raw.module).is_some() {
+            return (self.resolve_ghost(raw, from), false);
+        }
         if raw.is_mod_decl {
             // Submodules live beside a `mod.rs` or any crate root, or
             // in a directory named after a plain module file. `a::b` is a `mod b;`
@@ -2900,7 +3104,7 @@ impl Resolver {
                 if !local
                     && !extern_only
                     && ctx.defines_path_head(from, name)
-                    && !self.rust_libs.contains_key(name)
+                    && self.rust_lib(name, from).is_none()
                 {
                     return (Target::Internal(from.to_path_buf()), false);
                 }
@@ -2913,7 +3117,7 @@ impl Resolver {
                     && !extern_only
                     && rest.is_empty()
                     && ctx.defines_macro(from, name)
-                    && !self.rust_libs.contains_key(name)
+                    && self.rust_lib(name, from).is_none()
                 {
                     return (Target::Internal(from.to_path_buf()), false);
                 }
@@ -2934,7 +3138,7 @@ impl Resolver {
                     // member, or the package's library from its binary or
                     // tests): its library's modules, as `crate::` reads
                     // them inside it. Else a crate from elsewhere.
-                    let Some(lib) = self.rust_libs.get(name) else {
+                    let Some(lib) = self.rust_lib(name, from) else {
                         return (Target::External(name.to_string()), false);
                     };
                     if rest.is_empty() {
@@ -3173,24 +3377,29 @@ impl Resolver {
         if self.has_file(&mod_rs) {
             return Some(mod_rs);
         }
+        // (A Rattle module is `dir.rt`, a crate's root `lib.rt` or
+        // `main.rt`: Rattle has no `mod.rt`.)
         if let Some(name) = dir.file_name() {
-            let mut sibling = name.to_os_string();
-            sibling.push(".rs");
-            let sibling = dir.with_file_name(sibling);
-            if self.has_file(&sibling) {
-                return Some(sibling);
+            for ext in [".rs", ".rt"] {
+                let mut sibling = name.to_os_string();
+                sibling.push(ext);
+                let sibling = dir.with_file_name(sibling);
+                if self.has_file(&sibling) {
+                    return Some(sibling);
+                }
             }
         }
-        for root in ["lib.rs", "main.rs"] {
+        // (A library's before a program's, in either dialect.)
+        for root in ["lib.rs", "lib.rt", "main.rs", "main.rt"] {
             let p = dir.join(root);
             if self.has_file(&p) {
                 return Some(p);
             }
         }
-        self.rust_crate_roots
+        self.rust_roots_in
+            .get(dir)?
             .iter()
-            .filter(|r| self.rust_is_crate_root(r, ctx))
-            .find(|r| self.rust_mod_dir(r, ctx) == dir)
+            .find(|r| self.rust_is_crate_root(r, ctx))
             .cloned()
     }
 
@@ -3201,10 +3410,12 @@ impl Resolver {
     /// `tests/misc.rs` is that crate's module `misc` — taken for a crate,
     /// its `use super::*;` led above the crate and stayed unresolved.
     fn rust_is_crate_root(&self, file: &Path, ctx: &Consulted<'_>) -> bool {
-        if !self.rust_crate_roots.iter().any(|r| r == file) {
+        // (Both lists are kept in order.)
+        let among = |roots: &[PathBuf]| roots.binary_search_by(|r| r.as_path().cmp(file)).is_ok();
+        if !among(&self.rust_crate_roots) {
             return false;
         }
-        if self.rust_named_roots.iter().any(|r| r == file) {
+        if among(&self.rust_named_roots) {
             return true;
         }
         // The module's name and the folder its declaring root sits in:
@@ -3251,7 +3462,12 @@ impl Resolver {
     ) -> Option<PathBuf> {
         self.rust_module_file(dir, segs).or_else(|| {
             let stem = from.file_stem().and_then(|s| s.to_str())?;
-            if !matches!(stem, "lib" | "main") || self.rust_is_crate_root(from, ctx) {
+            // A Rattle crate begins at whatever file its rule names
+            // (`root = "cat.rt"`), and the rule may be one the project's
+            // own macro writes: a Rattle file whose module is beside it and
+            // not below it is such a root.
+            let rattle = from.extension().is_some_and(|e| e == "rt");
+            if !(rattle || matches!(stem, "lib" | "main")) || self.rust_is_crate_root(from, ctx) {
                 return None;
             }
             self.rust_module_file(from.parent()?, segs)
@@ -3274,7 +3490,9 @@ impl Resolver {
         if self.has_file(&nested) {
             return Some(nested);
         }
-        None
+        // A Rattle module, in a crate of Rattle's.
+        let rattle = dir.join(format!("{last}.rt"));
+        self.has_file(&rattle).then_some(rattle)
     }
 
     // --- Python ---
@@ -4092,11 +4310,26 @@ fn ts_config_candidates(files: &[PathBuf]) -> Vec<&PathBuf> {
     found.into_iter().map(|(.., f)| f).collect()
 }
 
+/// Crate roots by the folder each is in, in their order.
+fn roots_by_folder(roots: &[PathBuf]) -> HashMap<PathBuf, Vec<PathBuf>> {
+    let mut by_folder: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    for root in roots {
+        if let Some(folder) = root.parent() {
+            by_folder
+                .entry(folder.to_path_buf())
+                .or_default()
+                .push(root.clone());
+        }
+    }
+    by_folder
+}
+
 /// Whether `path` is a file a local resolver reads for the WHOLE project —
 /// go.mod, pubspec.yaml, a composer.json (PHP's PSR-4 map), a Haskell
 /// package description (`.cabal`, `package.yaml`), a Cargo.toml (a crate's
 /// library name and targets), a pyproject.toml (Python's source roots), a
-/// build.zig (the modules it names), a
+/// build.zig (the modules it names), a Bazel package's `BUILD.bazel`
+/// (Rattle's crates) or an `antt-project.json` (an AnTT library), a
 /// tsconfig/jsconfig or a base one extends by the usual naming
 /// (`tsconfig.base.json`) — so a change to it re-resolves every file against
 /// a resolver that reads it again.
@@ -4113,7 +4346,9 @@ pub fn is_resolution_metadata(path: &Path) -> bool {
             | "pyproject.toml"
             | "package.json"
             | "build.zig"
-    ) || clew_core::imports::is_haskell_manifest(name)
+            | clew_core::antt::PROJECT_FILE
+    ) || clew_core::rattle::is_build_file(name)
+        || clew_core::imports::is_haskell_manifest(name)
         || ((name.starts_with("tsconfig") || name.starts_with("jsconfig"))
             && name.ends_with(".json"))
 }
@@ -4985,7 +5220,7 @@ impl ImportGraph {
                 namespaces_changed.extend(self.namespaces.set(file, Vec::new()));
                 continue;
             };
-            if lang_of(file) == Some("rust")
+            if matches!(lang_of(file), Some("rust" | "rattle"))
                 && self
                     .ctx
                     .set(file, RustFacts::of(&queued.raw, queued.items.clone()))
@@ -5243,7 +5478,7 @@ impl ImportGraph {
         let Some(lang) = lang_of(file) else {
             return (Vec::new(), Vec::new());
         };
-        let consulted = Consulted::new(&self.ctx);
+        let consulted = Consulted::of(&self.ctx, resolver);
         let raws = self.raw.get(file).map(|r| r.as_slice()).unwrap_or(&[]);
         // A Java file's own `package` line says where its source root is.
         let package = matches!(lang, "java" | "kotlin" | "scala")
@@ -5261,16 +5496,20 @@ impl ImportGraph {
             .iter()
             .filter(|r| !is_declaration(lang, r))
             .map(|r| {
-                let (target, inferred) = if lang == "rust" {
-                    resolver.resolve_rust_inferred(r, file, &consulted)
+                let rust = matches!(lang, "rust" | "rattle");
+                // (What a Rattle file takes from AnTT is no `use` of Rust's.)
+                let ghost = clew_core::rattle::ghost(&r.module).is_some();
+                // (A file linked into place is read as of the place.)
+                let (target, inferred, placed) = if rust {
+                    resolver.rust_where_it_stands(r, file, &consulted)
                 } else {
                     let target = resolver.resolve_with(r, file, lang, &self.ctx, &declared);
-                    (target, false)
+                    (target, false, file)
                 };
                 let kind = if r.is_mod_decl {
                     EdgeKind::ModDecl
-                } else if lang == "rust" {
-                    resolver.rust_use_kind(r, file, &target, inferred, &consulted)
+                } else if rust && !ghost {
+                    resolver.rust_use_kind(r, placed, &target, inferred, &consulted)
                 } else if lang == "dart" && r.module.starts_with(DART_PART_OF) {
                     // A part reaching its own library: inside the library,
                     // no dependency (with the library's `part`, no cycle).
@@ -5284,7 +5523,8 @@ impl ImportGraph {
                     EdgeKind::Use
                 };
                 Edge {
-                    target,
+                    // (What Rust's rules found at a place is the file.)
+                    target: resolver.own_file(target),
                     specifier: r.module.clone(),
                     line: r.line,
                     kind,
@@ -5299,7 +5539,15 @@ impl ImportGraph {
             .filter(|e| {
                 !(matches!(
                     lang,
-                    "rust" | "java" | "kotlin" | "scala" | "elixir" | "dafny" | "markdown"
+                    "rust"
+                        | "rattle"
+                        | "antt"
+                        | "java"
+                        | "kotlin"
+                        | "scala"
+                        | "elixir"
+                        | "dafny"
+                        | "markdown"
                 ) && e.target == Target::Internal(file.to_path_buf()))
             })
             // Nor is a Blood file's naming of a namespace it is itself in.
@@ -7813,6 +8061,10 @@ mod tests {
             assert!(is_resolution_metadata(Path::new(name)), "{name}");
         }
         assert!(!is_resolution_metadata(Path::new(".cabal")));
+        for name in ["shop/BUILD.bazel", "BUILD", "lib/antt-project.json"] {
+            assert!(is_resolution_metadata(Path::new(name)), "{name}");
+        }
+        assert!(!is_resolution_metadata(Path::new("shop/build")));
         assert!(!is_resolution_metadata(Path::new("package-lock.json")));
     }
 
@@ -8474,6 +8726,746 @@ mod resolution_tests {
 
     fn graph_from_sources(root: &Path, sources: &[(&str, &str)]) -> ImportGraph {
         graph_with(root, sources, true)
+    }
+
+    fn md(module: &str) -> RawImport {
+        RawImport {
+            is_mod_decl: true,
+            ..ri(module)
+        }
+    }
+
+    /// What a `BUILD.bazel` says of its folder's crates, as the server
+    /// reads it: each library with its root where one is named, the other
+    /// crates likewise, and the labels its rules are built with.
+    fn rattle_package(
+        libraries: &[(&str, Option<&str>)],
+        programs: &[(&str, Option<&str>)],
+        deps: &[&str],
+    ) -> clew_protocol::RattlePackage {
+        let crates = |named: &[(&str, Option<&str>)]| -> Vec<(String, Option<String>)> {
+            named
+                .iter()
+                .map(|(name, root)| (name.to_string(), root.map(str::to_string)))
+                .collect()
+        };
+        clew_protocol::RattlePackage {
+            libraries: crates(libraries),
+            programs: crates(programs),
+            deps: deps.iter().map(|d| d.to_string()).collect(),
+        }
+    }
+
+    /// The Rattle project the tests below read.
+    fn rattle_project(root: &Path) -> Resolver {
+        resolver(
+            root,
+            &[
+                "MODULE.bazel",
+                "library/core/BUILD.bazel",
+                "library/core/src/lib.rt",
+                "library/core/src/marker.rt",
+                "shop/BUILD.bazel",
+                "shop/src/lib.rt",
+                "shop/src/cart.rt",
+                "shop/src/cart/lines.rt",
+                "shop/src/pricing.rt",
+                "shop/till/main.rt",
+                "shop/specs/Lib.antt",
+                "shop/specs/Totals.antt",
+                "shop/specs/Lemmas.antt",
+                "shop/specs/Lemmas/Lists.antt",
+                "shop/lemmas/Sums.antt",
+                "shop/lemmas/Sums/Ordered.antt",
+                "shop/lemmas/Lists/Sorted.antt",
+                "shop/programs/cat.rt",
+                "shop/programs/words.rt",
+                "shop/programs/words/split.rt",
+                "shop/proofs/Lib.antt",
+                "shop/proofs/Events.antt",
+                "shop/proofs/Events/Late.antt",
+                "rates/BUILD.bazel",
+                "rates/code/root.rt",
+                "rates/code/table.rt",
+                "other/rates/BUILD.bazel",
+                "other/rates/src/lib.rt",
+                "lib/antt-project.json",
+                "lib/src/Lib.antt",
+                "lib/src/List.antt",
+                "lib/src/List/Sorted.antt",
+                "orders/antt-project.json",
+                "made/antt-project.json",
+                "orders/Lib.antt",
+                "orders/Late.antt",
+            ],
+        )
+        .with_manifests(&clew_protocol::SourceManifests {
+            rattle: vec![
+                (
+                    "library/core/BUILD.bazel".into(),
+                    rattle_package(&[("core", None)], &[], &[]),
+                ),
+                (
+                    "shop/BUILD.bazel".into(),
+                    rattle_package(
+                        &[("shop", None)],
+                        &[("till", Some("till/main.rt"))],
+                        &["//other/rates:fast-rates.proved", ":shop", "@elsewhere//x"],
+                    ),
+                ),
+                (
+                    "rates/BUILD.bazel".into(),
+                    rattle_package(&[("fast_rates", Some("code/root.rt"))], &[], &[]),
+                ),
+                (
+                    "other/rates/BUILD.bazel".into(),
+                    rattle_package(&[("fast_rates", None)], &[], &[]),
+                ),
+            ],
+            antt: vec![
+                (
+                    "lib/antt-project.json".into(),
+                    clew_protocol::AnttLibrary {
+                        name: "std".into(),
+                        src: "src".into(),
+                        mounts: Vec::new(),
+                    },
+                ),
+                (
+                    "orders/antt-project.json".into(),
+                    clew_protocol::AnttLibrary {
+                        name: "orders".into(),
+                        src: ".".into(),
+                        mounts: vec![
+                            ("base".into(), "../lib".into()),
+                            ("far".into(), "../build/mounts/far".into()),
+                        ],
+                    },
+                ),
+                (
+                    "made/antt-project.json".into(),
+                    clew_protocol::AnttLibrary {
+                        name: "Made".into(),
+                        src: "../build/made/src".into(),
+                        mounts: Vec::new(),
+                    },
+                ),
+            ],
+            ..Default::default()
+        })
+    }
+
+    /// A Rattle program begins at whatever file its rule names, and the
+    /// rule may be nowhere the project reads: such a file's module is the
+    /// file beside it. One with a folder of its name has its modules there.
+    #[test]
+    fn a_rattle_root_named_by_no_rule_has_its_modules_beside_it() {
+        let root = Path::new("/p");
+        let r = rattle_project(root);
+        let at = |from: &str, raw: RawImport| r.resolve(&raw, &root.join(from), "rattle");
+        let file = |rel: &str| Target::Internal(root.join(rel));
+        assert_eq!(
+            at("shop/programs/cat.rt", md("words")),
+            file("shop/programs/words.rt")
+        );
+        assert_eq!(
+            at("shop/programs/words.rt", md("split")),
+            file("shop/programs/words/split.rt")
+        );
+        assert_eq!(
+            at("shop/programs/cat.rt", md("nowhere")),
+            Target::Unresolved("nowhere".into())
+        );
+        // Rust's own files keep Rust's rule: below, never beside.
+        let rust = resolver(
+            root,
+            &["tool/src/lib.rs", "tool/src/extra.rs", "tool/src/words.rs"],
+        );
+        assert_eq!(
+            rust.resolve(&md("words"), &root.join("tool/src/extra.rs"), "rust"),
+            Target::Unresolved("words".into())
+        );
+    }
+
+    /// A Rattle crate is a Bazel package's: another crate is found by the
+    /// name its rule gives it — the one the importing crate is built with,
+    /// of two so named — its modules as Rust's are, with a module's own
+    /// in the folder of its name beside it; `core` is every crate's.
+    #[test]
+    fn rattle_crates_go_by_their_rules_names() {
+        let root = Path::new("/p");
+        let r = rattle_project(root);
+        let at = |from: &str, raw: RawImport| r.resolve(&raw, &root.join(from), "rattle");
+        let file = |rel: &str| Target::Internal(root.join(rel));
+        // Its own modules.
+        assert_eq!(at("shop/src/lib.rt", md("cart")), file("shop/src/cart.rt"));
+        assert_eq!(
+            at("shop/src/cart.rt", md("lines")),
+            file("shop/src/cart/lines.rt")
+        );
+        assert_eq!(
+            at("shop/src/pricing.rt", ri("crate::cart::lines::Line")),
+            file("shop/src/cart/lines.rt")
+        );
+        assert_eq!(
+            at("shop/src/pricing.rt", ri("super::cart::Cart")),
+            file("shop/src/cart.rt")
+        );
+        assert_eq!(
+            at("shop/src/cart/lines.rt", ri("super::Cart")),
+            file("shop/src/cart.rt")
+        );
+        // A program of the folder names the folder's library.
+        assert_eq!(
+            at("shop/till/main.rt", ri("shop::pricing::total_of")),
+            file("shop/src/pricing.rt")
+        );
+        // The crate it is built with, by the name its rule's gives it: the
+        // deeper of the two `fast_rates`. A crate built with neither
+        // means the shallower, whose root its rule names.
+        assert_eq!(
+            at("shop/src/pricing.rt", ri("fast_rates::Rate")),
+            file("other/rates/src/lib.rt")
+        );
+        assert_eq!(
+            at("library/core/src/lib.rt", ri("fast_rates::table::Row")),
+            file("rates/code/table.rt")
+        );
+        // The library every crate is built with is named by none.
+        assert_eq!(
+            at("shop/src/cart.rt", ri("core::marker::Model")),
+            file("library/core/src/marker.rt")
+        );
+        assert_eq!(
+            at("shop/src/lib.rt", ri("serde::Serialize")),
+            Target::External("serde".into())
+        );
+    }
+
+    /// What Rattle code takes from AnTT, and an AnTT file from another: a
+    /// crate's `specs/`, `lemmas/` and `proofs/` as modules of
+    /// `Rattle.<crate>`, a module made from its code as the file the code
+    /// begins at, a library's by its name from its project file, and a
+    /// module's own in the folder of its name.
+    #[test]
+    fn antt_modules_are_found_in_crates_and_libraries() {
+        let root = Path::new("/p");
+        let r = rattle_project(root);
+        let file = |rel: &str| Target::Internal(root.join(rel));
+        let ghost = |from: &str, path: &str| {
+            r.resolve(&ri(&format!("antt:{path}")), &root.join(from), "rattle")
+        };
+        let from = "shop/src/pricing.rt";
+        assert_eq!(
+            ghost(from, "Rattle.shop.specs.Totals"),
+            file("shop/specs/Totals.antt")
+        );
+        // A lemma is a module below `specs/Lemmas.antt`, which lists
+        // them: its file is in the crate's `lemmas/`.
+        assert_eq!(
+            ghost(from, "Rattle.shop.specs.Lemmas.Sums.sums_agree"),
+            file("shop/lemmas/Sums.antt")
+        );
+        assert_eq!(
+            ghost(from, "Rattle.shop.specs.Lemmas.Sums.Ordered"),
+            file("shop/lemmas/Sums/Ordered.antt")
+        );
+        assert_eq!(
+            ghost(from, "Rattle.shop.specs.Lemmas"),
+            file("shop/specs/Lemmas.antt")
+        );
+        assert_eq!(
+            r.resolve(&md("Sums"), &root.join("shop/specs/Lemmas.antt"), "antt"),
+            file("shop/lemmas/Sums.antt")
+        );
+        assert_eq!(
+            r.resolve(&md("Ordered"), &root.join("shop/lemmas/Sums.antt"), "antt"),
+            file("shop/lemmas/Sums/Ordered.antt")
+        );
+        // A module of the list's own folder lists more of them, kept the
+        // same way below `lemmas/`.
+        assert_eq!(
+            r.resolve(&md("Lists"), &root.join("shop/specs/Lemmas.antt"), "antt"),
+            file("shop/specs/Lemmas/Lists.antt")
+        );
+        assert_eq!(
+            r.resolve(
+                &md("Sorted"),
+                &root.join("shop/specs/Lemmas/Lists.antt"),
+                "antt"
+            ),
+            file("shop/lemmas/Lists/Sorted.antt")
+        );
+        assert_eq!(
+            ghost(from, "Rattle.shop.specs.Lemmas.Lists.Sorted.stays_sorted"),
+            file("shop/lemmas/Lists/Sorted.antt")
+        );
+        assert_eq!(
+            ghost(from, "Rattle.shop.specs.Lemmas.Lists"),
+            file("shop/specs/Lemmas/Lists.antt")
+        );
+        // (What `specs/` has no module for is its own module's to say.)
+        assert_eq!(
+            ghost(from, "Rattle.shop.specs.Sums"),
+            file("shop/specs/Lib.antt")
+        );
+        // What a contract names of the crate's own specifications.
+        assert_eq!(ghost(from, "specs"), file("shop/specs/Lib.antt"));
+        // A block that takes a module whole.
+        assert_eq!(ghost(from, "=std.List"), file("lib/src/List.antt"));
+        // A module made from a crate's code: where that code begins — the
+        // crate's own, or the one it is built with.
+        assert_eq!(
+            ghost(from, "Rattle.shop.contracts"),
+            file("shop/src/lib.rt")
+        );
+        assert_eq!(
+            ghost(from, "Rattle.fast_rates.types"),
+            file("other/rates/src/lib.rt")
+        );
+        // A program of the folder, which is no library: its specifications
+        // are the folder's.
+        assert_eq!(
+            ghost("shop/till/main.rt", "Rattle.till.specs.Totals"),
+            file("shop/specs/Totals.antt")
+        );
+        // And a module made from its code is where the program's begins,
+        // not the folder's library's.
+        assert_eq!(
+            ghost("shop/till/main.rt", "Rattle.till.crate.needs"),
+            file("shop/till/main.rt")
+        );
+        assert_eq!(
+            ghost("shop/till/main.rt", "Rattle.shop.types"),
+            file("shop/src/lib.rt")
+        );
+        // A crate the project does not hold.
+        assert_eq!(
+            ghost(from, "Rattle.elsewhere.specs.Sets"),
+            Target::External("Rattle.elsewhere".into())
+        );
+        // A Rust path that begins at a crate called `antt` is no ghost
+        // code's: the crate, from elsewhere here.
+        assert_eq!(
+            r.resolve(&ri("antt::ast::Term"), &root.join(from), "rattle"),
+            Target::External("antt".into())
+        );
+
+        let at = |from: &str, raw: RawImport| r.resolve(&raw, &root.join(from), "antt");
+        // A crate's proofs, from inside it.
+        assert_eq!(
+            at("shop/proofs/Lib.antt", md("Events")),
+            file("shop/proofs/Events.antt")
+        );
+        assert_eq!(
+            at("shop/proofs/Events.antt", md("Late")),
+            file("shop/proofs/Events/Late.antt")
+        );
+        assert_eq!(
+            at("shop/proofs/Lib.antt", ri("crate.proofs.Events.Late")),
+            file("shop/proofs/Events/Late.antt")
+        );
+        assert_eq!(
+            at("shop/proofs/Events.antt", ri("Rattle.shop.specs.Totals")),
+            file("shop/specs/Totals.antt")
+        );
+        assert_eq!(
+            at("shop/proofs/Events.antt", ri("Rattle.shop.crate.needs")),
+            file("shop/src/lib.rt")
+        );
+        // A module it holds itself, by the name alone.
+        assert_eq!(
+            at("shop/proofs/Events.antt", ri("Late")),
+            file("shop/proofs/Events/Late.antt")
+        );
+        // A library's modules, from its name down: the longest beginning
+        // that is a file, its own module for the name alone.
+        assert_eq!(
+            at("shop/specs/Totals.antt", ri("std.List.Sorted.merge")),
+            file("lib/src/List/Sorted.antt")
+        );
+        assert_eq!(
+            at("lib/src/List.antt", ri("std.List.Sorted")),
+            file("lib/src/List/Sorted.antt")
+        );
+        assert_eq!(at("orders/Late.antt", ri("std")), file("lib/src/Lib.antt"));
+        // A library mounted from a folder the project holds nothing of,
+        // and one whose modules a build lays out: libraries from elsewhere.
+        assert_eq!(
+            at("orders/Late.antt", ri("far.Away.thing")),
+            Target::External("far".into())
+        );
+        assert_eq!(
+            at("orders/Late.antt", ri("Made.Tables.row")),
+            Target::External("Made".into())
+        );
+        // Its own library, whose modules are in its folder, and one it
+        // gives a name to.
+        assert_eq!(
+            at("orders/Late.antt", ri("orders")),
+            file("orders/Lib.antt")
+        );
+        assert_eq!(
+            at("orders/Lib.antt", ri("orders.Late")),
+            file("orders/Late.antt")
+        );
+        assert_eq!(
+            at("orders/Late.antt", ri("base.List")),
+            file("lib/src/List.antt")
+        );
+        // What is built in, a library that is not here, and a name in
+        // scope — which is nothing of another file's.
+        assert_eq!(
+            at("orders/Late.antt", ri("Prim.Native.Nat")),
+            Target::External("Prim".into())
+        );
+        assert_eq!(
+            at("orders/Late.antt", ri("mathlib.Order.Basic")),
+            Target::External("mathlib".into())
+        );
+        assert_eq!(at("orders/Late.antt", ri("List")), file("orders/Late.antt"));
+        assert_eq!(
+            at("orders/Lib.antt", md("Gone")),
+            Target::Unresolved("Gone".into())
+        );
+    }
+
+    /// A file kept elsewhere and linked into its crate — as Rattle's own
+    /// repository keeps what it took from others — is found by what names
+    /// its place, and is itself read as of that place: its `mod`, its
+    /// `super` and its `crate` are the crate's it is linked into. A link
+    /// to no file of the project, or where a file is, is none.
+    #[test]
+    fn a_file_linked_into_its_crate_is_read_where_it_is_linked() {
+        let root = Path::new("/p");
+        let link = |place: &str, file: &str| (place.to_string(), file.to_string());
+        let r = resolver(
+            root,
+            &[
+                "alloc/BUILD.bazel",
+                "alloc/src/lib.rt",
+                "alloc/src/vec/bounds.rt",
+                "alloc/specs/Lib.antt",
+                "third_party/rust/alloc/src/vec.rt",
+                "third_party/rust/alloc/src/vec/buffer.rt",
+                "third_party/lean/alloc/specs/Vec.antt",
+            ],
+        )
+        .with_manifests(&clew_protocol::SourceManifests {
+            rattle: vec![(
+                "alloc/BUILD.bazel".into(),
+                rattle_package(&[("alloc", None)], &[], &[]),
+            )],
+            links: vec![
+                link("alloc/src/vec.rt", "third_party/rust/alloc/src/vec.rt"),
+                link(
+                    "alloc/src/vec/buffer.rt",
+                    "third_party/rust/alloc/src/vec/buffer.rt",
+                ),
+                link(
+                    "alloc/specs/Vec.antt",
+                    "third_party/lean/alloc/specs/Vec.antt",
+                ),
+                link("alloc/src/gone.rt", "third_party/rust/alloc/src/gone.rt"),
+                link("alloc/src/lib.rt", "third_party/rust/alloc/src/vec.rt"),
+                link("../out.rt", "alloc/src/lib.rt"),
+            ],
+            ..Default::default()
+        });
+        let file = |rel: &str| Target::Internal(root.join(rel));
+        let (vec, buffer) = (
+            "third_party/rust/alloc/src/vec.rt",
+            "third_party/rust/alloc/src/vec/buffer.rt",
+        );
+        let at = |from: &str, raw: RawImport| r.resolve(&raw, &root.join(from), "rattle");
+        // What names the place finds the file.
+        assert_eq!(at("alloc/src/lib.rt", md("vec")), file(vec));
+        assert_eq!(at("alloc/src/vec/bounds.rt", ri("super::Vec")), file(vec));
+        assert_eq!(
+            at(
+                "alloc/src/vec/bounds.rt",
+                ri("crate::vec::buffer::make_room")
+            ),
+            file(buffer)
+        );
+        // The file is read as of its place.
+        assert_eq!(at(vec, md("buffer")), file(buffer));
+        assert_eq!(at(vec, md("bounds")), file("alloc/src/vec/bounds.rt"));
+        assert_eq!(
+            at(buffer, ri("super::bounds::check")),
+            file("alloc/src/vec/bounds.rt")
+        );
+        assert_eq!(at(buffer, ri("crate::vec::Vec")), file(vec));
+        // (What names the file itself is the file, by its own name.)
+        assert_eq!(at(vec, ri("self::Vec")), file(vec));
+        // No file is at the end of this one.
+        assert_eq!(
+            at("alloc/src/lib.rt", md("gone")),
+            Target::Unresolved("gone".into())
+        );
+        // An AnTT module linked among a crate's specifications.
+        let spec = "third_party/lean/alloc/specs/Vec.antt";
+        let antt = |from: &str, raw: RawImport| r.resolve(&raw, &root.join(from), "antt");
+        assert_eq!(antt("alloc/specs/Lib.antt", md("Vec")), file(spec));
+        assert_eq!(
+            antt(spec, ri("Rattle.alloc.specs")),
+            file("alloc/specs/Lib.antt")
+        );
+        assert_eq!(
+            at("alloc/src/vec/bounds.rt", ri("antt:Rattle.alloc.specs.Vec")),
+            file(spec)
+        );
+    }
+
+    /// A file that is a crate's own and linked into another's too is
+    /// both's: what it names is looked for from where it is linked first,
+    /// then from where it is. One linked into two crates is read from
+    /// each in turn.
+    #[test]
+    fn a_file_of_two_crates_is_read_from_each() {
+        let root = Path::new("/p");
+        let link = |place: &str, file: &str| (place.to_string(), file.to_string());
+        let r = resolver(
+            root,
+            &[
+                "a/BUILD.bazel",
+                "a/src/lib.rt",
+                "a/src/util.rt",
+                "a/src/only_a.rt",
+                "a/src/both.rt",
+                "b/BUILD.bazel",
+                "b/src/lib.rt",
+                "b/src/both.rt",
+                "c/BUILD.bazel",
+                "c/src/lib.rt",
+                "c/src/only_c.rt",
+                "kept/shared.rt",
+            ],
+        )
+        .with_manifests(&clew_protocol::SourceManifests {
+            rattle: vec![
+                (
+                    "a/BUILD.bazel".into(),
+                    rattle_package(&[("a", None)], &[], &[]),
+                ),
+                (
+                    "b/BUILD.bazel".into(),
+                    rattle_package(&[("b", None)], &[], &[]),
+                ),
+                (
+                    "c/BUILD.bazel".into(),
+                    rattle_package(&[("c", None)], &[], &[]),
+                ),
+            ],
+            links: vec![
+                link("b/src/util.rt", "a/src/util.rt"),
+                link("b/src/shared.rt", "kept/shared.rt"),
+                link("c/src/shared.rt", "kept/shared.rt"),
+            ],
+            ..Default::default()
+        });
+        let file = |rel: &str| Target::Internal(root.join(rel));
+        let at = |from: &str, raw: RawImport| r.resolve(&raw, &root.join(from), "rattle");
+        // In `b` where `b` has it, else in `a`, whose own the file is.
+        assert_eq!(
+            at("a/src/util.rt", ri("crate::both::f")),
+            file("b/src/both.rt")
+        );
+        assert_eq!(
+            at("a/src/util.rt", ri("crate::only_a::f")),
+            file("a/src/only_a.rt")
+        );
+        assert_eq!(at("b/src/lib.rt", md("util")), file("a/src/util.rt"));
+        assert_eq!(at("a/src/lib.rt", md("util")), file("a/src/util.rt"));
+        // One kept apart and linked into two crates.
+        assert_eq!(
+            at("kept/shared.rt", ri("crate::both::f")),
+            file("b/src/both.rt")
+        );
+        assert_eq!(
+            at("kept/shared.rt", ri("crate::only_c::f")),
+            file("c/src/only_c.rt")
+        );
+        // (What neither has is its first crate's, by elimination.)
+        assert_eq!(
+            at("kept/shared.rt", ri("crate::nowhere::f")),
+            file("b/src/lib.rt")
+        );
+    }
+
+    /// A repository that builds its tools with Cargo beside its Rattle: a
+    /// Cargo package's files are Cargo's, under a Rattle package's folder
+    /// too — its `core` is not Rattle's, and a sibling crate is found as
+    /// Cargo names it. A file in Rust's dialect with no Cargo package
+    /// above it is its Rattle crate's.
+    #[test]
+    fn a_cargo_package_under_a_rattle_one_is_cargos() {
+        let root = Path::new("/p");
+        let r = resolver(
+            root,
+            &[
+                "BUILD.bazel",
+                "src/main.rt",
+                "src/dialect.rs",
+                "library/core/BUILD.bazel",
+                "library/core/src/lib.rt",
+                "tools/fmt/Cargo.toml",
+                "tools/fmt/src/lib.rs",
+                "tools/lint/Cargo.toml",
+                "tools/lint/src/main.rs",
+            ],
+        )
+        .with_manifests(&clew_protocol::SourceManifests {
+            rattle: vec![
+                (
+                    "BUILD.bazel".into(),
+                    rattle_package(&[], &[("top", None)], &["//library/core"]),
+                ),
+                (
+                    "library/core/BUILD.bazel".into(),
+                    rattle_package(&[("core", None)], &[], &[]),
+                ),
+            ],
+            cargo: vec![
+                (
+                    "tools/fmt/Cargo.toml".into(),
+                    clew_protocol::CargoTargets {
+                        lib_name: "fmt_tool".into(),
+                        lib_path: "src/lib.rs".into(),
+                        target_paths: Vec::new(),
+                    },
+                ),
+                (
+                    "tools/lint/Cargo.toml".into(),
+                    clew_protocol::CargoTargets {
+                        lib_name: "lint".into(),
+                        lib_path: "src/lib.rs".into(),
+                        target_paths: Vec::new(),
+                    },
+                ),
+            ],
+            ..Default::default()
+        });
+        let file = |rel: &str| Target::Internal(root.join(rel));
+        let rust = |from: &str, path: &str| r.resolve(&ri(path), &root.join(from), "rust");
+        assert_eq!(
+            rust("tools/lint/src/main.rs", "fmt_tool::Style"),
+            file("tools/fmt/src/lib.rs")
+        );
+        assert_eq!(
+            rust("tools/lint/src/main.rs", "core::fmt::Debug"),
+            Target::External("core".into())
+        );
+        // Rattle's own, in either dialect.
+        assert_eq!(
+            rust("src/dialect.rs", "core::marker::Model"),
+            file("library/core/src/lib.rt")
+        );
+        assert_eq!(
+            r.resolve(
+                &ri("core::marker::Model"),
+                &root.join("src/main.rt"),
+                "rattle"
+            ),
+            file("library/core/src/lib.rt")
+        );
+    }
+
+    /// A folder's library comes before its program as what the folder's
+    /// modules are of, whichever dialect each is in.
+    #[test]
+    fn a_folders_library_owns_its_modules_before_its_program() {
+        let root = Path::new("/p");
+        let r = resolver(
+            root,
+            &["kit/src/lib.rt", "kit/src/main.rs", "kit/src/part.rt"],
+        );
+        assert_eq!(
+            r.resolve(&ri("super::Item"), &root.join("kit/src/part.rt"), "rattle"),
+            Target::Internal(root.join("kit/src/lib.rt"))
+        );
+    }
+
+    /// The graph of such a project: each arrow from a file and to a file,
+    /// none to a place — and a name a linked module re-exports followed
+    /// through that module's own `use`s, which are held under its own
+    /// name.
+    #[test]
+    fn the_graph_draws_linked_files_by_their_own_names() {
+        let root = Path::new("/p");
+        let (lib, bounds, vec, buffer) = (
+            "alloc/src/lib.rt",
+            "alloc/src/vec/bounds.rt",
+            "third_party/rust/alloc/src/vec.rt",
+            "third_party/rust/alloc/src/vec/buffer.rt",
+        );
+        let sources: &[(&str, &str)] = &[
+            (lib, "pub mod vec;\n"),
+            (
+                vec,
+                "mod bounds;\nmod buffer;\npub use self::buffer::make_room;\npub struct Vec;\n",
+            ),
+            (buffer, "use super::Vec;\npub fn make_room() {}\n"),
+            (
+                bounds,
+                "use super::Vec;\nuse super::make_room;\npub fn check() {}\n",
+            ),
+        ];
+        let names: Vec<&str> = sources.iter().map(|(f, _)| *f).collect();
+        let r = resolver(root, &names).with_manifests(&clew_protocol::SourceManifests {
+            links: vec![
+                ("alloc/src/vec.rt".into(), vec.into()),
+                ("alloc/src/vec/buffer.rt".into(), buffer.into()),
+            ],
+            ..Default::default()
+        });
+        let mut batch = ImportBatch::default();
+        for (f, src) in sources {
+            let abs = root.join(f);
+            let facts = crate::index::analyze_file(&abs, f, src, "rattle");
+            let items = rust_item_keys(&abs, &facts.symbols);
+            batch.set(
+                abs,
+                FileImports {
+                    raw: facts.imports,
+                    items,
+                },
+            );
+        }
+        let mut g = ImportGraph::default();
+        g.apply(&batch, &r, lang_of);
+        let to = |files: &[&str]| -> Vec<PathBuf> {
+            let mut files: Vec<PathBuf> = files.iter().map(|f| root.join(f)).collect();
+            files.sort();
+            files
+        };
+        let all = |file: &str| -> Vec<PathBuf> {
+            let mut found: Vec<PathBuf> = g
+                .imports(&root.join(file))
+                .iter()
+                .filter_map(|e| match &e.target {
+                    Target::Internal(p) => Some(p.clone()),
+                    _ => None,
+                })
+                .collect();
+            found.sort();
+            found.dedup();
+            found
+        };
+        assert_eq!(all(lib), to(&[vec]));
+        assert_eq!(all(vec), to(&[bounds, buffer]));
+        assert_eq!(all(buffer), to(&[vec]));
+        // `make_room` is `vec`'s by re-export: the arrow goes to where it
+        // is written.
+        assert_eq!(all(bounds), to(&[vec, buffer]));
+        for (f, _) in sources {
+            let unresolved: Vec<&Edge> = g
+                .imports(&root.join(f))
+                .iter()
+                .filter(|e| !matches!(e.target, Target::Internal(_)))
+                .collect();
+            assert!(unresolved.is_empty(), "{f}: {unresolved:?}");
+        }
     }
 
     /// A Dafny file reaches the files it includes, by their paths, and

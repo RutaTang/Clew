@@ -62,7 +62,7 @@ pub fn language_options(
     let mut toolchains = BTreeMap::new();
     for language in [
         "lean", "dart", "zig", "java", "ruby", "erlang", "haskell", "kotlin", "scala", "elixir",
-        "dafny", "lua", "swift", "blood",
+        "dafny", "lua", "swift", "blood", "antt",
     ] {
         if has(language) {
             toolchains.insert(
@@ -665,6 +665,13 @@ pub fn toolchain_candidates(
             "dafny",
             &["/opt/homebrew/bin", "/usr/local/bin"],
             &[".dotnet/tools", ".local/bin"],
+        ),
+        // `antt` is built from Rattle's repository: wherever it was put.
+        "antt" => programs(
+            host,
+            "antt",
+            &["/opt/homebrew/bin", "/usr/local/bin"],
+            &[".cargo/bin", ".local/bin"],
         ),
         // Where Blood's installer puts it.
         "blood" => programs(

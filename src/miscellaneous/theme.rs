@@ -2025,6 +2025,11 @@ pub fn language_hue(lang: Option<&str>) -> Color {
         Some("elixir") => rgb(0x8e6bbf),
         Some("dafny") => rgb(0xd8b23a),
         Some("blood") => rgb(0xb8323c),
+        // The teal of its mark's dot — the R's orange is Rust's here, and a
+        // Rattle crate may hold Rust files too — and cornflower for the
+        // proofs beside both.
+        Some("rattle") => rgb(0x5cc8a8),
+        Some("antt") => rgb(0x6b8be0),
         Some("solidity") => rgb(0x62a0b0),
         Some("lua") => rgb(0x4a63d6),
         Some("swift") => rgb(0xf56a3f),

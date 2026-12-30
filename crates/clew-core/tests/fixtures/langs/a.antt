@@ -1,0 +1,30 @@
+-- What a cart's lines come to.
+from Prim.Native.Nat use ℕ
+from std.List use List, map
+use Rattle.shop.specs.Rates as rates
+
+pub mod Rates
+
+-- A line's price, in hundredths.
+abbrev pub price : ℕ → ℕ
+price n = n
+
+{- Every line's price, added up. -}
+pub sum : List ℕ → ℕ
+sum [] = 0
+sum (x ∷ xs) = price x + sum xs
+
+pub data Kind : Type 0 where
+  one two : Kind
+  many : ℕ → Kind
+
+pub record Cart (A : Type 0) : Type 0 where
+  pub items : List A
+  -- What the items come to.
+  pub total : ℕ
+
+axiom most : ℕ
+
+mod _ {ℓ} {A : Type ℓ} where
+  pub IsTotal : List ℕ → ℕ → Type 0
+  IsTotal items total = sum items ≡ total

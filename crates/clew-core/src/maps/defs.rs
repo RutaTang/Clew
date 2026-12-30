@@ -106,6 +106,25 @@ impl<'c> Defs<'c> {
             .collect()
     }
 
+    /// [`Defs::named`] among the files of `langs` alone: no other file is
+    /// read for what it defines. (A trait's name is a word of many files
+    /// that are no code of its language — a project's proofs, its pages —
+    /// and reading each for its definitions took minutes on one with tens
+    /// of thousands of them.)
+    pub fn named_in(&self, name: &str, langs: &[crate::highlight::Lang]) -> Vec<&'c Def> {
+        if name.is_empty() {
+            return Vec::new();
+        }
+        self.corpus
+            .files
+            .iter()
+            .filter(|s| s.lang.is_some_and(|l| langs.contains(&l)))
+            .filter(|s| s.text.contains(name))
+            .flat_map(|s| s.defs())
+            .filter(|d| d.name == name)
+            .collect()
+    }
+
     /// The definition `name` most likely meant from `from` (a file): a
     /// member of `class` when one is named, else the one in `from`, then
     /// the one nearest it by path.

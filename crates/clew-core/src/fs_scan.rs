@@ -765,6 +765,79 @@ pub fn walk_lists(root: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
         .collect()
 }
 
+/// The most links [`file_links`] gives: Rattle's own repository has some
+/// 1,200.
+pub const MAX_FILE_LINKS: usize = 8192;
+
+/// The links of the project that stand for files of it, as the scan's walk
+/// meets them: each link whose name ends in one of `exts` and leads to a
+/// regular file among `listed` (the project's files, relative) — where the
+/// link is, then the file — in order.
+///
+/// A project may keep a file in one place and link it into the place its
+/// language reads it at: Rattle's own repository keeps the code it took
+/// from elsewhere under `third_party/` and links each file into its crate.
+/// The scan lists no link, and nothing reads a file by a link's name; this
+/// only says that the name is another file's, so that what names the file
+/// by where it stands (`mod vec;`, `use super::Vec`) finds it.
+pub fn file_links(root: &Path, exts: &[&str], listed: &HashSet<&str>) -> Vec<(String, String)> {
+    let Ok(top) = root.canonicalize() else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, String)> = links_under(root, exts)
+        .into_iter()
+        .filter_map(|(place, file)| {
+            // A file of the project, or nothing to this.
+            let place = crate::rel_string(place.strip_prefix(root).ok()?);
+            let file = crate::rel_string(file.strip_prefix(&top).ok()?);
+            (listed.contains(file.as_str()) && !listed.contains(place.as_str()))
+                .then_some((place, file))
+        })
+        .collect();
+    found.sort();
+    found.truncate(MAX_FILE_LINKS);
+    found
+}
+
+/// Where `file` is linked into under `root`: each link named as one of
+/// `exts` that leads to it ([`file_links`]), in order. Asked when a file is
+/// run, for the build that is above the place and not above the file.
+pub fn places_of(root: &Path, file: &Path, exts: &[&str]) -> Vec<PathBuf> {
+    let Ok(own) = file.canonicalize() else {
+        return Vec::new();
+    };
+    let mut places: Vec<PathBuf> = links_under(root, exts)
+        .into_iter()
+        .filter(|(_, leads)| *leads == own)
+        .map(|(place, _)| place)
+        .collect();
+    places.sort();
+    places
+}
+
+/// Each link under `root` whose name ends in one of `exts`, with where it
+/// leads, whatever links are on the way — as the scan's walk meets them,
+/// up to twice the scan's own cap of entries: folders and links are met
+/// too.
+fn links_under(root: &Path, exts: &[&str]) -> Vec<(PathBuf, PathBuf)> {
+    let mut found = Vec::new();
+    for entry in walk_from(root, Arc::new(AtomicUsize::new(0)), None)
+        .build()
+        .flatten()
+        .take(2 * MAX_ENTRIES)
+    {
+        let named = entry.path_is_symlink()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| exts.iter().any(|ext| name.ends_with(ext)));
+        if named && let Ok(leads) = entry.path().canonicalize() {
+            found.push((entry.into_path(), leads));
+        }
+    }
+    found
+}
+
 /// What a folder of the project holds that the scan leaves out, one level
 /// of it ([`left_out`]): its folders, then its files, each in the tree's
 /// order. `omitted` counts those past [`LEFT_OUT_CAP`].
@@ -1998,5 +2071,55 @@ mod tests {
         assert_eq!(rels, ["a/y.rs", "B/x.rs", "c.rs"]);
         let dirs: Vec<&str> = result.tree.dirs.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(dirs, ["a", "B"]);
+    }
+
+    /// The links that stand for files of the project: each whose name is
+    /// one asked for and that leads — through another link too — to a file
+    /// the project lists. Not one that leads nowhere, out of the project,
+    /// to a folder or to a file the project does not list; and the scan
+    /// itself lists none of them.
+    #[cfg(unix)]
+    #[test]
+    fn links_to_the_projects_files_are_named_with_their_files() {
+        use std::os::unix::fs::symlink;
+        let scratch = TempDir::new("scan-links");
+        let outside = TempDir::new("scan-links-outside");
+        let dir = scratch.to_path_buf();
+        for folder in ["alloc/src", "third_party/rust", "target/debug"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        std::fs::write(dir.join("alloc/src/lib.rt"), "pub mod vec;\n").unwrap();
+        std::fs::write(dir.join("third_party/rust/vec.rt"), "pub struct Vec;\n").unwrap();
+        std::fs::write(dir.join("target/debug/built.rt"), "").unwrap();
+        std::fs::write(outside.join("far.rt"), "").unwrap();
+        let link = |to: &str, at: &str| symlink(to, dir.join(at)).unwrap();
+        link("../../third_party/rust/vec.rt", "alloc/src/vec.rt");
+        // A link to a link, a name not asked for, and the ones that are no
+        // file of the project's.
+        link("vec.rt", "alloc/src/again.rt");
+        link("../../third_party/rust/vec.rt", "alloc/src/vec.txt");
+        link("../../third_party/rust/gone.rt", "alloc/src/gone.rt");
+        link("../../third_party/rust", "alloc/src/folder.rt");
+        link("../../target/debug/built.rt", "alloc/src/built.rt");
+        symlink(outside.join("far.rt"), dir.join("alloc/src/far.rt")).unwrap();
+
+        let result = scan(dir.clone());
+        let rels: Vec<&str> = result.files.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(rels, ["alloc/src/lib.rt", "third_party/rust/vec.rt"]);
+        let listed: HashSet<&str> = rels.iter().copied().collect();
+        let pair = |at: &str| (at.to_string(), "third_party/rust/vec.rt".to_string());
+        assert_eq!(
+            file_links(&dir, &[".rt", ".antt"], &listed),
+            [pair("alloc/src/again.rt"), pair("alloc/src/vec.rt")]
+        );
+        assert!(file_links(&dir, &[".antt"], &listed).is_empty());
+        assert!(file_links(&dir.join("gone"), &[".rt"], &listed).is_empty());
+        // And asked the other way: where a file is linked into.
+        assert_eq!(
+            places_of(&dir, &dir.join("third_party/rust/vec.rt"), &[".rt"]),
+            [dir.join("alloc/src/again.rt"), dir.join("alloc/src/vec.rt")]
+        );
+        assert!(places_of(&dir, &dir.join("alloc/src/lib.rt"), &[".rt"]).is_empty());
+        assert!(places_of(&dir, &dir.join("gone.rt"), &[".rt"]).is_empty());
     }
 }

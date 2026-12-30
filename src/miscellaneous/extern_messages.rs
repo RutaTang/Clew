@@ -44,6 +44,8 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!(
         "No Clew window has this project open, so the test run did not start. Ask the user to open {arg1} in Clew, then try again."
     ),
+    tr_noop!("No rattle_binary in its BUILD.bazel builds {name}, so it has no program to run."),
+    tr_noop!("No rattle_test in its BUILD.bazel runs the tests of {name}."),
     tr_noop!("No {manifest} was found above {name}, so it has no build to run it."),
     tr_noop!("No {manifest} was found above {name}, so its tests have no project to run in."),
     tr_noop!("Node did not answer in time"),
@@ -171,6 +173,7 @@ pub(crate) const MESSAGES: &[&str] = &[
     tr_noop!("bad JSON response: {e}"),
     tr_noop!("bad JSON: {e}"),
     tr_noop!("bad zip: {e}"),
+    tr_noop!("blood could not build {arg1}:\n{arg2}"),
     tr_noop!(
         "both sides speak protocol v{PROTOCOL_VERSION}, but they were built from different protocol sources (client {fingerprint}, server {arg1}). Rebuild or redeploy so they match"
     ),

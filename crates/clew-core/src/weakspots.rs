@@ -150,7 +150,7 @@ const COUNT_CAP: usize = 10;
 /// character (`myeval(` is no `eval(`).
 fn risks(lang: Lang) -> &'static [(&'static str, Risk)] {
     match lang {
-        Lang::Rust => &[
+        Lang::Rust | Lang::Rattle => &[
             (".unwrap()", Risk::Unwrap),
             (".expect(", Risk::Unwrap),
             ("panic!(", Risk::Panic),
@@ -579,7 +579,7 @@ pub fn scan_file(rel: &str, source: &str, lang_key: &str) -> Vec<Spot> {
         // What a test module's tests share (`#[cfg(test)] mod tests { fn
         // parsed(s: &str) -> Ast { parse(s).unwrap() } … }`) is test code
         // too, with no mark of its own: its `unwrap`s were listed.
-        if lang == Lang::Rust && outline::rust_in_test_module(node, source) {
+        if lang.is_rust_like() && outline::rust_in_test_module(node, source) {
             covered.push(item.declaration);
             continue;
         }

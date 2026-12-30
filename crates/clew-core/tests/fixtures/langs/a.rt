@@ -1,0 +1,74 @@
+//! A cart, and what its lines come to.
+
+use core::marker::Model;
+use crate::store::{LIMIT as MOST, Store};
+
+ghost { from Rattle.shop.specs.Totals use IsTotal, with_tax };
+
+/// A tenth, in hundredths.
+pub const RATE: u32 = 10;
+
+/// What is in the cart.
+#[derive(Drop)]
+pub struct Cart<T> {
+    pub items: Vec<T>,
+    total: u32,
+
+    ghost adds_up: { IsTotal items total },
+}
+
+impl<T> Model for Cart<T> {
+    ghost Value = { ℕ };
+    ghost Cart = { λ items total. total };
+}
+
+impl<T> Cart<T> {
+    /// A cart of nothing.
+    #[total]
+    pub fn new() -> Cart<T>
+        ensures { result ≡ 0 }
+    {
+        Cart { items: Vec::new(), total: 0 }
+    }
+
+    /// Its lines with the tax on them.
+    pub fn total<level l>(&self) -> u32
+    where
+        l >= 1,
+        logic l
+        requires { self.now ≤ specs.most }
+        ensures { result ≡ with_tax self.now }
+    {
+        let store = Store::open(MOST);
+        store.sum(self.total) + tax(self.total, RATE)
+    }
+}
+
+pub trait Priced {
+    fn price(&self) -> u32;
+}
+
+impl Priced for Cart<u32> as ByTotal {
+    fn price(&self) -> u32 {
+        self.total
+    }
+}
+
+pub enum Kind {
+    One,
+    Two(u32),
+}
+
+fn tax(cents: u32, rate: u32) -> u32
+    ensures { result ≡ cents × rate ÷ 100 }
+{
+    cents * rate / 100
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn it_taxes() {
+        assert!(super::tax(100, 10) == 10);
+    }
+}

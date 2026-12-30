@@ -35,6 +35,7 @@ pub fn handles(lang: &str) -> bool {
             | "lua"
             | "swift"
             | "blood"
+            | "rattle"
             | "c"
             | "cpp"
     )
@@ -65,6 +66,11 @@ pub fn tests(lang: &str, rel: &str, source: &str) -> Vec<Runnable> {
         "ruby" => minitest_tests(&lines),
         "zig" => zig_tests(&lines),
         "blood" => blood_tests(&lines),
+        // Rattle's are marked as Rust's are (`#[test]`).
+        "rattle" => crate::runnables::runnables("rattle", source)
+            .into_iter()
+            .filter(|r| r.kind == RunnableKind::Test)
+            .collect(),
         "dafny" => dafny_tests(&lines),
         "solidity" => crate::solidity::tests(rel, source),
         // busted's spec files (`describe`, `it`), else LuaUnit's tests.
@@ -271,6 +277,10 @@ pub fn main_line(lang: &str, lines: &[&str]) -> Option<usize> {
                 .any(|p| t.starts_with(p))
         }),
         "zig" => at(&|l, t| top(l) && t.starts_with("pub fn main(")),
+        // A crate's `fn main`, in its root file.
+        "rattle" => {
+            at(&|l, t| top(l) && (t.starts_with("fn main(") || t.starts_with("pub fn main(")))
+        }
         // Each `pub fn main()` is a program.
         "blood" => {
             at(&|l, t| top(l) && (t.starts_with("pub fn main(") || t.starts_with("fn main(")))
@@ -729,10 +739,30 @@ fn blood_target(root: &Path, file: &Path) -> (String, PathBuf) {
     (target.to_string_lossy().into_owned(), dir)
 }
 
+/// [`blood_target`]'s folder for a file wherever it is: the nearest above
+/// it with a `workspace.blood`, else with a `package.blood`, else its own.
+pub(crate) fn blood_dir(file: &Path) -> PathBuf {
+    let holding = |name: &str| {
+        file.ancestors()
+            .skip(1)
+            .find(|dir| dir.join(name).is_file())
+            .map(Path::to_path_buf)
+    };
+    holding("workspace.blood")
+        .or_else(|| holding("package.blood"))
+        .unwrap_or_else(|| file.parent().unwrap_or(Path::new(".")).to_path_buf())
+}
+
+/// Whether the Blood file has a `main`: a program `blood build` builds.
+fn has_blood_main(file: &Path) -> bool {
+    crate::statefile::read_capped(file, 4 << 20)
+        .is_some_and(|text| main_line("blood", &text.lines().collect::<Vec<_>>()).is_some())
+}
+
 /// The program a Blood file's `main` is, as `blood run` names it: its
 /// namespace's path and `main` (`shop.tools.main`). `None` for a file with
 /// no `main`, or one outside every namespace — a script, run as its file.
-fn blood_entry(lines: &[&str]) -> Option<String> {
+pub(crate) fn blood_entry(lines: &[&str]) -> Option<String> {
     let at = main_line("blood", lines)?;
     lines[..at - 1]
         .iter()
@@ -1336,6 +1366,16 @@ pub fn test_command(
             let dir = file.parent().unwrap_or(root);
             Ok(command(tool("zig")?, args, dir))
         }
+        // `bazel test`, of the rule that runs the crate's tests
+        // (`rattle_test`), from the workspace: all of them, whichever was
+        // asked for — Rattle's runner runs a crate's tests together —
+        // with what each one said.
+        "rattle" => {
+            let (workspace, label) = crate::rattle::test_label(root, file)?;
+            let bazel = tool("bazel").or_else(|_| tool("bazelisk"))?;
+            let args = vec!["test".into(), label, "--test_output=all".into()];
+            Ok(command(bazel, args, &workspace))
+        }
         // `blood test`, of the file, from its workspace or package — with
         // the one test by its title, whole.
         "blood" => {
@@ -1345,7 +1385,11 @@ pub fn test_command(
                 args.extend(["--exact".into(), "-k".into(), runnable.name.clone()]);
             }
             args.push(target);
-            Ok(command(tool("blood")?, args, &dir))
+            // (Its tests are built, and linked, before they run.)
+            Ok(JsCommand {
+                env: crate::debugadapter::build_env(),
+                ..command(tool("blood")?, args, &dir)
+            })
         }
         // `dafny test`, of the file — or of its project, where a
         // `dfyconfig.toml` above it says which files and options make
@@ -1826,6 +1870,10 @@ pub fn main_debugger(root: &Path, file: &Path, lang: &str) -> Option<&'static st
             .filter(|(_, program)| *program)
             .map(|_| "csharp"),
         "zig" => has_zig_main(file).then_some("native"),
+        // A Blood file with a `main`, built for the session with the
+        // symbols lldb reads (`blood build --dev --symbols`). Its tests
+        // run inside `blood test`, out of a debugger's reach.
+        "blood" => has_blood_main(file).then_some("native"),
         // A CMake target's source, or a file with a `main` built alone; a
         // make, Meson or Bazel project's program is a launch file's to name.
         "c" | "cpp" => {
@@ -2012,6 +2060,16 @@ pub fn debug_main_given(
                 start: DebugStart::Program,
             })
         }
+        // Built by the debugger's set-up, from its workspace or package:
+        // the file is what it is given.
+        "blood" => Ok(DebugTest {
+            adapter: "native",
+            program: file.to_path_buf(),
+            args: given.to_vec(),
+            cwd: own(blood_target(root, file).1),
+            launch: serde_json::Map::new(),
+            start: DebugStart::Program,
+        }),
         // Run where `zig build run` runs it: its build.zig's folder.
         "zig" => {
             let dir = above(root, file, &["build.zig"])
@@ -2751,6 +2809,7 @@ pub fn handles_main(lang: &str) -> bool {
             | "lua"
             | "swift"
             | "blood"
+            | "rattle"
     ) || crate::typeset::compiles(lang)
 }
 
@@ -3264,6 +3323,21 @@ pub fn main_command_given(
                 ))
             }
         },
+        // `bazel run`, of the rule that builds the file's program
+        // (`rattle_binary`), from the workspace: built, proved, and run.
+        "rattle" => {
+            let source = std::fs::read_to_string(file).unwrap_or_default();
+            if main_line("rattle", &source.lines().collect::<Vec<_>>()).is_none() {
+                return Err(no_main(file));
+            }
+            let (workspace, label) = crate::rattle::run_label(root, file)?;
+            let bazel = tool("bazel").or_else(|_| tool("bazelisk"))?;
+            Ok(command(
+                bazel,
+                after(vec!["run".into(), label], Some("--")),
+                &workspace,
+            ))
+        }
         // `blood run`, of the file's own `main` by its namespace's path
         // (`shop.tools.main`), from its workspace or package — a file
         // outside every namespace is a script, run as its file.
@@ -3275,11 +3349,14 @@ pub fn main_command_given(
             }
             let (target, dir) = blood_target(root, file);
             let entry = blood_entry(&lines).unwrap_or(target);
-            Ok(command(
-                tool("blood")?,
-                after(vec!["run".into(), entry], Some("--")),
-                &dir,
-            ))
+            Ok(JsCommand {
+                env: crate::debugadapter::build_env(),
+                ..command(
+                    tool("blood")?,
+                    after(vec!["run".into(), entry], Some("--")),
+                    &dir,
+                )
+            })
         }
         // `dafny run`, of the file with a `Main` — or of its project,
         // where a `dfyconfig.toml` above it makes one.
@@ -3417,7 +3494,7 @@ fn not_a_program(project: &Path) -> String {
 }
 
 /// "No `manifest` was found above `file`": the build that runs it.
-fn no_program(manifest: &str, file: &Path) -> String {
+pub(crate) fn no_program(manifest: &str, file: &Path) -> String {
     let name = file
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -3426,7 +3503,7 @@ fn no_program(manifest: &str, file: &Path) -> String {
 }
 
 /// "No `manifest` was found above `file`": where its tests run from.
-fn no_manifest(manifest: &str, file: &Path) -> String {
+pub(crate) fn no_manifest(manifest: &str, file: &Path) -> String {
     let name = file
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -5036,7 +5113,32 @@ mod tests {
         assert_eq!(one.cwd, root.join("shop"));
         let all = test_command(&root, &file, "blood", fixture, &found[0], search).unwrap();
         assert_eq!(all.args, ["test", "src/cart.blood"]);
-        assert!(handles_main("blood") && main_debugger(&root, &file, "blood").is_none());
+        // Its program is built with its debug information and run under
+        // lldb, the file what the debugger is given; a test is not, which
+        // `blood test` runs inside its own runner.
+        assert!(handles_main("blood") && debugs_main("blood"));
+        assert_eq!(main_debugger(&root, &file, "blood"), Some("native"));
+        assert_eq!(test_debugger(&root, &file, "blood"), None);
+        let plan = debug_main_given(
+            &root,
+            &file,
+            "blood",
+            search,
+            &["--fast".to_string()],
+            None,
+            &mut |_| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            (plan.adapter, plan.program, plan.args, plan.cwd),
+            (
+                "native",
+                file.clone(),
+                vec!["--fast".to_string()],
+                root.join("shop")
+            )
+        );
         let run = main_command(&root, &file, "blood", search).unwrap();
         assert_eq!(
             (run.args, run.cwd),
@@ -5065,6 +5167,7 @@ mod tests {
             "namespace shop\npub fn twice(n: u64) -> u64 { n + n }\n",
         );
         assert!(main_command(&root, &lib, "blood", search).is_err());
+        assert_eq!(main_debugger(&root, &lib, "blood"), None);
         let script = write("tools/go.blood", "pub fn main() -> u8 { 0 }\n");
         let run = main_command(&root, &script, "blood", search).unwrap();
         assert_eq!(
@@ -5074,6 +5177,80 @@ mod tests {
                 root.clone()
             )
         );
+    }
+
+    /// Rattle's tests are marked as Rust's are, and Bazel runs them — a
+    /// crate's together, by the package's `rattle_test`, whichever was
+    /// asked for: Rattle's runner has no way to run one. A crate's program
+    /// is run by its `rattle_binary`, from the workspace's top. There is
+    /// no debugger for either.
+    #[cfg(unix)]
+    #[test]
+    fn rattle_runs_and_tests_through_bazel() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = include_str!("../tests/fixtures/langs/a.rt");
+        let found = tests("rattle", "a.rt", fixture);
+        let got: Vec<(RunnableKind, &str, usize)> = found
+            .iter()
+            .map(|r| (r.kind, r.name.as_str(), r.line))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (RunnableKind::Tests, "", 1),
+                (RunnableKind::Test, "it_taxes", 71),
+            ]
+        );
+
+        let tmp = crate::testutil::TempDir::new("langtests-rattle");
+        let root = tmp.path().to_path_buf();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let bazel = write("bin/bazel", "#!/bin/sh\n");
+        std::fs::set_permissions(&bazel, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let search = root.join("bin");
+        let search = search.as_os_str();
+        write("MODULE.bazel", "");
+        write(
+            "shop/BUILD.bazel",
+            "rattle_library(name = \"shop\")\n\
+             rattle_test(name = \"shop_test\", crate = \":shop\")\n\
+             rattle_binary(name = \"till\", root = \"till/main.rt\")\n",
+        );
+        let file = write("shop/src/cart.rt", fixture);
+        for asked in &found {
+            let run = test_command(&root, &file, "rattle", fixture, asked, search).unwrap();
+            assert_eq!(run.program, bazel);
+            assert_eq!(run.args, ["test", "//shop:shop_test", "--test_output=all"]);
+            assert_eq!(run.cwd, root);
+        }
+        assert!(handles("rattle") && handles_main("rattle"));
+        assert_eq!(main_debugger(&root, &file, "rattle"), None);
+        assert_eq!(test_debugger(&root, &file, "rattle"), None);
+        // A file with no `main` is no program.
+        assert!(main_command(&root, &file, "rattle", search).is_err());
+        let till = write("shop/till/main.rt", "use shop::Cart;\n\nfn main() {\n}\n");
+        let found = tests("rattle", "main.rt", "use shop::Cart;\n\nfn main() {\n}\n");
+        assert_eq!(
+            found.last().map(|r| (r.kind, r.line)),
+            Some((RunnableKind::Main, 3))
+        );
+        let run = main_command(&root, &till, "rattle", search).unwrap();
+        assert_eq!(
+            (run.args, run.cwd),
+            (vec!["run".to_string(), "//shop:till".into()], root.clone())
+        );
+        let given = ["--fast".to_string()];
+        let run = main_command_given(&root, &till, "rattle", search, &given, None).unwrap();
+        assert_eq!(run.args, ["run", "//shop:till", "--", "--fast"]);
+        // With no Bazel there is nothing to run them with.
+        let none = root.join("empty");
+        let said = main_command(&root, &till, "rattle", none.as_os_str()).unwrap_err();
+        assert!(said.contains("bazel"), "{said}");
     }
 
     /// Solidity's tests are Foundry's: a `*.t.sol` file's `test…` and

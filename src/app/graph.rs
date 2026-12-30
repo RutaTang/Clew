@@ -48,6 +48,8 @@ fn graph_language_name(lang: &str) -> bool {
             | "elixir"
             | "dafny"
             | "blood"
+            | "rattle"
+            | "antt"
             | "solidity"
             | "lua"
             | "swift"

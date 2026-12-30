@@ -4268,6 +4268,84 @@ test \"ten costs eleven\" {
         client.shutdown().await;
     }
 
+    /// AnTT's own server (`antt lsp`, of the `antt` that `CLEW_TEST_ANTT`
+    /// names — built from Rattle's repository), started as Clew starts it:
+    /// where a name of another module of the library is, what a hover says
+    /// of it, what the checker makes of a function given as a value — and
+    /// of the same file put right. Ignored by default: it needs AnTT.
+    #[tokio::test]
+    #[ignore = "needs AnTT (CLEW_TEST_ANTT=path); run explicitly"]
+    async fn live_antt_checks_and_finds_definitions() {
+        let exe = std::path::PathBuf::from(
+            std::env::var("CLEW_TEST_ANTT").expect("CLEW_TEST_ANTT names the program"),
+        );
+        let spec = crate::lsp::registry::default_for_language("antt").expect("a server for AnTT");
+        let args: Vec<String> = spec.args.iter().map(|a| a.to_string()).collect();
+        let root = crate::testutil::TempDir::new("antt-live");
+        std::fs::write(
+            root.join("antt-project.json"),
+            "{\"name\": \"shop\", \"src\": \".\"}\n",
+        )
+        .unwrap();
+        // A library's modules are those its root names.
+        std::fs::write(root.join("Lib.antt"), "pub mod Rates\npub mod Totals\n").unwrap();
+        let rates = root.join("Rates.antt");
+        std::fs::write(
+            &rates,
+            "-- What a line is.\npub data Kind : Type 0 where\n  one two : Kind\n\n\
+             -- The other kind.\npub flip : Kind → Kind\nflip one = two\nflip two = one\n",
+        )
+        .unwrap();
+        let wrong = "\
+from shop.Rates use Kind, flip, one
+
+pub twice : Kind → Kind
+twice k = flip (flip k)
+
+pub other : Kind
+other = flip
+";
+        let file = root.join("Totals.antt");
+        std::fs::write(&file, wrong).unwrap();
+        let client = LspClient::start(&exe, &args, &root, None).await.unwrap();
+        client.did_open(&file, "antt", 1, wrong);
+        // The first `flip` of `twice k = flip (flip k)`, line 3.
+        let mut targets = Vec::new();
+        for _ in 0..120 {
+            targets = client.definition(&file, 3, 11).await.unwrap_or_default();
+            if !targets.is_empty() {
+                break;
+            }
+            assert!(client.alive(), "the server stopped");
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        eprintln!("definition: {targets:?}");
+        let found = targets.first().expect("a definition");
+        assert_eq!(found.line, 5);
+        assert_eq!(
+            found.path.canonicalize().unwrap(),
+            rates.canonicalize().unwrap()
+        );
+        let hover = client.hover(&file, 3, 11).await.unwrap();
+        eprintln!("hover: {hover:?}");
+        assert!(hover.is_some_and(|h| h.contains("Kind → Kind")));
+        // The checker's word, on the function given where a value is due.
+        live_diagnostics(&client, &file, "a function for a value", |diags| {
+            diags.iter().any(|d| d.message.contains("expected type"))
+        })
+        .await;
+        eprintln!("diagnostics: {:?}", client.diagnostics(&file));
+        // Put right, it has nothing to say.
+        let right = wrong.replace("other = flip\n", "other = flip one\n");
+        std::fs::write(&file, &right).unwrap();
+        client.did_change(&file, 2, &right);
+        live_diagnostics(&client, &file, "nothing, once it holds", |diags| {
+            diags.is_empty()
+        })
+        .await;
+        client.shutdown().await;
+    }
+
     /// A real tinymist (the one `CLEW_TEST_TINYMIST` names), as Clew runs it
     /// and tells it: a name a chapter imports goes to where it is defined,
     /// and the chapter's reference to the one before it, an error while the

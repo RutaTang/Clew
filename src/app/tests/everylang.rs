@@ -2432,6 +2432,277 @@ end
     );
 }
 
+/// A Rattle project: its crates are Bazel packages, named by their rules
+/// (`fast-rates` is `fast_rates` in code, in the folder `rates`), a
+/// module's own modules are in the folder of its name, a program is a
+/// crate beside the library of its folder — and its ghost code and its
+/// contracts take from AnTT, whose files take from one another, from a
+/// library with a project file, and from the modules made of a crate's
+/// code.
+#[test]
+fn every_graph_of_a_rattle_project() {
+    let drawn = drawn(
+        "everylang-rattle",
+        &[
+            ("MODULE.bazel", ""),
+            (
+                "shop/BUILD.bazel",
+                r#"load("//bazel:rules.bzl", "rattle_binary", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "shop",
+    deps = ["//rates:fast-rates"],
+)
+
+rattle_test(
+    name = "shop_test",
+    crate = ":shop",
+)
+
+rattle_binary(
+    name = "till",
+    root = "till/main.rt",
+    deps = [":shop"],
+)
+"#,
+            ),
+            (
+                "shop/src/lib.rt",
+                r#"//! A shop's cart.
+
+pub mod cart;
+pub mod pricing;
+
+pub use cart::Cart;
+"#,
+            ),
+            (
+                "shop/src/cart.rt",
+                r#"use fast_rates::Priced;
+
+mod lines;
+
+pub use self::lines::Line;
+
+ghost { from Rattle.shop.specs.Totals use IsTotal };
+
+/// What is in the cart.
+pub struct Cart {
+    pub lines: Vec<Line>,
+    total: u32,
+
+    ghost adds_up: { IsTotal lines total },
+}
+
+impl Cart {
+    pub fn new() -> Cart
+        ensures { result ≡ 0 }
+    {
+        Cart { lines: Vec::new(), total: 0 }
+    }
+
+    pub fn add(&mut self, line: Line) {
+        self.total = self.total + line.cost();
+        self.lines.push(line);
+    }
+}
+
+impl Priced for Cart {
+    fn price(&self) -> u32 {
+        self.total
+    }
+}
+"#,
+            ),
+            (
+                "shop/src/cart/lines.rt",
+                r#"use super::Cart;
+
+pub struct Line {
+    pub cents: u32,
+}
+
+impl Line {
+    pub fn cost(&self) -> u32 {
+        self.cents
+    }
+}
+
+pub fn first(cart: &Cart) -> u32 {
+    let line = Line { cents: 1 };
+    line.cost() + cart.price()
+}
+"#,
+            ),
+            (
+                "shop/src/pricing.rt",
+                r#"use crate::cart::Cart;
+use fast_rates::{rate, Priced};
+
+/// The cart's lines with the tax on them.
+pub fn total_of(cart: &Cart) -> u32
+    ensures { result ≡ specs.with_tax cart.now }
+{
+    with_tax(cart.price())
+}
+
+fn with_tax(cents: u32) -> u32 {
+    cents + cents * rate() / 100
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_cart_costs_nothing() {
+        assert!(total_of(&Cart::new()) == 0);
+    }
+}
+"#,
+            ),
+            (
+                "shop/till/main.rt",
+                r#"use shop::pricing::total_of;
+use shop::Cart;
+
+fn main() {
+    let cart = Cart::new();
+    let _ = total_of(&cart);
+}
+"#,
+            ),
+            (
+                "shop/specs/Lib.antt",
+                r#"from Prim.Native.Nat use ℕ
+from Rattle.fast_rates.specs use rate
+
+pub mod Totals
+
+pub with_tax : ℕ → ℕ
+with_tax n = n + n * rate
+"#,
+            ),
+            (
+                "shop/specs/Totals.antt",
+                r#"from Prim.Native.Nat use ℕ
+from std.List use List, sum
+
+pub IsTotal : List ℕ → ℕ → Type 0
+IsTotal lines total = sum lines ≡ total
+"#,
+            ),
+            (
+                "shop/proofs/Lib.antt",
+                r#"from Rattle.shop.specs.Totals use IsTotal
+from Rattle.shop.contracts use total_of
+from crate.proofs.Sums use sums_agree
+
+pub mod Sums
+"#,
+            ),
+            (
+                "shop/proofs/Sums.antt",
+                r#"from Prim.Native.Nat use ℕ
+from std.List use List
+
+pub sums_agree : List ℕ → Type 0
+sums_agree lines = lines ≡ lines
+"#,
+            ),
+            (
+                "rates/BUILD.bazel",
+                "rattle_library(name = \"fast-rates\")\n",
+            ),
+            (
+                "rates/src/lib.rt",
+                r#"/// What has a price.
+pub trait Priced {
+    fn price(&self) -> u32;
+}
+
+pub fn rate() -> u32 {
+    10
+}
+"#,
+            ),
+            (
+                "rates/specs/Lib.antt",
+                r#"from Prim.Native.Nat use ℕ
+
+pub rate : ℕ
+rate = 10
+"#,
+            ),
+            ("lib/antt-project.json", "{\"name\": \"std\"}\n"),
+            ("lib/src/Lib.antt", "pub mod List\n"),
+            (
+                "lib/src/List.antt",
+                r#"from Prim.Native.Nat use ℕ
+
+pub data List (A : Type 0) : Type 0 where
+  nil : List A
+  cons : A → List A → List A
+
+pub sum : List ℕ → ℕ
+sum nil = 0
+sum (cons x xs) = x + sum xs
+"#,
+            ),
+        ],
+    );
+    // (What is built into AnTT is no file's.)
+    let outside: Vec<&str> = drawn.external.iter().map(String::as_str).collect();
+    assert_eq!(outside, ["Prim"], "{}", drawn.said());
+    drawn.has(
+        &[
+            "main -> new",
+            "main -> total_of",
+            "total_of -> with_tax",
+            "total_of -> price",
+            "with_tax -> rate",
+            "add -> cost",
+            "first -> cost",
+            "an_empty_cart_costs_nothing -> total_of",
+            "an_empty_cart_costs_nothing -> new",
+        ],
+        &[
+            "shop/src/lib.rt -> shop/src/cart.rt",
+            "shop/src/lib.rt -> shop/src/pricing.rt",
+            // A module's own, in the folder of its name.
+            "shop/src/cart.rt -> shop/src/cart/lines.rt",
+            "shop/src/cart/lines.rt -> shop/src/cart.rt",
+            // Another crate, by its rule's name.
+            "shop/src/cart.rt -> rates/src/lib.rt",
+            "shop/src/pricing.rt -> rates/src/lib.rt",
+            "shop/src/pricing.rt -> shop/src/cart.rt",
+            // A program names the library of its folder.
+            "shop/till/main.rt -> shop/src/pricing.rt",
+            // What ghost code takes from AnTT, and a contract from the
+            // crate's own specifications.
+            "shop/src/cart.rt -> shop/specs/Totals.antt",
+            "shop/src/pricing.rt -> shop/specs/Lib.antt",
+            // AnTT's: a module that is a file, another crate's
+            // specifications, a library's module, a crate's proofs, and
+            // what is made of its code.
+            "shop/specs/Lib.antt -> shop/specs/Totals.antt",
+            "shop/specs/Lib.antt -> rates/specs/Lib.antt",
+            "shop/specs/Totals.antt -> lib/src/List.antt",
+            "shop/proofs/Lib.antt -> shop/specs/Totals.antt",
+            "shop/proofs/Lib.antt -> shop/proofs/Sums.antt",
+            "shop/proofs/Lib.antt -> shop/src/lib.rt",
+            "shop/proofs/Sums.antt -> lib/src/List.antt",
+            "lib/src/Lib.antt -> lib/src/List.antt",
+        ],
+        &["Cart extends Priced", "Cart uses Line"],
+        &[
+            // A name in scope is nothing of another file's.
+            "shop/specs/Totals.antt -> shop/specs/Totals.antt",
+            "lib/src/List.antt -> lib/src/List.antt",
+        ],
+    );
+}
+
 /// (Checked, and its test run, by Blood 0.0.26 as it stands.)
 #[test]
 fn every_graph_of_a_blood_project() {

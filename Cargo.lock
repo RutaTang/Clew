@@ -1009,6 +1009,7 @@ dependencies = [
  "tokio",
  "toml 1.2.0+spec-1.1.0",
  "tree-sitter",
+ "tree-sitter-antt",
  "tree-sitter-bash",
  "tree-sitter-blood",
  "tree-sitter-c",
@@ -1032,6 +1033,7 @@ dependencies = [
  "tree-sitter-lua",
  "tree-sitter-php",
  "tree-sitter-python",
+ "tree-sitter-rattle",
  "tree-sitter-ruby",
  "tree-sitter-rust",
  "tree-sitter-scala",
@@ -7040,6 +7042,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-antt"
+version = "0.0.1"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-bash"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7268,6 +7278,14 @@ name = "tree-sitter-python"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-rattle"
+version = "0.1.0"
 dependencies = [
  "cc",
  "tree-sitter-language",

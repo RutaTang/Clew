@@ -5,7 +5,8 @@
 //! A source file is marked with its language's own logo, in the language's
 //! colours, where the icon font has it (Rust's gear, Python's two snakes,
 //! TypeScript's square) — a logo the font has not is drawn here (Blood's
-//! drop); a language with none to draw, and a kind of file that has none,
+//! drop, Rattle's R with its dot); a language with none to draw, and a kind
+//! of file that has none,
 //! with a short name on a tile of its colour (LN, SQL, CSV…). Files that are not source are drawn with one of Clew's own line
 //! glyphs — braces for JSON, a gear for settings, a picture for an image, a
 //! lock for a lockfile — and any other file with the plain page it had.
@@ -73,6 +74,70 @@ pub(crate) enum Shape {
     /// Blood's drop, the mark of the language's site and README, which the
     /// icon font has not ([`BLOOD_DROP`]).
     BloodDrop,
+    /// Rattle's R with its dot, on its dark tile ([`rattle_mark`]): the
+    /// mark of rattlelang.net. The language's own repository has none.
+    RattleMark,
+}
+
+impl Shape {
+    /// Whether the mark stands on a ground of its own: its colours are
+    /// read on that, not on the panel, and are kept as they are.
+    fn has_ground(self) -> bool {
+        self == Shape::RattleMark
+    }
+}
+
+/// The side of the square [`rattle_mark`] is laid out in, and in it: the
+/// tile's corner; the letter's middle, its foot and its height; the dot's
+/// middle and its radius. (As the site's own icon has them.)
+const RATTLE_BOX: f32 = 64.0;
+const RATTLE_CORNER: f32 = 14.0;
+const RATTLE_LETTER: (f32, f32, f32) = (29.0, 47.0, 28.0);
+const RATTLE_DOT: (f32, f32, f32) = (49.0, 44.0, 5.0);
+/// The tile on a light theme and on a dark one (lifted there, where its
+/// own near-black is the panel's), the letter, and the dot.
+const RATTLE_INKS: Paint = Paint::Split(&[
+    (&[0], Ink::Hue(0x17181C, 0x2E3038)),
+    (&[1], Ink::Hue(0xF0875A, 0xF0875A)),
+    (&[2], Ink::Hue(0x5CC8A8, 0x5CC8A8)),
+]);
+
+/// Rattle's mark, three outlines: the tile, the letter and the dot. The R
+/// is Inter's (the site sets it in another face, which Clew does not
+/// carry), as heavy as Clew has it.
+fn rattle_mark() -> Option<LogoCut> {
+    let font =
+        ab_glyph::FontRef::try_from_slice(crate::fonts::ALL[crate::fonts::UI_BOLD_FACE]).ok()?;
+    let curves = curves_of(&font, "R")?;
+    let [x0, y0, x1, y1] = ink_of(&curves)?;
+    // Everything in the font's units, the letter as it is: one unit of the
+    // square is `unit` of them.
+    let unit = (y1 - y0) / RATTLE_LETTER.2;
+    let (side, r) = (RATTLE_BOX * unit, RATTLE_CORNER * unit);
+    let tile = format!(
+        "M{r:.1} 0H{a:.1}A{r:.1} {r:.1} 0 0 1 {side:.1} {r:.1}V{a:.1}A{r:.1} {r:.1} 0 0 1 {a:.1} {side:.1}\
+         H{r:.1}A{r:.1} {r:.1} 0 0 1 0 {a:.1}V{r:.1}A{r:.1} {r:.1} 0 0 1 {r:.1} 0Z",
+        a = side - r,
+    );
+    let left = RATTLE_LETTER.0 * unit - (x1 - x0) / 2.0;
+    let top = RATTLE_LETTER.1 * unit - (y1 - y0);
+    let letter = paths_of(&curves, x0 - left, y0 - top).concat();
+    let (cx, cy, d) = (
+        RATTLE_DOT.0 * unit,
+        RATTLE_DOT.1 * unit,
+        RATTLE_DOT.2 * unit,
+    );
+    let dot = format!(
+        "M{:.1} {cy:.1}A{d:.1} {d:.1} 0 1 0 {:.1} {cy:.1}A{d:.1} {d:.1} 0 1 0 {:.1} {cy:.1}Z",
+        cx - d,
+        cx + d,
+        cx - d,
+    );
+    Some(LogoCut {
+        outlines: vec![tile, letter, dot],
+        width: side,
+        height: side,
+    })
 }
 
 /// Blood's drop, its top left at the origin, y down: a round under a small
@@ -240,6 +305,9 @@ fn by_extension(ext: &str) -> Option<FileMark> {
         "zig" | "zon" => logo('\u{e8ef}', 100, one(0xF7A41D), None),
         "dfy" => tile("DF", 0xD9A520),
         "blood" => shaped(Shape::BloodDrop, 96, one(0xDC1F3A), None),
+        "rt" => shaped(Shape::RattleMark, 94, RATTLE_INKS, None),
+        // (Rattle's proof language has no mark.)
+        "antt" => tile("AN", 0x5F7FD6),
         "sol" => logo('\u{e8a6}', 100, one(0x62A0B0), None),
         "lean" => tile("LN", 0x4E70B8),
         "tex" | "ltx" | "latex" | "sty" | "cls" | "clo" | "dtx" | "ins" | "tikz" => {
@@ -458,6 +526,13 @@ fn logo_icon<'a>(logo: Logo, size: f32, flat: Option<Color>) -> Option<Element<'
     let place = format!("translate({x:.3} {y:.3}) scale({scale:.6})");
     let mut body = String::new();
     let badge = logo.under.filter(|_| flat.is_none());
+    // A mark on its own ground keeps its colours as a badge does; in one
+    // ink, what stands on the ground is cut out of it.
+    let own_colours = badge.is_some() || logo.shape.has_ground();
+    let rule = match logo.shape.has_ground() && flat.is_some() {
+        true => " fill-rule='evenodd'",
+        false => "",
+    };
     if let (Some(under), Some(first)) = (badge, cut.outlines.first()) {
         let mid = size / 2.0;
         body.push_str(&format!(
@@ -481,14 +556,14 @@ fn logo_icon<'a>(logo: Logo, size: f32, flat: Option<Color>) -> Option<Element<'
             .map(String::as_str)
             .collect();
         body.push_str(&format!(
-            "<path transform='{place}' d='{d}' fill='{fill}'/>"
+            "<path transform='{place}' d='{d}' fill='{fill}'{rule}/>"
         ));
     };
     match flat {
         Some(ink) => draw(&all, hex(ink)),
         None => {
             for (which, ink) in parts {
-                let fill = match logo_ink(ink, badge.is_some()) {
+                let fill = match logo_ink(ink, own_colours) {
                     Some(colour) => hex(colour),
                     None => {
                         runs = true;
@@ -543,6 +618,7 @@ fn logo_cut(shape: Shape) -> Option<Arc<LogoCut>> {
                         height: BLOOD_DROP_BOX.1,
                     }));
                 }
+                Shape::RattleMark => return rattle_mark().map(Arc::new),
             };
             let font = ab_glyph::FontRef::try_from_slice(crate::icons::FONT_BYTES).ok()?;
             let curves = curves_of(&font, &code.to_string())?;
@@ -810,6 +886,10 @@ mod tests {
         // A logo the font has not is drawn here: no letters for it.
         assert_eq!(shape("cart.blood"), Some(Shape::BloodDrop));
         assert_eq!(letters("cart.blood"), None);
+        assert_eq!(shape("cart.rt"), Some(Shape::RattleMark));
+        assert_eq!(letters("cart.rt"), None);
+        // Its proof language has none to draw.
+        assert_eq!(letters("Totals.antt"), Some("AN"));
         // A header is no language, and these have no logo in the font.
         assert_eq!(letters("engine.h"), Some("H"));
         assert_eq!(letters("Proof.lean"), Some("LN"));
@@ -852,11 +932,12 @@ mod tests {
     fn every_mark_is_drawn_to_its_frame() {
         let exts = [
             "rs", "py", "ipynb", "ts", "js", "go", "c", "h", "cpp", "hpp", "java", "kt", "scala",
-            "groovy", "cs", "fs", "php", "rb", "swift", "m", "zig", "dfy", "blood", "sol", "lean",
-            "hs", "cabal", "erl", "ex", "sql", "lua", "rockspec", "dart", "r", "jl", "ml", "clj",
-            "elm", "nim", "v", "pl", "vue", "svelte", "astro", "sh", "ps1", "bat", "html", "xml",
-            "css", "scss", "less", "md", "rst", "txt", "json", "toml", "lock", "proto", "graphql",
-            "wasm", "csv", "xlsx", "parquet", "pdf", "png", "tex", "sty", "bib", "typ",
+            "groovy", "cs", "fs", "php", "rb", "swift", "m", "zig", "dfy", "blood", "rt", "antt",
+            "sol", "lean", "hs", "cabal", "erl", "ex", "sql", "lua", "rockspec", "dart", "r", "jl",
+            "ml", "clj", "elm", "nim", "v", "pl", "vue", "svelte", "astro", "sh", "ps1", "bat",
+            "html", "xml", "css", "scss", "less", "md", "rst", "txt", "json", "toml", "lock",
+            "proto", "graphql", "wasm", "csv", "xlsx", "parquet", "pdf", "png", "tex", "sty",
+            "bib", "typ",
         ];
         let names = [".gitignore", "Dockerfile", "README", "Makefile", "data.xyz"];
         let all = exts

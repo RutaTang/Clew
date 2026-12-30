@@ -4,8 +4,9 @@ Third-party crates clew builds from this directory instead of crates.io,
 through `[patch.crates-io]` in the root `Cargo.toml`. Each is the published
 release, cut down to what a build needs (its `Cargo.toml` without the test and
 bench targets, its `src/` and its license files), plus a fix of clew's. Each
-fix is marked `clew patch` in the source. One has no release on crates.io and
-is a dependency by its path instead: tree-sitter-blood, below.
+fix is marked `clew patch` in the source. Three have no release on crates.io
+and are dependencies by their paths instead: tree-sitter-antt,
+tree-sitter-blood and tree-sitter-rattle, below.
 
 ## cosmic-text 0.15.0
 
@@ -280,6 +281,32 @@ ships no license file; its manifest declares MIT, and `LICENSE` is iced's.
 When iced lets an application ask for this, ask for it there and delete
 this copy and the patch entry.
 
+## tree-sitter-antt (anthropics/rattle at 3237c14)
+
+The grammar of AnTT, the language Rattle's specifications and proofs are
+written in, which has no release on crates.io: the grammar Anthropic keeps
+for editors in the language's own repository
+(<https://github.com/anthropics/rattle>, `antt/editors/tree-sitter`), at
+commit `3237c1496bb7566637d2bacf51c67d8c984d4e56` (17 December 2026).
+`grammar.js`, `src/scanner.c` and the two queries are that folder's files,
+byte for byte; `words.json` is the list of the language's words the grammar
+reads (`antt/tools/words/words.json` there); `LICENSE` is the repository's
+Apache-2.0 license and `NOTICE` its notice. The repository leaves out the
+parser generated from the grammar: `src/parser.c` and `src/tree_sitter/` are
+what tree-sitter 0.27.3 generates from those files, unchanged. The manifest,
+the build script and `src/lib.rs` are clew's, as tree-sitter-blood's are.
+`clew-core` depends on it by its path, lays its own highlight patterns over
+the grammar's and writes its own outline query (`clew_core::antt`).
+
+The parser reads 38,166 of the repository's 38,217 `.antt` files whole (30
+December 2026); the others are all under `antt/mathlib/`, in folders named
+`Instances`. To take a newer grammar, copy the same files from a later
+commit, run `tree-sitter generate` where `grammar.js` finds `words.json`
+(in the repository, its own folder), copy `src/parser.c` and
+`src/tree_sitter/` back, and write the commit here and in `Cargo.toml`. When
+the grammar is released on crates.io with a binding for
+`tree-sitter-language`, depend on that and delete this copy.
+
 ## tree-sitter-blood (anomalyco/tree-sitter-blood at 5386830)
 
 The grammar of Blood (<https://blood-lang.org>), which has no release on
@@ -328,6 +355,31 @@ double-struck letters (`𝒪`, `𝕜`), and after a name's first letter its
 subscripts (`h₁`, `Group₂`, `xᵢ`). The release took a handful of these, and
 a name with a subscript was an error. When a release reads Lean's names
 whole, drop this patch with the rest.
+
+## tree-sitter-rattle (fakhrul62/tree-sitter-rattle at c1c87bf)
+
+The grammar of Rattle (<https://github.com/anthropics/rattle>), which has no
+release on crates.io. Rattle's own repository keeps a tree-sitter grammar for
+AnTT and none for Rattle; this is a community one,
+<https://github.com/fakhrul62/tree-sitter-rattle> at commit
+`c1c87bfe826f9f6d242028bce6e6a68f31dcd6e8` (20 December 2026), which extends
+tree-sitter-rust's grammar with what Rattle adds — contracts, ghost code,
+levels, `prove` — so a `.rt` file has Rust's nodes wherever it is written as
+Rust is, and clew's rules for Rust read it. `grammar.js`, `rust/grammar.js`,
+`src/parser.c`, `src/scanner.c`, `src/tree_sitter/` and the two queries are
+that commit's files, byte for byte; `LICENSE` is its Apache-2.0 license,
+`NOTICE` its notice, and `rust/LICENSE` the MIT license of tree-sitter-rust,
+which it is built on. The manifest, the build script and `src/lib.rs` are
+clew's, as tree-sitter-blood's are. `clew-core` depends on it by its path and
+lays one pattern of its own over the grammar's (`clew_core::rattle`).
+
+Of the three community parsers there were on 30 December 2026 it read the
+most of Rattle's repository whole: 7,632 of its 7,643 `.rt` files (nine of
+the others are tests of what must not parse; two use forms tree-sitter-rust
+does not read either). To take a newer parser, copy the same files from a
+later commit and write the commit here and in `Cargo.toml`. When a grammar
+for Rattle is released on crates.io with a binding for
+`tree-sitter-language`, depend on that and delete this copy.
 
 ## tree-sitter-yaml 0.7.2
 

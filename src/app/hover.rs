@@ -576,7 +576,7 @@ impl App {
     /// project-wide ("impl …" / "Implementors …").
     fn local_structure(&self, pane: usize, line: usize, col: usize) -> Option<String> {
         let v = self.proj.panes.get(pane)?.as_ref()?;
-        if v.lang_key != Some("rust") {
+        if !matches!(v.lang_key, Some("rust" | "rattle")) {
             return None;
         }
         let word = analyze::word_at(&v.lines, line, col)?;

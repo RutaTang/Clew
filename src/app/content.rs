@@ -552,6 +552,7 @@ impl App {
     pub(crate) fn outline_groups(&self, v: &Viewer) -> Arc<Vec<clew_core::outline::ImplBlock>> {
         let read: fn(&str) -> Vec<clew_core::outline::ImplBlock> = match v.lang_key {
             Some("rust") => clew_core::outline::rust_impl_blocks,
+            Some("rattle") => clew_core::outline::rattle_impl_blocks,
             Some("haskell") => clew_core::outline::haskell_instance_blocks,
             _ => return Arc::default(),
         };

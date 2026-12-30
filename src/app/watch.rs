@@ -428,7 +428,9 @@ impl App {
         // moments ago, so a build spawned from here would parse the tree as it
         // was before the creation and hide the new file's impls (see
         // `on_tree_updated`).
-        if !structural && touched.iter().any(|p| highlight::detect(p) == Some("rust")) {
+        let has_impls =
+            |p: &std::path::PathBuf| matches!(highlight::detect(p), Some("rust" | "rattle"));
+        if !structural && touched.iter().any(has_impls) {
             tasks.push(self.request_structure_build());
         }
         // A diff on screen shows its file against HEAD: computed again over

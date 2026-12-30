@@ -144,6 +144,8 @@ languages! {
     Bibtex => "bibtex",
     Typst => "typst",
     Blood => "blood",
+    Rattle => "rattle",
+    Antt => "antt",
 }
 
 /// How many languages there are; sizes the per-language caches below.
@@ -160,6 +162,10 @@ enum Family {
     /// Java, Kotlin and Scala compile to one JVM program, each calling the
     /// others' classes and methods.
     Jvm,
+    /// A Rattle crate's code is in `.rt` files and, where it has no
+    /// contracts, in `.rs` files of the Rust dialect: one crate, each
+    /// calling the other's functions.
+    Rattle,
     /// Everything else only reaches its own language.
     Alone(Lang),
 }
@@ -194,6 +200,14 @@ impl Lang {
             Lang::Latex if is_another_class(source) => return None,
             lang => lang,
         })
+    }
+
+    /// Whether code of this language is written as Rust is: Rust itself, and
+    /// Rattle, whose grammar is Rust's with what Rattle adds. What Clew reads
+    /// of Rust by what is written — an item's attributes, a `use` path, what
+    /// an `impl` gives to what — it reads of both.
+    pub const fn is_rust_like(self) -> bool {
+        matches!(self, Lang::Rust | Lang::Rattle)
     }
 
     /// Whether files of this language are documents — made of sections and
@@ -240,6 +254,8 @@ impl Lang {
             Lang::Elixir => "Elixir",
             Lang::Dafny => "Dafny",
             Lang::Blood => "Blood",
+            Lang::Rattle => "Rattle",
+            Lang::Antt => "AnTT",
             Lang::Solidity => "Solidity",
             Lang::Lua => "Lua",
             Lang::Swift => "Swift",
@@ -288,6 +304,9 @@ impl Lang {
             Lang::Elixir => &["ex", "exs"],
             Lang::Dafny => &["dfy"],
             Lang::Blood => &["blood"],
+            Lang::Rattle => &["rt"],
+            // (Not the kernel's own format, `.core.antt`: [`detect`].)
+            Lang::Antt => &["antt"],
             Lang::Solidity => &["sol"],
             // A LuaRocks package description is a Lua script of assignments.
             Lang::Lua => &["lua", "rockspec"],
@@ -386,6 +405,8 @@ impl Lang {
             Lang::Elixir => &["ex", "exs", "iex"],
             Lang::Dafny => &["dfy"],
             Lang::Blood => &[],
+            Lang::Rattle => &["rt"],
+            Lang::Antt => &[],
             Lang::Solidity => &["sol"],
             Lang::Lua => &[],
             Lang::Swift => &[],
@@ -437,6 +458,8 @@ impl Lang {
             Lang::Elixir => tree_sitter_elixir::LANGUAGE.into(),
             Lang::Dafny => tree_sitter_dafny::LANGUAGE.into(),
             Lang::Blood => tree_sitter_blood::LANGUAGE.into(),
+            Lang::Rattle => tree_sitter_rattle::LANGUAGE.into(),
+            Lang::Antt => tree_sitter_antt::LANGUAGE.into(),
             Lang::Solidity => tree_sitter_solidity::LANGUAGE.into(),
             Lang::Lua => tree_sitter_lua::LANGUAGE.into(),
             Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
@@ -522,6 +545,17 @@ impl Lang {
                 tree_sitter_blood::HIGHLIGHTS_QUERY,
                 crate::blood::HIGHLIGHTS,
             ],
+            // The grammar's own query is tree-sitter-rust's and then what
+            // Rattle adds to it: refined as Rust's is, then by what Clew's
+            // styles call a contract's parts ([`crate::rattle`]).
+            Lang::Rattle => &[
+                tree_sitter_rattle::HIGHLIGHTS_QUERY,
+                RUST_REFINEMENTS,
+                crate::rattle::HIGHLIGHTS,
+            ],
+            // The grammar's own query names its captures as Neovim does,
+            // and goes by a name's spelling alone.
+            Lang::Antt => &[crate::antt::HIGHLIGHTS],
             // The crate's query names captures of its own (`@repeat`,
             // `@include`) and misses what calls and declarations are.
             Lang::Solidity => &[crate::solidity::HIGHLIGHTS],
@@ -553,6 +587,8 @@ impl Lang {
             | Lang::Elixir
             | Lang::Dafny
             | Lang::Blood
+            | Lang::Rattle
+            | Lang::Antt
             | Lang::Solidity
             | Lang::Lua
             | Lang::Swift
@@ -598,6 +634,8 @@ impl Lang {
             Lang::Svelte => &[HTML_SCRIPT, HTML_BLOCKS, SVELTE_INJECTIONS],
             Lang::JavaScript | Lang::TypeScript | Lang::Tsx => &[ECMA_INJECTIONS],
             Lang::Typst => &[tree_sitter_typst::INJECTIONS_QUERY],
+            // A clause's text is AnTT, and a macro's body Rattle.
+            Lang::Rattle => &[tree_sitter_rattle::INJECTIONS_QUERY],
             Lang::Latex | Lang::Bibtex => &[],
             Lang::Rust
             | Lang::Python
@@ -626,6 +664,7 @@ impl Lang {
             | Lang::Elixir
             | Lang::Dafny
             | Lang::Blood
+            | Lang::Antt
             | Lang::Solidity
             | Lang::Lua
             | Lang::Swift => &[],
@@ -682,6 +721,9 @@ impl Lang {
             Lang::Elixir => &[ELIXIR_TAGS],
             Lang::Dafny => &[DAFNY_TAGS],
             Lang::Blood => &[crate::blood::TAGS],
+            // (Rust's own: the grammar is Rust's with Rattle's additions.)
+            Lang::Rattle => &[RUST_TAGS],
+            Lang::Antt => &[crate::antt::TAGS],
             Lang::Solidity => &[crate::solidity::TAGS],
             Lang::Lua => &[crate::lua::TAGS],
             Lang::Swift => &[SWIFT_TAGS],
@@ -704,8 +746,8 @@ impl Lang {
             | Lang::Astro => Family::Ecma,
             Lang::C | Lang::Cpp => Family::CLike,
             Lang::Java | Lang::Kotlin | Lang::Scala => Family::Jvm,
-            Lang::Rust
-            | Lang::Python
+            Lang::Rust | Lang::Rattle => Family::Rattle,
+            Lang::Python
             | Lang::Go
             | Lang::Dart
             | Lang::Json
@@ -727,6 +769,7 @@ impl Lang {
             | Lang::Elixir
             | Lang::Dafny
             | Lang::Blood
+            | Lang::Antt
             | Lang::Solidity
             | Lang::Lua
             | Lang::Swift
@@ -2409,6 +2452,11 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     }
     // A two-part extension (`.app.src`) before the plain one.
     let lower = name.to_ascii_lowercase();
+    // AnTT's kernel keeps what it has checked in a format of its own, which
+    // the language's grammar does not read.
+    if lower.ends_with(".core.antt") {
+        return None;
+    }
     if let Some(lang) = Lang::ALL.iter().find(|l| {
         l.extensions()
             .iter()
@@ -2541,7 +2589,8 @@ pub fn read_as<'a>(key: &str, source: &'a str) -> Option<(Lang, std::borrow::Cow
     let lang = Lang::for_source(key, source)?;
     Some(match script_view(source, lang) {
         Some((script, view)) => (script, std::borrow::Cow::Owned(view)),
-        None => match (lang == Lang::Rust)
+        None => match lang
+            .is_rust_like()
             .then(|| rust_macro_rules_view(source))
             .flatten()
         {
@@ -5292,6 +5341,18 @@ mod tests {
                 "const S: str = \"s{\" // c{\n",
                 Some("s{"),
                 Some("// c{"),
+            ),
+            (
+                "rattle",
+                "const S: &str = \"s{\"; // c{\n",
+                Some("s{"),
+                Some("// c{"),
+            ),
+            (
+                "antt",
+                "s : String\ns = \"s{\" -- c{\n",
+                Some("s{"),
+                Some("-- c{"),
             ),
         ];
         assert_eq!(cases.len(), Lang::ALL.len(), "a language is missing here");

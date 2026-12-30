@@ -111,6 +111,7 @@ pub fn runnables_given(lang: &str, source: &str, outer: &Fixtures) -> Vec<Runnab
     let language = match lang {
         "javascript" | "typescript" | "tsx" => return ecma_tests(lang, source),
         "rust" => Lang::Rust,
+        "rattle" => Lang::Rattle,
         "python" => Lang::Python,
         "lean" => {
             return crate::lean::main_lines(source)
@@ -151,6 +152,9 @@ pub fn runnables_given(lang: &str, source: &str, outer: &Fixtures) -> Vec<Runnab
             rust(tree.root_node(), source, &entries, &mut scopes, &mut out);
             out.extend(rust_doctests(&lines));
         }
+        // Rattle marks a test as Rust does (`#[test]`); the examples in
+        // its docs are not run.
+        Lang::Rattle => rust(tree.root_node(), source, &entries, &mut scopes, &mut out),
         _ => {
             let root = tree.root_node();
             let (mut fixtures, autouse) = params::parametrized_fixtures(root, source);
