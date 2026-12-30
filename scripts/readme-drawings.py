@@ -13,12 +13,14 @@ Inter has no letters for, NotoSansSC-Bold, NotoSansKR-Bold and NotoSansJP-Bold
 (.otf or .ttf) in the folder named.
 
 The logos are those of the icon font the app ships, whose licenses are in
-assets/NERDFONT-LICENSE.md; each is its project's own mark. The words are drawn as outlines, not as text: an image on GitHub may load no
+assets/NERDFONT-LICENSE.md; each is its project's own mark. One the font has
+not is drawn here, as the app draws it (Blood's drop). The words are drawn as outlines, not as text: an image on GitHub may load no
 font, so text in it came out in whatever face the reader's browser fell back
 to.
 """
 
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -67,12 +69,57 @@ BLOCKS = [("", "#f6f8fa", "#d1d9e0", "#1f2328"), (".dark", "#151b23", "#3d444d",
 INK = "ink"
 # Every outline of a mark after its first: a badge's letters.
 REST = "rest"
+def arc(cx, cy, r, start, end):
+    """An arc round (cx, cy), from the angle `start` to `end` in degrees, as
+    curves: none longer than a quarter turn."""
+    pieces = max(1, math.ceil(abs(end - start) / 90))
+    steps = []
+    for n in range(pieces):
+        a = math.radians(start + (end - start) * n / pieces)
+        b = math.radians(start + (end - start) * (n + 1) / pieces)
+        k = 4 / 3 * math.tan((b - a) / 4) * r
+        ax, ay = cx + r * math.cos(a), cy + r * math.sin(a)
+        bx, by = cx + r * math.cos(b), cy + r * math.sin(b)
+        steps.append(
+            (
+                "curveTo",
+                (
+                    (ax - k * math.sin(a), ay + k * math.cos(a)),
+                    (bx + k * math.sin(b), by - k * math.cos(b)),
+                    (bx, by),
+                ),
+            )
+        )
+    return steps
+
+
+def blood():
+    """Blood's mark, which the icon font has not: the drop of the language's
+    own site and README (anomalyco/blood, MIT) — a round under a small
+    rounded tip, joined by the two lines that touch both. As the app draws it
+    (`BLOOD_DROP` in src/ui/file_icon.rs)."""
+    round, tip, rise = 158, 20, 272.52
+    # Where the lines touch each circle, from its middle.
+    touch = math.degrees(math.asin((round - tip) / rise))
+    first = math.radians(touch)
+    return [
+        [
+            ("moveTo", ((round * math.cos(first), round * math.sin(first)),)),
+            *arc(0, 0, round, touch, -180 - touch),
+            ("lineTo", ((-tip * math.cos(first), rise + tip * math.sin(first)),)),
+            *arc(0, rise, tip, 180 - touch, touch),
+            ("closePath", ()),
+        ]
+    ]
+
+
 # Each language: its name, its logo in the icon font, how large it is drawn
 # beside the others, and its colours: which of the logo's outlines, in what on
 # light ground, in what on dark. With a last colour, that is what shows
 # through it: the letters cut out of a badge. In place of a logo's number,
-# letters: a language whose mark the icon font has not is a round badge with
-# them, as its files are in the app's tree (Dafny).
+# what draws a mark the icon font has not (Blood's drop), or letters: a
+# language with no mark to draw is a round badge with them, as its files are
+# in the app's tree (Dafny).
 LANGUAGES = [
     ("Rust", 0xE7A8, 1.06, [(None, INK, INK)], None),
     ("Python", 0xE73C, 1.0, [((0, 1), "#3776ab", "#4b8bc8"), ((2, 3), "#f2bf27", "#ffd43b")], None),
@@ -103,7 +150,7 @@ LANGUAGES = [
     ("Dafny", "Df", 0.98, [((0,), "#d9a520", "#e3b341"), (REST, "#1d1d1f", "#1d1d1f")], None),
     ("Solidity", 0xE8A6, 1.0, [(None, INK, INK)], None),
     ("Lua", 0xE826, 1.0, [(None, "#000080", "#6f86e8")], None),
-    ("Blood", "Bl", 0.98, [((0,), "#a4161a", "#c9353d"), (REST, "#ffffff", "#ffffff")], None),
+    ("Blood", blood, 0.96, [(None, "#dc1f3a", "#dc1f3a")], None),
     ("PHP", 0xE73D, 1.06, [(None, "#777bb4", "#777bb4")], "#fff"),
     ("LaTeX", 0xE81F, 1.0, [(None, INK, INK)], None),
     ("Typst", 0xF37F, 0.92, [(None, "#239dad", "#35b2c2")], None),
@@ -244,6 +291,8 @@ def languages(icons):
             middle = left + BLOCK / 2
             if isinstance(code, str):
                 parts = badge(semi, code)
+            elif callable(code):
+                parts = code()
             else:
                 parts = icons.parts(code) if code else lean(semi)
             x0, y0, x1, y1 = extent(parts)

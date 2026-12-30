@@ -4,9 +4,9 @@
 //!
 //! A source file is marked with its language's own logo, in the language's
 //! colours, where the icon font has it (Rust's gear, Python's two snakes,
-//! TypeScript's square); a language it has no logo of, and a kind of file
-//! that has none, with a short name on a tile of its colour (LN, SQL,
-//! CSV…). Files that are not source are drawn with one of Clew's own line
+//! TypeScript's square) — a logo the font has not is drawn here (Blood's
+//! drop); a language with none to draw, and a kind of file that has none,
+//! with a short name on a tile of its colour (LN, SQL, CSV…). Files that are not source are drawn with one of Clew's own line
 //! glyphs — braces for JSON, a gear for settings, a picture for an image, a
 //! lock for a lockfile — and any other file with the plain page it had.
 //!
@@ -49,12 +49,12 @@ const PLAIN: FileMark = FileMark::Glyph {
     hue: None,
 };
 
-/// A language's own logo: a glyph of the icon font, each its project's
-/// own mark, in the language's colours.
+/// A language's own logo: a glyph of the icon font, or a shape drawn here
+/// where the font has none, each its project's own mark, in the language's
+/// colours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Logo {
-    /// Its place in the icon font.
-    code: char,
+    shape: Shape,
     /// How large it is drawn beside the others, in hundredths: a mark that
     /// is all teeth and holes (Rust's gear) reads smaller than a solid one
     /// of its size (TypeScript's square).
@@ -64,6 +64,24 @@ pub(crate) struct Logo {
     /// `TS` of TypeScript's square).
     under: Option<u32>,
 }
+
+/// Where a logo's outlines are from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Shape {
+    /// A glyph of the icon font, by its place in it.
+    Font(char),
+    /// Blood's drop, the mark of the language's site and README, which the
+    /// icon font has not ([`BLOOD_DROP`]).
+    BloodDrop,
+}
+
+/// Blood's drop, its top left at the origin, y down: a round under a small
+/// rounded tip, joined by the two lines that touch both — the outline of
+/// the language's own icon (anomalyco/blood, MIT).
+const BLOOD_DROP: &str =
+    "M140.75 9.88A20 20 0 0 1 175.25 9.88L294.24 212.5A158 158 0 1 1 21.76 212.5Z";
+/// How wide and how high [`BLOOD_DROP`] is.
+const BLOOD_DROP_BOX: (f32, f32) = (316.0, 450.52);
 
 /// What a logo is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,8 +103,12 @@ pub(crate) enum Ink {
 }
 
 const fn logo(code: char, reads: u8, paint: Paint, under: Option<u32>) -> FileMark {
+    shaped(Shape::Font(code), reads, paint, under)
+}
+
+const fn shaped(shape: Shape, reads: u8, paint: Paint, under: Option<u32>) -> FileMark {
     FileMark::Logo(Logo {
-        code,
+        shape,
         reads,
         paint,
         under,
@@ -217,7 +239,7 @@ fn by_extension(ext: &str) -> Option<FileMark> {
         "m" | "mm" => tile("OC", 0x438EFF),
         "zig" | "zon" => logo('\u{e8ef}', 100, one(0xF7A41D), None),
         "dfy" => tile("DF", 0xD9A520),
-        "blood" => tile("BL", 0xA4161A),
+        "blood" => shaped(Shape::BloodDrop, 96, one(0xDC1F3A), None),
         "sol" => logo('\u{e8a6}', 100, one(0x62A0B0), None),
         "lean" => tile("LN", 0x4E70B8),
         "tex" | "ltx" | "latex" | "sty" | "cls" | "clo" | "dtx" | "ins" | "tikz" => {
@@ -426,7 +448,7 @@ fn logo_ink(ink: Ink, badge: bool) -> Option<Color> {
 /// A language's `logo`, `size` square, in its colours — or, `flat`, all of
 /// it in that one ink. `None` if the icon font has no such glyph.
 fn logo_icon<'a>(logo: Logo, size: f32, flat: Option<Color>) -> Option<Element<'a, Message>> {
-    let cut = logo_cut(logo.code)?;
+    let cut = logo_cut(logo.shape)?;
     let reads = size * LOGO_SHARE * f32::from(logo.reads) / 100.0;
     let scale = (reads / (cut.width * cut.height).sqrt()).min(size / cut.width.max(cut.height));
     let (x, y) = (
@@ -496,21 +518,32 @@ fn logo_icon<'a>(logo: Logo, size: f32, flat: Option<Color>) -> Option<Element<'
     )
 }
 
-/// A logo's outlines, in the icon font's units: each its own path, set
-/// with the whole ink's top left at the origin, y down.
+/// A logo's outlines, in the icon font's units or its own: each its own
+/// path, set with the whole ink's top left at the origin, y down.
 struct LogoCut {
     outlines: Vec<String>,
     width: f32,
     height: f32,
 }
 
-/// The glyph at `code` of the icon font, cut once.
-fn logo_cut(code: char) -> Option<Arc<LogoCut>> {
-    static CUTS: OnceLock<Mutex<HashMap<char, Option<Arc<LogoCut>>>>> = OnceLock::new();
+/// The outlines of `shape`: a glyph of the icon font, cut once, or the
+/// shape drawn here.
+fn logo_cut(shape: Shape) -> Option<Arc<LogoCut>> {
+    static CUTS: OnceLock<Mutex<HashMap<Shape, Option<Arc<LogoCut>>>>> = OnceLock::new();
     let cuts = CUTS.get_or_init(Default::default);
     let mut cuts = cuts.lock().unwrap_or_else(|e| e.into_inner());
-    cuts.entry(code)
+    cuts.entry(shape)
         .or_insert_with(|| {
+            let code = match shape {
+                Shape::Font(code) => code,
+                Shape::BloodDrop => {
+                    return Some(Arc::new(LogoCut {
+                        outlines: vec![BLOOD_DROP.to_string()],
+                        width: BLOOD_DROP_BOX.0,
+                        height: BLOOD_DROP_BOX.1,
+                    }));
+                }
+            };
             let font = ab_glyph::FontRef::try_from_slice(crate::icons::FONT_BYTES).ok()?;
             let curves = curves_of(&font, &code.to_string())?;
             let [x0, y0, x1, y1] = ink_of(&curves)?;
@@ -759,9 +792,13 @@ mod tests {
             FileMark::Glyph { glyph, .. } => Some(glyph),
             FileMark::Tile { .. } | FileMark::Logo(_) => None,
         };
-        let logo = |name: &str| match mark_of(name) {
-            FileMark::Logo(logo) => Some(logo.code),
+        let shape = |name: &str| match mark_of(name) {
+            FileMark::Logo(logo) => Some(logo.shape),
             FileMark::Tile { .. } | FileMark::Glyph { .. } => None,
+        };
+        let logo = |name: &str| match shape(name) {
+            Some(Shape::Font(code)) => Some(code),
+            _ => None,
         };
         assert_eq!(logo("lib.rs"), Some('\u{e7a8}'));
         assert_eq!(logo("main.py"), Some('\u{e73c}'));
@@ -770,10 +807,12 @@ mod tests {
         assert_eq!(logo("server.go"), Some('\u{f07d3}'));
         assert_eq!(logo("engine.cpp"), Some('\u{e7a3}'));
         assert_eq!(logo("guide.md"), Some('\u{e73e}'));
+        // A logo the font has not is drawn here: no letters for it.
+        assert_eq!(shape("cart.blood"), Some(Shape::BloodDrop));
+        assert_eq!(letters("cart.blood"), None);
         // A header is no language, and these have no logo in the font.
         assert_eq!(letters("engine.h"), Some("H"));
         assert_eq!(letters("Proof.lean"), Some("LN"));
-        assert_eq!(letters("cart.blood"), Some("BL"));
         assert_eq!(letters("schema.sql"), Some("SQL"));
         assert_eq!(letters("README.md"), None, "README is a book first");
         assert_eq!(logo("README.md"), None);
@@ -829,7 +868,7 @@ mod tests {
             match mark_of(&name) {
                 FileMark::Logo(logo) => {
                     logos += 1;
-                    let cut = logo_cut(logo.code).unwrap_or_else(|| panic!("{name}: no logo cut"));
+                    let cut = logo_cut(logo.shape).unwrap_or_else(|| panic!("{name}: no logo cut"));
                     assert!(cut.width > 0.0 && cut.height > 0.0, "{name}");
                     for outline in &cut.outlines {
                         assert!(outline.starts_with('M') && outline.ends_with('Z'), "{name}");
@@ -884,6 +923,7 @@ mod tests {
             "a.rb",
             "a.swift",
             "a.zig",
+            "a.blood",
             "a.lean",
             "a.hs",
             "a.erl",
