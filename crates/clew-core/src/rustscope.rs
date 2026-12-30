@@ -116,10 +116,19 @@ impl<'a> RustUse<'a> {
 /// [`scope_rust_imports`] for a file of language `lang` (a `highlight::detect`
 /// key); every other language's imports are already file-relative.
 pub fn scope_imports(source: &str, lang: &str, raw: Vec<RawImport>) -> Vec<RawImport> {
-    if lang == "rust" {
-        scope_rust_imports(source, raw)
-    } else {
-        raw
+    match lang {
+        "rust" => scope_rust_imports(source, raw),
+        // (Rattle's inline modules are Rust's.)
+        "rattle" => {
+            if raw.is_empty() || !source.contains("mod") {
+                return raw;
+            }
+            match crate::highlight::parse(source, Lang::Rattle) {
+                Some(tree) => scope_rust_imports_in(&tree, source, raw, Lang::Rattle),
+                None => raw,
+            }
+        }
+        _ => raw,
     }
 }
 
@@ -143,20 +152,33 @@ pub fn scope_rust_imports(source: &str, raw: Vec<RawImport>) -> Vec<RawImport> {
     let Some(tree) = crate::highlight::parse(source, Lang::Rust) else {
         return raw;
     };
-    scope_rust_imports_in(&tree, source, raw)
+    scope_rust_imports_in(&tree, source, raw, Lang::Rust)
 }
 
-/// [`scope_rust_imports`] using the existing Rust syntax tree, for an indexer
-/// that extracts all facts from a single parse of the file.
+/// [`scope_rust_imports`] using the existing syntax tree, for an indexer
+/// that extracts all facts from a single parse of the file. `lang` is the
+/// language the tree was read as: Rust, or Rattle, whose modules are
+/// Rust's — what a Rattle file takes from AnTT ([`crate::rattle::ANTT`])
+/// is no path of a module's, and is left as it is.
 pub fn scope_rust_imports_in(
     tree: &tree_sitter::Tree,
     source: &str,
     raw: Vec<RawImport>,
+    lang: Lang,
 ) -> Vec<RawImport> {
     if raw.is_empty() || !source.contains("mod") {
         return raw;
     }
-    let Ok(query) = crate::imports::import_query(Lang::Rust) else {
+    let (other, raw): (Vec<RawImport>, Vec<RawImport>) = raw
+        .into_iter()
+        .partition(|r| crate::rattle::ghost(&r.module).is_some());
+    if !other.is_empty() {
+        let mut all = scope_rust_imports_in(tree, source, raw, lang);
+        all.extend(other);
+        all.sort_by_key(|r| r.line);
+        return all;
+    }
+    let Ok(query) = crate::imports::import_query(lang) else {
         return raw;
     };
     // A grouped use emits several imports, sometimes on different lines, and
@@ -172,7 +194,7 @@ pub fn scope_rust_imports_in(
     // file a repository can ship.
     let modules = inline_modules(tree, source);
     let mut found: Vec<(usize, usize, bool, String)> = Vec::new();
-    crate::imports::for_each_rust_import(tree.root_node(), source, query, |r, node| {
+    crate::imports::for_each_rust_import(tree.root_node(), source, query, lang, |r, node| {
         found.push((node.start_byte(), r.line, r.is_mod_decl, r.module));
     });
     let chains = chains_at(&modules, found.iter().map(|f| f.0));

@@ -561,7 +561,11 @@ pub(crate) fn on_watch_batch(
             // than patched. Only for batches that can affect it, on
             // the watcher's own debounced thread — never on the
             // request loop.
-            let structure = if rels.iter().any(|r| r.ends_with(".rs")) {
+            // (Rust's files, and Rattle's, whose `impl`s it reads too.)
+            let structure = if rels
+                .iter()
+                .any(|r| r.ends_with(".rs") || r.ends_with(".rt"))
+            {
                 // Cloned out on its own line: the guard must not be
                 // held across the rebuild below.
                 let all = files

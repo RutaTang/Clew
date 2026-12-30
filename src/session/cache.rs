@@ -320,10 +320,12 @@ use crate::incremental::Version;
 ///     are written in.
 /// 116: Blood's files: their outline, calls, namespaces and places, which
 ///     an index kept by a Clew that did not read the language has none of.
+/// 117: Rattle's and AnTT's files, which an index kept by a Clew that did
+///     not read the languages has nothing of.
 ///
 /// (`graph::index`'s `what_is_kept_changes_with_its_version` fails where what
 /// is kept of a file has changed and this has not.)
-pub(crate) const CACHE_VERSION: u32 = 116;
+pub(crate) const CACHE_VERSION: u32 = 117;
 
 /// A cached symbol (the index entry minus the paths, which are reconstructed
 /// from the project root + relative path on load).

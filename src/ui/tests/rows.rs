@@ -833,6 +833,8 @@ fn by_hand_every_file_icon_drawn_to_pictures() {
         "main.zig",
         "Proof.dfy",
         "cart.blood",
+        "cart.rt",
+        "Totals.antt",
         "Token.sol",
         "Proof.lean",
         "paper.tex",

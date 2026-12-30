@@ -167,7 +167,9 @@ pub(crate) fn pane_area(app: &App) -> Element<'_, Message> {
 /// map to the same label are merged into one module group.
 pub(crate) fn module_label(rel: &str) -> String {
     let lang = match rel.rsplit('.').next() {
-        Some("rs") => "rust",
+        // (A Rattle crate's modules are named as Rust's.)
+        Some("rs") | Some("rt") => "rust",
+        Some("antt") => "antt",
         Some("py") => "python",
         Some("go") => "go",
         Some("ts") | Some("tsx") => "ts",
@@ -225,6 +227,8 @@ pub(crate) fn module_label(rel: &str) -> String {
             Some("mod") | Some("lib") | Some("main")
         ))
         || (lang == "python" && segs.last().copied() == Some("__init__"))
+        // (`Lib.antt` is its folder's own module.)
+        || (lang == "antt" && segs.last().copied() == Some("Lib"))
         || (matches!(lang, "ts" | "js") && segs.last().copied() == Some("index"));
     if is_dir_file {
         segs.pop();
@@ -243,7 +247,7 @@ pub(crate) fn module_label(rel: &str) -> String {
     }
     let sep = match lang {
         "rust" => "::",
-        "python" | "lean" | "java" | "csharp" | "haskell" | "lua" => ".",
+        "python" | "lean" | "java" | "csharp" | "haskell" | "lua" | "antt" => ".",
         _ => "/",
     };
     segs.join(sep)

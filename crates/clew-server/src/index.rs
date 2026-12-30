@@ -387,7 +387,14 @@ pub(crate) fn build_doc_one(
         clew_core::fs_scan::read_confined_capped(root, &dir.join(path), MAX_INDEX_FILE_BYTES)
     };
     let doc = clew_core::apidoc::module_doc_with(&source, lang, &include);
-    let facts = (lang == "rust").then(|| clew_core::rustapi::facts(&source));
+    let facts = match lang {
+        "rust" => Some(clew_core::rustapi::facts(&source)),
+        "rattle" => Some(clew_core::rustapi::facts_in(
+            &source,
+            clew_core::highlight::Lang::Rattle,
+        )),
+        _ => None,
+    };
     (!items.is_empty() || !doc.is_empty()).then(|| {
         let file = clew_protocol::DocFile {
             rel: f.rel.clone(),

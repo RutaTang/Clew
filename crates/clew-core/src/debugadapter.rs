@@ -269,9 +269,11 @@ pub fn resolve(
             )?;
             // A Zig source file is built for the session, through LLVM: its
             // debug information is then one lldb reads variables from.
-            let binary = match is_zig_source(program) {
-                true => build_zig(&zig_for(choices)?, &in_dir(cwd, program), cwd)?,
-                false => PathBuf::from(program),
+            // So is a Blood one: `blood build`, with the symbols lldb reads.
+            let binary = match (is_zig_source(program), is_blood_source(program)) {
+                (true, _) => build_zig(&zig_for(choices)?, &in_dir(cwd, program), cwd)?,
+                (_, true) => build_blood(&blood_program()?, &in_dir(cwd, program))?,
+                _ => PathBuf::from(program),
             };
             let quiet = runs_quiet_commands(&command);
             let mut spec = native_spec(command, &binary.to_string_lossy(), args, cwd);
@@ -788,10 +790,68 @@ fn newest_debugger(found: Vec<PathBuf>, version: impl Fn(&Path) -> Option<u32>) 
 /// debugger here to be handed to: it needs none, and is run by itself.
 /// "lldb-dap not found — install LLVM…" was what a Run of a C program
 /// came to on a computer with no debugger, of a program nobody asked to
-/// debug. Not a Zig source, which is no program until the debugger's
-/// set-up has built it. Blocking, as [`resolve`] is.
+/// debug. Not a Zig source or a Blood one, which is no program until the
+/// debugger's set-up has built it. Blocking, as [`resolve`] is.
 pub fn runs_with_no_debugger(program: &str) -> bool {
-    !is_zig_source(program) && debugger_on_path().is_none() && apples_debuggers().is_empty()
+    !is_zig_source(program)
+        && !is_blood_source(program)
+        && debugger_on_path().is_none()
+        && apples_debuggers().is_empty()
+}
+
+/// Where the Command Line Tools are, whichever developer directory
+/// `xcode-select` has made the active one.
+const COMMAND_LINE_TOOLS: &str = "/Library/Developer/CommandLineTools";
+
+/// The developer directory a build that links is given here
+/// (`DEVELOPER_DIR`): the Command Line Tools', where they are newer than
+/// the active one's. `None` where the active one's are as new, where
+/// there is one alone, or where the environment has chosen.
+///
+/// A Mac updated to macOS 27 with Xcode 16.2 still its `xcode-select`
+/// choice links nothing: that Xcode's linker cannot read the system's own
+/// libraries ("tapi error … unknown architecture"), and `blood build`,
+/// `blood run` and `blood test` all ended there, with the Command Line
+/// Tools of the system's own release, which link, installed beside it.
+/// Told as the debugger is ([`native_debugger`]): by which has the newer
+/// lldb. Asked once: it runs `xcrun`, and each `lldb` for its version.
+pub fn newer_apple_tools() -> Option<&'static Path> {
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let chosen = std::env::var_os("DEVELOPER_DIR").is_some_and(|dir| !dir.is_empty());
+            if !cfg!(target_os = "macos") || chosen {
+                return None;
+            }
+            newer_tools_among(apples_debuggers(), apple_lldb_beside)
+        })
+        .as_deref()
+}
+
+/// [`newer_apple_tools`], of the debuggers `found`, each with the version
+/// `version` gives it.
+fn newer_tools_among(
+    found: Vec<PathBuf>,
+    version: impl Fn(&Path) -> Option<u32>,
+) -> Option<PathBuf> {
+    let several = found.len() > 1;
+    let newest = newest_debugger(found, version)?;
+    (several && newest == Path::new(COMMAND_LINE_TOOLS_LLDB_DAP))
+        .then(|| PathBuf::from(COMMAND_LINE_TOOLS))
+}
+
+/// What a command that builds a program here is given in its
+/// environment: [`newer_apple_tools`], as `DEVELOPER_DIR`.
+pub fn build_env() -> Vec<(String, String)> {
+    newer_apple_tools()
+        .map(|dir| {
+            (
+                "DEVELOPER_DIR".to_string(),
+                dir.to_string_lossy().into_owned(),
+            )
+        })
+        .into_iter()
+        .collect()
 }
 
 fn lldb_dap_names() -> Vec<String> {
@@ -1079,6 +1139,75 @@ fn is_zig_source(program: &str) -> bool {
     Path::new(program)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("zig"))
+}
+
+fn is_blood_source(program: &str) -> bool {
+    Path::new(program)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("blood"))
+}
+
+/// The `blood` program: where Clew looks for a user's tools (its
+/// installer's `~/.blood/bin` among them).
+fn blood_program() -> Result<PathBuf, String> {
+    crate::linerpc::spawn_path()
+        .and_then(|path| store::find_in_unresolved(&path, "blood"))
+        .ok_or_else(|| "blood not found — install Blood to debug a .blood file".to_string())
+}
+
+/// How long `blood build` may take.
+const BLOOD_BUILD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Build the program the Blood file `source` starts, for a session: `blood
+/// build` of its `main` (`shop.tools.main`), unoptimized (`--dev`), with
+/// the debug information lldb reads (`--symbols`: on a Mac, a `.dSYM`
+/// beside the program), from its workspace or package. The build goes in
+/// Clew's data directory, not the project.
+fn build_blood(blood: &Path, source: &Path) -> Result<PathBuf, String> {
+    use std::hash::{Hash, Hasher};
+    let text = crate::statefile::read_capped(source, 4 << 20)
+        .ok_or_else(|| format!("cannot read {}", source.display()))?;
+    let lines: Vec<&str> = text.lines().collect();
+    let dir = crate::langtests::blood_dir(source);
+    // Its `main` by its namespace's path; a script's, by its file.
+    let entry = crate::langtests::blood_entry(&lines).unwrap_or_else(|| {
+        let named = source.strip_prefix(&dir).unwrap_or(source);
+        named.to_string_lossy().into_owned()
+    });
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut hasher);
+    let out = store::data_root()
+        .ok_or("no data directory to build the Blood program in")?
+        .join("debug-builds")
+        .join("blood")
+        .join(format!("{:016x}", hasher.finish()));
+    std::fs::create_dir_all(&out).map_err(|e| format!("cannot make {}: {e}", out.display()))?;
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "program".into());
+    let binary = out.join(stem);
+    let mut cmd = crate::spawn::command(blood);
+    cmd.args(["build", &entry, "--dev", "--symbols", "-o"])
+        .arg(&binary)
+        .envs(build_env())
+        .current_dir(&dir);
+    let built = store::run_bounded(cmd, BLOOD_BUILD_TIMEOUT)?;
+    if !built.status.success() {
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&built.stdout),
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let tail: Vec<&str> = said.lines().rev().take(40).collect();
+        let tail: Vec<&str> = tail.into_iter().rev().collect();
+        return Err(format!(
+            "blood could not build {}:\n{}",
+            source.display(),
+            tail.join("\n")
+        ));
+    }
+    Ok(binary)
 }
 
 /// The `zig` compiler: the one chosen for the project (Settings →
@@ -4970,6 +5099,46 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("Erlang/OTP"), "{err}");
+    }
+
+    /// A build that links is given the Command Line Tools where theirs is
+    /// the newer of Apple's two; nothing where the active developer
+    /// directory's is as new, or where there is one alone.
+    #[test]
+    fn a_build_is_given_the_newer_of_apples_tools() {
+        let xcode = PathBuf::from("/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap");
+        let tools = PathBuf::from(COMMAND_LINE_TOOLS_LLDB_DAP);
+        let versions = |of_xcode: u32, of_tools: u32| {
+            let xcode = xcode.clone();
+            move |debugger: &Path| {
+                Some(if debugger == xcode {
+                    of_xcode
+                } else {
+                    of_tools
+                })
+            }
+        };
+        let both = || vec![xcode.clone(), tools.clone()];
+        // Xcode 16.2 beside the Command Line Tools of macOS 27.2.
+        assert_eq!(
+            newer_tools_among(both(), versions(1600, 2103)),
+            Some(PathBuf::from(COMMAND_LINE_TOOLS))
+        );
+        assert_eq!(newer_tools_among(both(), versions(2103, 1703)), None);
+        assert_eq!(newer_tools_among(both(), versions(2103, 2103)), None);
+        assert_eq!(
+            newer_tools_among(vec![tools.clone()], versions(0, 2103)),
+            None
+        );
+        assert_eq!(
+            newer_tools_among(vec![xcode.clone()], versions(1600, 0)),
+            None
+        );
+        assert_eq!(newer_tools_among(Vec::new(), versions(0, 0)), None);
+        // A Blood file is built by the debugger's set-up, as a Zig one is:
+        // never a program run as it stands.
+        assert!(is_blood_source("/p/src/main.blood") && !is_blood_source("/p/main"));
+        assert!(!runs_with_no_debugger("/p/src/main.blood"));
     }
 
     /// Of Apple's debuggers the one with the newest lldb is run: Xcode.app's

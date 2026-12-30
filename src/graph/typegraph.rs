@@ -95,7 +95,7 @@ fn names_its_own_record(signature: &str, name: &str) -> bool {
 fn inheritable(kind: &str, lang: Option<&str>) -> bool {
     match lang {
         // (As in Blood, whose services are what a layer gives.)
-        Some("rust") => kind == "trait",
+        Some("rust" | "rattle") => kind == "trait",
         Some("blood") => matches!(kind, "trait" | "interface"),
         // `extends` takes a structure or a class.
         Some("lean") => matches!(kind, "struct" | "class"),
@@ -514,7 +514,8 @@ impl TypeGraph {
         // impl is, and giving each all of them drew edges for impls it never
         // had: such a type draws none from it.
         let mut rust_named: HashMap<&str, usize> = HashMap::new();
-        for r in raws.iter().filter(|r| r.lang == Some("rust")) {
+        let rust = |lang: Option<&str>| matches!(lang, Some("rust" | "rattle"));
+        for r in raws.iter().filter(|r| rust(r.lang)) {
             *rust_named.entry(r.node.name.as_str()).or_default() += 1;
         }
         let mut inherits: HashSet<(usize, usize)> = HashSet::new();
@@ -548,7 +549,7 @@ impl TypeGraph {
                     inherits.insert((i, j));
                 }
             }
-            if r.lang == Some("rust")
+            if rust(r.lang)
                 && rust_named.get(r.node.name.as_str()) == Some(&1)
                 && let Some(ts) = structure.by_type.get(&r.node.name)
             {

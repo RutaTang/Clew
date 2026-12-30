@@ -54,7 +54,7 @@ impl SymbolEntry {
         };
         let path = matches!(
             highlight::detect(Path::new(&self.rel)),
-            Some("rust" | "cpp" | "php")
+            Some("rust" | "rattle" | "cpp" | "php")
         );
         format!("{owner}{}{}", if path { "::" } else { "." }, self.name)
     }
@@ -826,7 +826,7 @@ mod tests {
 
     /// The version the index is kept under, and what is kept under it of a
     /// file of each language ([`what_is_kept`]), summed up.
-    const KEPT: (u32, Version) = (116, 3_529_501_737_753_201_303);
+    const KEPT: (u32, Version) = (117, 8_109_220_053_774_231_833);
 
     /// An index kept by an earlier Clew is taken as it is for every file that
     /// has not changed since, so where a file is read otherwise than it was,

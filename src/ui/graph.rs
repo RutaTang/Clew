@@ -1047,10 +1047,15 @@ pub(crate) fn import_taken(
                 && name == part(target.parent().and_then(|folder| folder.file_name())))
     };
     match lang? {
-        "rust" if edge.kind == crate::imports::EdgeKind::ModDecl => Some(Taken::Mod(
+        // What a Rattle file takes from AnTT names a module, whole.
+        "rattle" if clew_core::rattle::ghost(&edge.specifier).is_some() => None,
+        "antt" if edge.kind == crate::imports::EdgeKind::ModDecl => {
+            Some(Taken::Mod(edge.specifier.clone()))
+        }
+        "rust" | "rattle" if edge.kind == crate::imports::EdgeKind::ModDecl => Some(Taken::Mod(
             rustscope::mod_decl_parts(&edge.specifier).0.to_string(),
         )),
-        "rust" => {
+        "rust" | "rattle" => {
             let used = rustscope::RustUse::parse(&edge.specifier);
             let last = used.path.rsplit("::").next().unwrap_or("");
             let name = match (used.glob, last.is_empty()) {

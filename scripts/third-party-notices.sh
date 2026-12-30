@@ -66,9 +66,12 @@ cargo tree "${PACKAGES[@]}" "${TREE_ARGS[@]}" \
     echo "License: ${license:-(not declared)}"
     [[ -n "$repo" ]] && echo "Repository: $repo"
     found=0
-    if [[ "$name" == "tree-sitter-blood" ]]; then
+    if [[ "$name" == "tree-sitter-blood" || "$name" == "tree-sitter-rattle" ]]; then
       # No release to patch: the parser as its authors publish it.
       echo "Built from the parser its authors publish, kept in vendor/$name"
+    elif [[ "$name" == "tree-sitter-antt" ]]; then
+      # No release, and no parser published: generated from the grammar.
+      echo "Built from the parser generated from its authors' grammar, kept in vendor/$name"
     elif [[ -d "$VENDOR/$name" ]]; then
       echo "Built from clew's patched copy of the release (vendor/$name)"
     fi
@@ -81,6 +84,11 @@ cargo tree "${PACKAGES[@]}" "${TREE_ARGS[@]}" \
       if ! compgen -G "$dir/LICENSE*" >/dev/null && ! compgen -G "$dir/LICENCE*" >/dev/null \
         && ! compgen -G "$dir/COPYING*" >/dev/null; then
         files+=("$dir"/*/LICENSE* "$dir"/*/LICENCE* "$dir"/*/COPYING*)
+      fi
+      # Rattle's grammar is built on tree-sitter-rust's, whose license it
+      # carries in a folder of its own beside its own.
+      if [[ "$name" == "tree-sitter-rattle" ]]; then
+        files+=("$dir"/rust/LICENSE*)
       fi
       for file in "${files[@]}"; do
         [[ -f "$file" ]] || continue

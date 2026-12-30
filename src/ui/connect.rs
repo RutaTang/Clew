@@ -844,6 +844,7 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
             "lua",
             "swift",
             "blood",
+            "antt",
         ]
         .iter()
         .any(|l| has(l));
@@ -892,7 +893,7 @@ pub(crate) fn languages_section(app: &App) -> Element<'_, Message> {
     }
     for language in [
         "lean", "dart", "ruby", "erlang", "haskell", "kotlin", "scala", "elixir", "dafny", "lua",
-        "swift", "blood",
+        "swift", "blood", "antt",
     ] {
         if has(language) {
             let found = options
@@ -1644,6 +1645,12 @@ fn toolchain_block<'a>(
             "Swift",
             tr!("The Swift language server to run."),
             "sourcekit-lsp",
+        ),
+        // (So is AnTT's, of the `antt` program.)
+        "antt" => (
+            "AnTT",
+            tr!("The toolchain the language server runs from."),
+            "antt",
         ),
         // (Its language server is a command of the `blood` program.)
         "blood" => (

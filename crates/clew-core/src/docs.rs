@@ -362,6 +362,8 @@ fn has_overloading(lang: Lang) -> bool {
         // A second definition replaces the first.
         Lang::Latex | Lang::Bibtex | Lang::Typst => false,
         Lang::Rust
+        | Lang::Rattle
+        | Lang::Antt
         | Lang::JavaScript
         | Lang::Go
         | Lang::Dart
@@ -466,7 +468,9 @@ impl DocStyle {
             // Dart dartdoc uses `///` line comments (same shape as Rust `///`);
             // the `@`-annotation skip in `above_doc` already handles `@override`
             // etc. sitting between the doc and the declaration.
-            Lang::Rust | Lang::Dart | Lang::CSharp | Lang::Zig | Lang::Blood => DocStyle::RustLike,
+            Lang::Rust | Lang::Rattle | Lang::Dart | Lang::CSharp | Lang::Zig | Lang::Blood => {
+                DocStyle::RustLike
+            }
             Lang::Php => DocStyle::Block(&C_BLOCK),
             Lang::Ruby => DocStyle::Hash,
             Lang::Erlang => DocStyle::Percent,
@@ -493,7 +497,8 @@ impl DocStyle {
             // attributes (`@MainActor`) between it and the declaration.
             Lang::Swift => DocStyle::RustLike,
             Lang::Python => DocStyle::PyDocstring,
-            Lang::Sql => DocStyle::DashDash,
+            // (AnTT's comments are `--` lines too.)
+            Lang::Sql | Lang::Antt => DocStyle::DashDash,
             Lang::Json
             | Lang::Bash
             | Lang::Yaml
@@ -1159,7 +1164,7 @@ fn language_glue(lang: Lang, line: &str, continued: &mut bool) -> Option<bool> {
         // A doc comment is an attribute of the next item, whatever stands
         // between: a blank line or a plain `// comment` does not part them,
         // as rustdoc reads it (`////` is a plain comment too).
-        Lang::Rust => {
+        Lang::Rust | Lang::Rattle => {
             let doc = (t.starts_with("///") && !t.starts_with("////")) || t.starts_with("//!");
             (t.is_empty() || (t.starts_with("//") && !doc)).then_some(true)
         }
@@ -1475,6 +1480,8 @@ fn clean_doc_text(s: &str, lang: Lang) -> String {
         Lang::Swift => crate::swift::doc_markdown(s),
         Lang::Latex | Lang::Bibtex | Lang::Typst => s.to_string(),
         Lang::Rust
+        | Lang::Rattle
+        | Lang::Antt
         | Lang::Go
         | Lang::Json
         | Lang::Bash

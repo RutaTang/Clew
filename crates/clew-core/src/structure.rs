@@ -35,18 +35,31 @@ pub use clew_protocol::{StructureIndex, TypeStructure};
 /// this pass skips and dropped the Rust ones that sort late.
 pub fn build(root: &std::path::Path, files: &[FileEntry]) -> StructureIndex {
     let mut idx = StructureIndex::default();
-    let Some(lang) = crate::highlight::language_for("rust") else {
-        return idx;
-    };
-    let mut parser = Parser::new();
-    if parser.set_language(&lang).is_err() {
-        return idx;
+    // Rust's files, and Rattle's, whose `impl` blocks are written as Rust's
+    // (a Rattle crate holds both): each read by its own grammar.
+    let mut parsers = Vec::new();
+    for key in ["rust", "rattle"] {
+        let Some(lang) = crate::highlight::language_for(key) else {
+            return idx;
+        };
+        let mut parser = Parser::new();
+        if parser.set_language(&lang).is_err() {
+            return idx;
+        }
+        parsers.push((key, parser));
     }
     let rust_files = files
         .iter()
-        .filter(|f| crate::highlight::detect(&f.abs) == Some("rust"))
+        .filter_map(|f| {
+            let key = crate::highlight::detect(&f.abs)?;
+            ["rust", "rattle"]
+                .iter()
+                .position(|k| *k == key)
+                .map(|at| (f, at))
+        })
         .take(MAX_INDEX_FILES);
-    for f in rust_files {
+    for (f, at) in rust_files {
+        let parser = &mut parsers[at].1;
         // Regular files really inside the project only: a symlink would pull
         // outside content into the hover peek. Checked and capped on the OPEN
         // HANDLE — re-resolving the path for the read let a swapped FIFO block

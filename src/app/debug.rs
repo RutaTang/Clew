@@ -201,6 +201,7 @@ fn marks_main(lang: &str) -> bool {
             | "ruby"
             | "dafny"
             | "blood"
+            | "rattle"
             | "lua"
             | "swift"
             | "latex"

@@ -1,0 +1,35 @@
+# clew patch: the grammar has no release on crates.io. This is the grammar of
+# AnTT that Anthropic keeps in the Rattle repository
+# (https://github.com/anthropics/rattle, antt/editors/tree-sitter, commit
+# 3237c1496bb7566637d2bacf51c67d8c984d4e56 of 2026-12-17) with the parser
+# generated from it, which that repository leaves out, and a manifest and a
+# build script of clew's, as the other vendored grammars have
+# (vendor/README.md).
+[package]
+edition = "2021"
+name = "tree-sitter-antt"
+version = "0.0.1"
+authors = ["Anthropic PBC"]
+build = "build.rs"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "AnTT grammar for tree-sitter"
+readme = false
+keywords = ["tree-sitter", "parser", "antt"]
+categories = ["parsing", "text-editors"]
+license = "Apache-2.0"
+repository = "https://github.com/anthropics/rattle"
+publish = false
+
+[lib]
+name = "tree_sitter_antt"
+path = "src/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.0"

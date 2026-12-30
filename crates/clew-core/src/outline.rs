@@ -174,7 +174,8 @@ pub fn is_block(lang: &str, symbols: &[Symbol], s: &Symbol) -> bool {
         "module" => {
             let within = |a: &Symbol, b: &Symbol| b.line <= a.line && a.end_line <= b.end_line;
             lines > 1
-                && !(lang == "rust" && matches!(s.name.as_str(), "tests" | "test"))
+                && !(matches!(lang, "rust" | "rattle")
+                    && matches!(s.name.as_str(), "tests" | "test"))
                 && !symbols.iter().all(|o| within(o, s) || within(s, o))
         }
         _ => false,
@@ -580,7 +581,18 @@ pub struct ImplBlock {
 /// The `impl` blocks of Rust `source`, in order: a module's, and those
 /// inside a function or another block too.
 pub fn rust_impl_blocks(source: &str) -> Vec<ImplBlock> {
-    let Some(tree) = crate::highlight::parse(source, Lang::Rust) else {
+    rust_impl_blocks_in(source, Lang::Rust)
+}
+
+/// [`rust_impl_blocks`] of a Rattle file, whose `impl` blocks are written
+/// as Rust's are (one may be named, `impl Ord for Point as ByX`).
+pub fn rattle_impl_blocks(source: &str) -> Vec<ImplBlock> {
+    rust_impl_blocks_in(source, Lang::Rattle)
+}
+
+/// [`rust_impl_blocks`] of `source` read as `lang`: Rust, or Rattle.
+pub fn rust_impl_blocks_in(source: &str, lang: Lang) -> Vec<ImplBlock> {
+    let Some(tree) = crate::highlight::parse(source, lang) else {
         return Vec::new();
     };
     // Each name as the reader calls it in the file: `std::fmt::Display` is
@@ -1882,7 +1894,7 @@ fn declaration_bytes(def: Node, lang: Lang, source: &str) -> ((usize, usize), us
     // tail, and the signature was the whole macro on one line (3,000
     // characters for serde's helpers). It is `macro_rules! name`.
     let signature_end = match (lang, def.kind()) {
-        (Lang::Rust, "macro_definition") => def
+        (Lang::Rust | Lang::Rattle, "macro_definition") => def
             .child_by_field_name("name")
             .map_or(signature_end, |n| n.end_byte()),
         _ => signature_end,
@@ -2691,12 +2703,15 @@ fn shape_of(def: Node, lang: Lang) -> (usize, Option<(usize, usize)>) {
             _ => (first(def), whole),
         },
         // A trait's required method (`fn area(&self) -> f64;`) has no body.
-        Lang::Rust => match def.kind() {
+        Lang::Rust | Lang::Rattle => match def.kind() {
             "function_signature_item" => (first(def), None),
             _ => (first(def), whole),
         },
         Lang::Python | Lang::JavaScript | Lang::Sql | Lang::Lean => (first(def), whole),
         Lang::Ruby | Lang::Erlang | Lang::Haskell | Lang::Zig | Lang::Lua => (first(def), whole),
+        // A name's type, then the equations that define it
+        // ([`crate::antt::shape`]).
+        Lang::Antt => crate::antt::shape(def),
         // A trait's or a service's function may be its signature alone.
         Lang::Blood => match def.kind() {
             "fn_item" if def.child_by_field_name("body").is_none() => (first(def), None),
@@ -2879,7 +2894,7 @@ fn template_wrapper(node: Node) -> Node {
 /// that reason — and a trait's `const MAX: u32;` is as public as the trait.
 fn container_of(def: Node, lang: Lang) -> Option<Container> {
     match lang {
-        Lang::Rust => {
+        Lang::Rust | Lang::Rattle => {
             if !matches!(
                 def.kind(),
                 "function_item"
@@ -2934,6 +2949,7 @@ fn container_of(def: Node, lang: Lang) -> Option<Container> {
         | Lang::Elixir
         | Lang::Dafny
         | Lang::Blood
+        | Lang::Antt
         | Lang::Solidity
         | Lang::Lua
         | Lang::Swift
@@ -3118,8 +3134,8 @@ fn analysis_of(tree: &Tree, source: &str, lang: Lang, scope_rust: bool) -> Analy
     }
     let symbols = located_in(tree, source, lang);
     let mut imports = crate::imports::imports_in(tree, source, lang);
-    if scope_rust && lang == Lang::Rust {
-        imports = crate::rustscope::scope_rust_imports_in(tree, source, imports);
+    if scope_rust && lang.is_rust_like() {
+        imports = crate::rustscope::scope_rust_imports_in(tree, source, imports, lang);
     }
     let calls = crate::projectcalls::calls_in(tree, source, lang, &symbols);
     let owners = match lang {
@@ -3630,7 +3646,7 @@ impl<'a> EntryPoints<'a> {
             return Marks::default();
         };
         match lang {
-            Lang::Rust => self.rust_marks(line1, name),
+            Lang::Rust | Lang::Rattle => self.rust_marks(line1, name),
             // JUnit's `@Test`, Spring's `@GetMapping`: Kotlin's and Scala's
             // annotations are Java's.
             Lang::Java | Lang::Kotlin | Lang::Scala => self.java_marks(line1, name),
@@ -3688,7 +3704,7 @@ impl<'a> EntryPoints<'a> {
                 kind: None,
             },
             // A `test "name" { … }` block is a test by its keyword.
-            Lang::Zig | Lang::Blood => Marks {
+            Lang::Zig | Lang::Blood | Lang::Antt => Marks {
                 test: false,
                 kind: None,
             },
@@ -3893,7 +3909,7 @@ impl<'a> EntryPoints<'a> {
         let t = line.trim();
         let up = || i.checked_sub(1).map(|j| above[j].run).unwrap_or_default();
         match self.lang {
-            Some(Lang::Rust) => {
+            Some(Lang::Rust | Lang::Rattle) => {
                 let (attrs, tail) = rust_leading_attributes(t);
                 let item = holds_code(tail, "//");
                 let own = attrs.into_iter().fold(Marks::default(), |marks, attr| {
@@ -3957,7 +3973,7 @@ impl<'a> EntryPoints<'a> {
     /// [`Declares`] of a line of the file, trimmed.
     fn declares_of(&self, t: &'a str) -> Declares<'a> {
         match self.lang {
-            Some(Lang::Rust) => rust_item(rust_leading_attributes(t).1),
+            Some(Lang::Rust | Lang::Rattle) => rust_item(rust_leading_attributes(t).1),
             Some(Lang::Java) => members(t, |head| {
                 Marks::default().and(TEST_ANNOTATIONS.contains(&head), self.java_kind(head))
             }),
@@ -4127,7 +4143,7 @@ impl<'a> EntryPoints<'a> {
             mark(EntryKind::Main);
         }
         match lang {
-            Lang::Rust | Lang::Java | Lang::Kotlin | Lang::Scala => {}
+            Lang::Rust | Lang::Rattle | Lang::Java | Lang::Kotlin | Lang::Scala => {}
             Lang::Python => {
                 if let Some(k) = self.decorated(line1, name, lang) {
                     mark(k);
@@ -4194,6 +4210,7 @@ impl<'a> EntryPoints<'a> {
             | Lang::Lean
             | Lang::Elixir
             | Lang::Blood
+            | Lang::Antt
             | Lang::Lua => {}
             // A Dafny program starts at `Main`.
             Lang::Dafny => {

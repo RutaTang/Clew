@@ -14,7 +14,8 @@ Inter has no letters for, NotoSansSC-Bold, NotoSansKR-Bold and NotoSansJP-Bold
 
 The logos are those of the icon font the app ships, whose licenses are in
 assets/NERDFONT-LICENSE.md; each is its project's own mark. One the font has
-not is drawn here, as the app draws it (Blood's drop). The words are drawn as outlines, not as text: an image on GitHub may load no
+not is drawn here, as the app draws it (Blood's drop, Rattle's R with its
+dot). The words are drawn as outlines, not as text: an image on GitHub may load no
 font, so text in it came out in whatever face the reader's browser fell back
 to.
 """
@@ -93,7 +94,7 @@ def arc(cx, cy, r, start, end):
     return steps
 
 
-def blood():
+def blood(_face=None):
     """Blood's mark, which the icon font has not: the drop of the language's
     own site and README (anomalyco/blood, MIT) — a round under a small
     rounded tip, joined by the two lines that touch both. As the app draws it
@@ -113,17 +114,62 @@ def blood():
     ]
 
 
+def rattle(face):
+    """Rattle's mark, which the icon font has not: the R with its dot on a
+    dark tile, the mark of rattlelang.net (the language's own repository has
+    none). As the app draws it (`rattle_mark` in src/ui/file_icon.rs): the
+    tile, the letter and the dot, in a square of 64, y up."""
+    side, corner, k = 64, 14, 0.5523
+    c = corner * (1 - k)
+    tile = [
+        ("moveTo", ((corner, 0),)),
+        ("lineTo", ((side - corner, 0),)),
+        ("curveTo", ((side - c, 0), (side, c), (side, corner))),
+        ("lineTo", ((side, side - corner),)),
+        ("curveTo", ((side, side - c), (side - c, side), (side - corner, side))),
+        ("lineTo", ((corner, side),)),
+        ("curveTo", ((c, side), (0, side - c), (0, side - corner))),
+        ("lineTo", ((0, corner),)),
+        ("curveTo", ((0, c), (c, 0), (corner, 0))),
+        ("closePath", ()),
+    ]
+    # The letter 28 high, its middle at 29 across, its foot 17 up.
+    outlines = face.parts(ord("R"))
+    x0, y0, x1, y1 = extent(outlines)
+    scale = 28 / (y1 - y0)
+    pen = DecomposingRecordingPen(None)
+    play(outlines, TransformPen(pen, (scale, 0, 0, scale, 29 - (x0 + x1) / 2 * scale, 17 - y0 * scale)))
+    cx, cy, r = 49, 20, 5
+    dot = [
+        ("moveTo", ((cx + r, cy),)),
+        ("curveTo", ((cx + r, cy + k * r), (cx + k * r, cy + r), (cx, cy + r))),
+        ("curveTo", ((cx - k * r, cy + r), (cx - r, cy + k * r), (cx - r, cy))),
+        ("curveTo", ((cx - r, cy - k * r), (cx - k * r, cy - r), (cx, cy - r))),
+        ("curveTo", ((cx + k * r, cy - r), (cx + r, cy - k * r), (cx + r, cy))),
+        ("closePath", ()),
+    ]
+    return [tile, pen.value, dot]
+
+
 # Each language: its name, its logo in the icon font, how large it is drawn
 # beside the others, and its colours: which of the logo's outlines, in what on
 # light ground, in what on dark. With a last colour, that is what shows
 # through it: the letters cut out of a badge. In place of a logo's number,
-# what draws a mark the icon font has not (Blood's drop), or letters: a
-# language with no mark to draw is a round badge with them, as its files are
-# in the app's tree (Dafny).
+# what draws a mark the icon font has not (Blood's drop, Rattle's R with its
+# dot), or letters: a language with no mark to draw is a round badge with
+# them, as its files are in the app's tree (Dafny).
 LANGUAGES = [
     ("Rust", 0xE7A8, 1.06, [(None, INK, INK)], None),
     ("Python", 0xE73C, 1.0, [((0, 1), "#3776ab", "#4b8bc8"), ((2, 3), "#f2bf27", "#ffd43b")], None),
     ("Lean 4", None, 1.0, [(None, INK, INK)], None),
+    ("Blood", blood, 0.96, [(None, "#dc1f3a", "#dc1f3a")], None),
+    (
+        "Rattle",
+        rattle,
+        0.94,
+        [((0,), "#17181c", "#2e3038"), ((1,), "#f0875a", "#f0875a"), ((2,), "#5cc8a8", "#5cc8a8")],
+        None,
+    ),
     ("TypeScript", 0xE8CA, 0.94, [(None, "#3178c6", "#3178c6")], "#fff"),
     ("JavaScript", 0xE781, 0.94, [(None, "#f7df1e", "#f7df1e")], "#1d1d1f"),
     ("Dart", 0xE798, 1.0, [((0, 1), "#13b9fd", "#13b9fd"), ((2, 3, 4, 5), "#0175c2", "#2a94dd")], None),
@@ -150,7 +196,6 @@ LANGUAGES = [
     ("Dafny", "Df", 0.98, [((0,), "#d9a520", "#e3b341"), (REST, "#1d1d1f", "#1d1d1f")], None),
     ("Solidity", 0xE8A6, 1.0, [(None, INK, INK)], None),
     ("Lua", 0xE826, 1.0, [(None, "#000080", "#6f86e8")], None),
-    ("Blood", blood, 0.96, [(None, "#dc1f3a", "#dc1f3a")], None),
     ("PHP", 0xE73D, 1.06, [(None, "#777bb4", "#777bb4")], "#fff"),
     ("LaTeX", 0xE81F, 1.0, [(None, INK, INK)], None),
     ("Typst", 0xF37F, 0.92, [(None, "#239dad", "#35b2c2")], None),
@@ -292,7 +337,7 @@ def languages(icons):
             if isinstance(code, str):
                 parts = badge(semi, code)
             elif callable(code):
-                parts = code()
+                parts = code(semi)
             else:
                 parts = icons.parts(code) if code else lean(semi)
             x0, y0, x1, y1 = extent(parts)

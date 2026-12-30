@@ -71,12 +71,16 @@ pub fn inherited_names(signature: &str, lang: Option<&str>) -> Vec<String> {
                 }
             }
         }
-        Some("rust") => {
+        Some(key @ ("rust" | "rattle")) => {
+            let lang = match key {
+                "rattle" => crate::highlight::Lang::Rattle,
+                _ => crate::highlight::Lang::Rust,
+            };
             // Visibility restrictions and `unsafe` precede the trait, and
             // `pub(in crate::m)` itself contains colons. Its syntax field
             // identifies the supertraits without borrowing a generic bound
             // or a predicate from the `where` clause.
-            if let Some(bounds) = rust_supertraits(signature) {
+            if let Some(bounds) = rust_supertraits(signature, lang) {
                 for part in bounds.split('+') {
                     push(part);
                 }
@@ -285,7 +289,7 @@ fn haskell_bases(signature: &str) -> Vec<String> {
     out
 }
 
-fn rust_supertraits(signature: &str) -> Option<String> {
+fn rust_supertraits(signature: &str, lang: crate::highlight::Lang) -> Option<String> {
     find_word(signature, "trait")?;
     let signature = signature.trim_end();
     let source = if signature.ends_with('{') {
@@ -295,7 +299,7 @@ fn rust_supertraits(signature: &str) -> Option<String> {
     } else {
         signature.to_string()
     };
-    let tree = crate::highlight::parse(&source, crate::highlight::Lang::Rust)?;
+    let tree = crate::highlight::parse(&source, lang)?;
     let mut cursor = tree.root_node().walk();
     let item = tree
         .root_node()

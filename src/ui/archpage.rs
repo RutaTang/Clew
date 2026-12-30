@@ -341,7 +341,9 @@ fn laid(level: &Level, said: &Said, rev: u64, width: f32) -> Rc<Laid> {
 fn made_words(made: Made, language: Option<&str>, n: usize) -> String {
     match made {
         Made::Groups => trn!("1 group", "{n} groups", n),
-        Made::Packages if language == Some("rust") => trn!("1 crate", "{n} crates", n),
+        Made::Packages if matches!(language, Some("rust" | "rattle")) => {
+            trn!("1 crate", "{n} crates", n)
+        }
         Made::Packages => trn!("1 package", "{n} packages", n),
         Made::Folders => trn!("1 part", "{n} parts", n),
         Made::Files => files_said(n),
@@ -411,7 +413,8 @@ fn node_facts(level: &Level, node: &Node) -> Vec<Fact> {
         _ => node.members,
     };
     if held > 1 {
-        let made = if level.language == Some("rust") || node.language == Some("rust") {
+        let crates = |language: Option<&str>| matches!(language, Some("rust" | "rattle"));
+        let made = if crates(level.language) || crates(node.language) {
             Made::Packages
         } else {
             Made::Folders

@@ -91,7 +91,11 @@ pub fn imports_in(tree: &Tree, source: &str, lang: Lang) -> Vec<RawImport> {
         return Vec::new();
     };
     match lang {
-        Lang::Rust => rust_imports(root, source, query),
+        Lang::Rust => rust_imports(root, source, query, Lang::Rust),
+        // Rust's `use` and `mod` lines, and what its ghost code takes from
+        // AnTT ([`crate::rattle::imports`]).
+        Lang::Rattle => crate::rattle::imports(root, source, query),
+        Lang::Antt => crate::antt::imports(root, source),
         Lang::Python => python_imports(root, source, query),
         Lang::JavaScript | Lang::TypeScript | Lang::Tsx => js_imports(root, source, query),
         Lang::Go => path_imports(root, source, query),
@@ -139,7 +143,8 @@ pub fn imports_in(tree: &Tree, source: &str, lang: Lang) -> Vec<RawImport> {
 pub fn import_query(lang: Lang) -> Result<&'static Query, QueryError> {
     static QUERIES: QueryCache = QueryCache::new("import");
     QUERIES.get(lang, || match lang {
-        Lang::Rust => Some(RUST_QUERY),
+        Lang::Rust | Lang::Rattle => Some(RUST_QUERY),
+        Lang::Antt => Some(crate::antt::IMPORT_QUERY),
         Lang::Python => Some(PYTHON_QUERY),
         Lang::JavaScript => Some(JS_QUERY),
         Lang::TypeScript | Lang::Tsx => Some(TS_QUERY),
@@ -292,9 +297,11 @@ pub fn bears_on_manifests(rel: &str) -> bool {
         || name == "pyproject.toml"
         || name == "build.zig"
         || name == "pubspec.yaml"
+        || name == crate::antt::PROJECT_FILE
+        || crate::rattle::is_build_file(name)
         || is_lakefile(name)
         || is_haskell_manifest(name)
-        || [".php", ".hs", ".lhs", ".lean"]
+        || [".php", ".hs", ".lhs", ".lean", ".rt", ".antt"]
             .iter()
             .any(|ext| name.ends_with(ext))
 }
@@ -378,8 +385,132 @@ pub fn source_manifests<S: AsRef<str>>(root: &Path, rels: &[S]) -> clew_protocol
             out.js.push((rel.to_string(), package));
         }
     }
+    // The files a Rattle project links into place (its own repository
+    // does, by the hundred), Rust ones among them: its tools are Rust.
+    if has(&[".rt", ".antt"]) {
+        let listed: std::collections::HashSet<&str> = rels.iter().copied().collect();
+        out.links = crate::fs_scan::file_links(root, LINKED_INTO_PLACE, &listed);
+    }
+    // A Bazel package is read where it holds Rattle code: a `.rt` file of
+    // its own, or below its `src/` — one linked there too — and where it is
+    // the nearest above a `.rt` file and its rules name a crate there (a
+    // crate's root may be in a folder of its own: `root = "shapes/lib.rt"`).
+    // (Bazel builds much else.)
+    if has(&[".rt"]) {
+        let is_build = |name: &str| crate::rattle::is_build_file(name);
+        let all = picked_up_to(&is_build, usize::MAX);
+        let packages: std::collections::HashSet<&str> =
+            all.iter().map(|rel| folder_of(rel)).collect();
+        let mut holding: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut above: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let linked = out.links.iter().map(|(place, _)| place.as_str());
+        for rel in rels
+            .iter()
+            .copied()
+            .chain(linked)
+            .filter(|r| r.ends_with(".rt"))
+        {
+            let dir = folder_of(rel);
+            holding.insert(dir);
+            let mut at = dir;
+            loop {
+                if packages.contains(at) {
+                    above.insert(at);
+                    break;
+                }
+                if at.is_empty() {
+                    break;
+                }
+                at = folder_of(at);
+            }
+            let above_src = match dir.rfind("/src") {
+                Some(at) if dir[at + 4..].is_empty() || dir[at + 4..].starts_with('/') => {
+                    Some(&dir[..at])
+                }
+                _ if dir == "src" || dir.starts_with("src/") => Some(""),
+                _ => None,
+            };
+            holding.extend(above_src);
+        }
+        let held = all.into_iter().filter(|rel| {
+            let dir = folder_of(rel);
+            holding.contains(dir) || above.contains(dir)
+        });
+        for rel in held.take(MAX_RATTLE_MANIFESTS) {
+            let Some(text) = crate::statefile::read_capped(&root.join(rel), MAX_METADATA_BYTES)
+            else {
+                continue;
+            };
+            let package = crate::rattle::package(&text);
+            // One that is only above the code is read for the crates it
+            // names there.
+            let names_a_crate = !package.libraries.is_empty()
+                || package.programs.iter().any(|(_, root)| root.is_some());
+            if holding.contains(folder_of(rel)) || names_a_crate {
+                out.rattle.push((rel.to_string(), package));
+            }
+        }
+    }
+    if has(&[".antt"]) {
+        let is_project = |name: &str| name == crate::antt::PROJECT_FILE;
+        let top = root.canonicalize().ok();
+        for rel in picked_up_to(&is_project, MAX_RATTLE_MANIFESTS) {
+            let text = crate::statefile::read_capped(&root.join(rel), MAX_METADATA_BYTES);
+            if let Some(mut library) = text.as_deref().and_then(crate::antt::library) {
+                for (_, path) in &mut library.mounts {
+                    let real = top
+                        .as_deref()
+                        .and_then(|top| real_mount(root, top, folder_of(rel), path));
+                    if let Some(real) = real {
+                        *path = real;
+                    }
+                }
+                out.antt.push((rel.to_string(), library));
+            }
+        }
+    }
     out
 }
+
+/// The folder of the file at `rel`, relative as it is.
+fn folder_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// Where a library's mount really is, for one written through a link of
+/// folders: `path` as the library at `dir` (relative to `root`, whose real
+/// place is `top`) writes it, given as the way from `dir` to the folder
+/// the link leads to. Rattle's own repository mounts its libraries so
+/// (`../../antt/lib`, where `antt` beside it is a link to the folder
+/// above); the project's files are listed where they are, not through the
+/// link. `None` where the way written is the way it is, where nothing is
+/// there, or where it leads out of the project.
+fn real_mount(root: &Path, top: &Path, dir: &str, path: &str) -> Option<String> {
+    let real = root.join(dir).join(path).canonicalize().ok()?;
+    let real = crate::rel_string(real.strip_prefix(top).ok()?);
+    let mut written: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    let above = written.len();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                written.pop()?;
+            }
+            part => written.push(part),
+        }
+    }
+    (written.join("/") != real).then(|| format!("{}{real}", "../".repeat(above)))
+}
+
+/// What a link's name ends in for it to stand for the file it leads to
+/// ([`crate::fs_scan::file_links`]): the code that is read by where it
+/// stands, in a project that holds Rattle or AnTT.
+const LINKED_INTO_PLACE: &[&str] = &[".rt", ".antt", ".rs"];
+
+/// The most Bazel packages read for their Rattle crates, and the most
+/// AnTT libraries: Rattle's own repository has some 1,700 of the first, a
+/// crate to a folder. Past it a crate goes by its folder's name.
+pub const MAX_RATTLE_MANIFESTS: usize = 2048;
 
 /// What the `package.json` at `path` says of the package
 /// ([`clew_protocol::JsPackage`]); `None` for one with no name, which no
@@ -1097,9 +1228,11 @@ fn wraps_items(name: &str) -> bool {
     name.starts_with("cfg")
 }
 
-fn rust_imports(root: Node, src: &str, query: &Query) -> Vec<RawImport> {
+/// `lang` is the language `root` was read as and `query` compiled for:
+/// Rust, or Rattle, whose `use` and `mod` lines are Rust's.
+pub(crate) fn rust_imports(root: Node, src: &str, query: &Query, lang: Lang) -> Vec<RawImport> {
     let mut out = Vec::new();
-    for_each_rust_import(root, src, query, |raw, _| out.push(raw));
+    for_each_rust_import(root, src, query, lang, |raw, _| out.push(raw));
     out
 }
 
@@ -1109,11 +1242,12 @@ pub(crate) fn for_each_rust_import<'tree>(
     root: Node<'tree>,
     src: &str,
     query: &Query,
+    lang: Lang,
     mut emit: impl FnMut(RawImport, Node<'tree>),
 ) {
     // What is left of the file's import budget (see `MAX_RUST_IMPORTS`).
     let mut budget = MAX_RUST_IMPORTS;
-    rust_imports_under(root, src, query, &mut budget, 0, &mut emit);
+    rust_imports_under(root, src, (query, lang), &mut budget, 0, &mut emit);
 }
 
 /// [`for_each_rust_import`] under `root`, `depth` `cfg…!` blocks in, from
@@ -1121,14 +1255,15 @@ pub(crate) fn for_each_rust_import<'tree>(
 fn rust_imports_under<'tree>(
     root: Node<'tree>,
     src: &str,
-    query: &Query,
+    (query, lang): (&Query, Lang),
     budget: &mut usize,
     depth: usize,
     emit: &mut dyn FnMut(RawImport, Node<'tree>),
 ) {
     for_each_match(root, query, src, |caps| {
         if let Some(mac) = capture(caps, "macro") {
-            // Items a `cfg…!` block holds, its body read as Rust: each
+            // Items a `cfg…!` block holds, its body read as the file is (the
+            // query is of that language's grammar): each
             // import on its own line of the file, owned by the block (so
             // scoping finds the inline modules it is in).
             let (Some(name), Some(body)) =
@@ -1146,14 +1281,14 @@ fn rust_imports_under<'tree>(
             if !inner.contains("use") && !inner.contains("mod") {
                 return;
             }
-            let Some(tree) = crate::highlight::parse(inner, Lang::Rust) else {
+            let Some(tree) = crate::highlight::parse(inner, lang) else {
                 return;
             };
             let rows = body.start_position().row;
             rust_imports_under(
                 tree.root_node(),
                 inner,
-                query,
+                (query, lang),
                 budget,
                 depth + 1,
                 &mut |mut raw, _| {
@@ -1411,11 +1546,19 @@ pub fn statement_of(raw: &RawImport, lang: Lang) -> String {
             .strip_prefix(MENTION)
             .unwrap_or(&raw.module)
             .to_string(),
-        Lang::Rust if raw.is_mod_decl => match crate::rustscope::mod_decl_parts(&raw.module) {
-            (name, Some(path)) => format!("#[path = \"{path}\"] mod {name}"),
-            (name, None) => format!("mod {name}"),
-        },
-        Lang::Rust => {
+        // What ghost code takes from AnTT, as AnTT writes it.
+        Lang::Rattle if crate::rattle::ghost(&raw.module).is_some() => {
+            crate::rattle::antt_statement(&raw.module)
+        }
+        Lang::Antt if raw.is_mod_decl => format!("mod {}", raw.module),
+        Lang::Antt => format!("use {}", raw.module),
+        Lang::Rust | Lang::Rattle if raw.is_mod_decl => {
+            match crate::rustscope::mod_decl_parts(&raw.module) {
+                (name, Some(path)) => format!("#[path = \"{path}\"] mod {name}"),
+                (name, None) => format!("mod {name}"),
+            }
+        }
+        Lang::Rust | Lang::Rattle => {
             let u = crate::rustscope::RustUse::parse(&raw.module);
             let glob = match (u.glob, u.path.is_empty()) {
                 (true, true) => "*",
@@ -3918,6 +4061,141 @@ pub fn build(b: *std.Build) void {
         );
         assert!(roots("[project]\nname = \"plain\"\n").is_empty());
         assert!(roots("not toml [").is_empty());
+    }
+
+    /// A Rattle project's: each `BUILD.bazel` whose folder holds Rattle code
+    /// — one linked there too — with its crates, each AnTT library's project
+    /// file, and the files linked into place; a Bazel package of something
+    /// else is not read. Their changes ask for them again.
+    #[cfg(unix)]
+    #[test]
+    fn a_rattle_projects_packages_libraries_and_links_are_read() {
+        let dir = dir("rattle-manifests");
+        let write = |rel: &str, text: &str| {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("MODULE.bazel", "");
+        write(
+            "shop/BUILD.bazel",
+            "rattle_library(name = \"shop\", deps = [\"//rates\"])\n\
+             rattle_binary(name = \"till\", root = \"till/main.rt\")\n",
+        );
+        write("shop/src/lib.rt", "");
+        write("shop/till/main.rt", "fn main() {}\n");
+        write("tools/BUILD.bazel", "sh_binary(name = \"run\")\n");
+        write("tools/run.sh", "");
+        write("tools/notes/draft.rt", "");
+        // A crate whose root is in a folder of its own.
+        write(
+            "kit/BUILD.bazel",
+            "rattle_library(name = \"shapes\", root = \"shapes/lib.rt\")\n",
+        );
+        write("kit/shapes/lib.rt", "");
+        write("linked/BUILD.bazel", "rattle_library(name = \"linked\")\n");
+        write("third_party/x/lib.rt", "");
+        std::fs::create_dir_all(dir.join("linked/src")).unwrap();
+        std::os::unix::fs::symlink("../../third_party/x/lib.rt", dir.join("linked/src/lib.rt"))
+            .unwrap();
+        // (One library mounted where nothing is, one through a link of
+        // folders: the second is given as where the link leads.)
+        write(
+            "lib/antt-project.json",
+            r#"{"name": "std", "mounts": {"native": "../native", "base": "near/base"}}"#,
+        );
+        write("far/base/antt-project.json", r#"{"name": "base"}"#);
+        write("far/base/src/Lib.antt", "");
+        std::os::unix::fs::symlink("../far", dir.join("lib/near")).unwrap();
+        write("lib/src/Lib.antt", "");
+        write("nameless/antt-project.json", "{}");
+        let rels = [
+            "MODULE.bazel",
+            "shop/BUILD.bazel",
+            "shop/src/lib.rt",
+            "shop/till/main.rt",
+            "tools/BUILD.bazel",
+            "tools/run.sh",
+            "tools/notes/draft.rt",
+            "kit/BUILD.bazel",
+            "kit/shapes/lib.rt",
+            "linked/BUILD.bazel",
+            "third_party/x/lib.rt",
+            "lib/antt-project.json",
+            "lib/src/Lib.antt",
+            "far/base/antt-project.json",
+            "far/base/src/Lib.antt",
+            "nameless/antt-project.json",
+        ];
+        let read = source_manifests(&dir, &rels);
+        let word = |s: &str| s.to_string();
+        assert_eq!(
+            read.links,
+            [(word("linked/src/lib.rt"), word("third_party/x/lib.rt"))]
+        );
+        assert_eq!(
+            read.rattle,
+            [
+                (
+                    word("kit/BUILD.bazel"),
+                    clew_protocol::RattlePackage {
+                        libraries: vec![(word("shapes"), Some(word("shapes/lib.rt")))],
+                        ..Default::default()
+                    }
+                ),
+                (
+                    word("linked/BUILD.bazel"),
+                    clew_protocol::RattlePackage {
+                        libraries: vec![(word("linked"), None)],
+                        ..Default::default()
+                    }
+                ),
+                (
+                    word("shop/BUILD.bazel"),
+                    clew_protocol::RattlePackage {
+                        libraries: vec![(word("shop"), None)],
+                        programs: vec![(word("till"), Some(word("till/main.rt")))],
+                        deps: vec![word("//rates")],
+                    }
+                ),
+            ]
+        );
+        assert_eq!(
+            read.antt,
+            [
+                (
+                    word("lib/antt-project.json"),
+                    clew_protocol::AnttLibrary {
+                        name: word("std"),
+                        src: word("src"),
+                        mounts: vec![
+                            (word("base"), word("../far/base")),
+                            (word("native"), word("../native")),
+                        ],
+                    }
+                ),
+                (
+                    word("far/base/antt-project.json"),
+                    clew_protocol::AnttLibrary {
+                        name: word("base"),
+                        src: word("src"),
+                        mounts: Vec::new(),
+                    }
+                ),
+            ]
+        );
+        // With no Rattle and no AnTT, none of it is read.
+        let other = ["tools/BUILD.bazel", "tools/run.sh", "lib/antt-project.json"];
+        assert!(source_manifests(&dir, &other).is_empty());
+        for changed in [
+            "shop/BUILD.bazel",
+            "BUILD",
+            "lib/antt-project.json",
+            "shop/src/new.rt",
+            "lib/src/New.antt",
+        ] {
+            assert!(bears_on_manifests(changed), "{changed}");
+        }
     }
 
     /// The Cargo and pyproject manifests are read with the others, and their

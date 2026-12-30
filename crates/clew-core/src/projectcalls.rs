@@ -8995,6 +8995,7 @@ impl ProjectCallGraph {
                     && matches!(
                         fc.lang,
                         Lang::Rust
+                            | Lang::Rattle
                             | Lang::Elixir
                             | Lang::Erlang
                             | Lang::Java
@@ -9114,7 +9115,9 @@ impl ProjectCallGraph {
                 // library's its `using` binds (a site of its own): a
                 // `bytes`' `slice` is no `Arrays.slice` the file can see.
                 let foreign = match (&cs.receiver, fc.lang) {
-                    (Some(Receiver::Type(ty)), Lang::Rust) => !project_types.contains(ty.as_str()),
+                    (Some(Receiver::Type(ty)), Lang::Rust | Lang::Rattle) => {
+                        !project_types.contains(ty.as_str())
+                    }
                     (Some(Receiver::Type(_) | Receiver::Declared(_)), Lang::Solidity) => {
                         narrowed.is_empty()
                     }
@@ -10832,6 +10835,7 @@ fn statically_typed(lang: Lang) -> bool {
             | Lang::C
             | Lang::Cpp
             | Lang::Rust
+            | Lang::Rattle
             | Lang::Zig
             | Lang::TypeScript
             | Lang::Tsx
@@ -12399,7 +12403,7 @@ fn lang_spec(lang: Lang) -> Option<LangSpec> {
         scope_kinds: closure_kinds(lang),
     };
     Some(match lang {
-        Lang::Rust => LangSpec {
+        Lang::Rust | Lang::Rattle => LangSpec {
             fn_kinds: &["function_item"],
             call_kinds: &["call_expression"],
             skip_kinds: &["macro_definition", "attribute_item", "inner_attribute_item"],
@@ -12553,7 +12557,7 @@ fn lang_spec(lang: Lang) -> Option<LangSpec> {
             return None;
         }
         // Read from the text (see `crate::lean::calls`): no tree's kinds.
-        Lang::Lean => spec(&[], &[]),
+        Lang::Lean | Lang::Antt => spec(&[], &[]),
         // A call is the grammar's suffix `f(x)` (`f<T>(x)` a node of its
         // own); a member, an index and a slice are suffixes too, read as
         // calls only where an argument list follows (see
@@ -13022,7 +13026,7 @@ fn walk(
                 // In no function: in a test block (`test("adds") { … }`),
                 // whose calls are its own (`in_test_blocks`), its names
                 // bound from the file's start.
-                None if method && lang != Lang::Rust => {
+                None if method && !lang.is_rust_like() => {
                     let scope = Scope {
                         places: &places,
                         from: inner.unwrap_or(0),
@@ -13038,7 +13042,7 @@ fn walk(
                         &mut unbound,
                     )
                 }
-                _ if lang == Lang::Rust => rust_path_receiver(node, src),
+                _ if lang.is_rust_like() => rust_path_receiver(node, src),
                 _ => None,
             };
             // Ruby's call on the class itself, or on an instance its own
@@ -14333,7 +14337,7 @@ fn said_around(
             .said_before(to, name, &Scope { places, from }, src, lang)
     };
     let (mut from, mut now) = (scope.from, said(scope.from, at));
-    while now == Said::Nothing && lang != Lang::Rust {
+    while now == Said::Nothing && !lang.is_rust_like() {
         let Some((outer, outer_end)) = places.around(from) else {
             break;
         };
@@ -17053,7 +17057,7 @@ fn callee_name(call: Node, parent: Option<Node>, src: &str, lang: Lang) -> Optio
     // Splitting `r#type` into identifier runs would discard `r#` and prevent
     // the call from matching its own definition, including qualified calls.
     let name =
-        if lang == Lang::Rust && matches!(name_node.kind(), "identifier" | "field_identifier") {
+        if lang.is_rust_like() && matches!(name_node.kind(), "identifier" | "field_identifier") {
             node_text(name_node, src).to_string()
         } else {
             last_identifier(node_text(name_node, src))?
@@ -17270,7 +17274,7 @@ fn receiver_of(
     {
         // The caller's class — its method, inherited or overridden, in a
         // language with inheritance (Go names its receiver).
-        return (lang == Lang::Rust || (has_inheritance(lang) && lang != Lang::Go))
+        return (lang.is_rust_like() || (has_inheritance(lang) && lang != Lang::Go))
             .then_some(Receiver::Own);
     }
     // A field of the caller's class, as its class declares it:
@@ -17292,7 +17296,7 @@ fn receiver_of(
     }
     // A field of the type's own: `self.items.len()` is `Vec`'s `len`, as
     // its struct declares `items`.
-    if lang == Lang::Rust
+    if lang.is_rust_like()
         && let Some(field) = receiver.strip_prefix("self.")
     {
         return is_plain_name(field)
@@ -18077,11 +18081,13 @@ fn receiver_of(
                 }
                 _ => format!("{RETURNED}{method}"),
             };
-            return Some(if matches!(lang, Lang::Go | Lang::Rust | Lang::Zig) {
-                Receiver::Type(marker)
-            } else {
-                Receiver::Declared(marker)
-            });
+            return Some(
+                if matches!(lang, Lang::Go | Lang::Rust | Lang::Rattle | Lang::Zig) {
+                    Receiver::Type(marker)
+                } else {
+                    Receiver::Declared(marker)
+                },
+            );
         }
         // A C++ range-for's element of a field of the member function's
         // class (`for (auto &s : sinks_) s->flush();`): of the field's
@@ -18100,7 +18106,7 @@ fn receiver_of(
         }
         Said::Type(ty, exact) => {
             // Go, Rust and Zig have no subtypes: a declared type is exact.
-            if exact || matches!(lang, Lang::Go | Lang::Rust | Lang::Zig) {
+            if exact || matches!(lang, Lang::Go | Lang::Rust | Lang::Rattle | Lang::Zig) {
                 return Some(Receiver::Type(ty));
             }
             // Declared as the type: it or a subtype.
@@ -20034,7 +20040,7 @@ fn binding_at(head: &str, after: &str, lang: Lang) -> Binding {
         }
         // Rust's own types are named in lower case (`&str`, `u8`), and a
         // path names its last segment.
-        if lang == Lang::Rust {
+        if lang.is_rust_like() {
             return match rust_type_name(rest) {
                 Some(ty) => Binding::Typed(ty, false),
                 None => Binding::Unknown,
@@ -20338,8 +20344,10 @@ fn declares_its_own(head: &str, after: &str, lang: Lang) -> bool {
 /// Whether `head` ends with a declaration's type, as a C-like language
 /// writes one before the name (`Cart`, `final Cart`, `List<Cart>`).
 fn declares(head: &str, lang: Lang) -> bool {
-    !matches!(lang, Lang::Python | Lang::Ruby | Lang::Go | Lang::Rust)
-        && declared_type(head, lang).is_some()
+    !matches!(
+        lang,
+        Lang::Python | Lang::Ruby | Lang::Go | Lang::Rust | Lang::Rattle
+    ) && declared_type(head, lang).is_some()
 }
 
 /// The type a declaration names before its name ([`trailing_type`]) — in
@@ -22075,7 +22083,7 @@ fn base_type_name(text: &str) -> Option<String> {
 /// Raw spelling is useful for display, but `foo` and `r#foo` name the same
 /// Rust item. Normalize both sides of resolution without changing node keys.
 fn logical_name(name: &str, lang: Option<Lang>) -> &str {
-    if lang == Some(Lang::Rust) {
+    if lang.is_some_and(Lang::is_rust_like) {
         name.strip_prefix("r#").unwrap_or(name)
     } else {
         name
@@ -23218,6 +23226,8 @@ fn is_builtin(lang: Lang, name: &str) -> bool {
                 | "defguard"
         ),
         Lang::Rust
+        | Lang::Rattle
+        | Lang::Antt
         | Lang::C
         | Lang::Cpp
         | Lang::Java

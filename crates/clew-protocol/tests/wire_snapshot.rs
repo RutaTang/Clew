@@ -1198,6 +1198,32 @@ fn project_symbols(
                     vec![("greet".into(), "src/greet.zig".into())],
                 )],
                 dart: vec![("pkgs/shelf/pubspec.yaml".into(), "shelf".into())],
+                rattle: vec![(
+                    "shop/BUILD.bazel".into(),
+                    RattlePackage {
+                        libraries: vec![
+                            ("shop".into(), None),
+                            ("shop-extra".into(), Some("extra/lib.rt".into())),
+                        ],
+                        programs: vec![
+                            ("till".into(), Some("till/main.rt".into())),
+                            ("cat".into(), None),
+                        ],
+                        deps: vec!["//rates:fast-rates".into()],
+                    },
+                )],
+                antt: vec![(
+                    "lib/antt-project.json".into(),
+                    AnttLibrary {
+                        name: "std".into(),
+                        src: "src".into(),
+                        mounts: vec![("native".into(), "../native".into())],
+                    },
+                )],
+                links: vec![(
+                    "alloc/src/vec.rt".into(),
+                    "third_party/rust/alloc/vec.rt".into(),
+                )],
             }))),
             _ => Patch::Unchanged,
         },

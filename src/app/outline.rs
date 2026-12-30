@@ -618,6 +618,7 @@ mod tests {
         let symbols = outline::extract(text, lang);
         let groups = match lang {
             "rust" => outline::rust_impl_blocks(text),
+            "rattle" => outline::rattle_impl_blocks(text),
             "haskell" => outline::haskell_instance_blocks(text),
             _ => Vec::new(),
         };

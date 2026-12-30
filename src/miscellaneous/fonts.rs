@@ -58,6 +58,10 @@ pub const fn titled(font: Font) -> Font {
 /// are cut from.
 pub const CODE_BOLD_FACE: usize = 5;
 
+/// Inter SemiBold's place in [`ALL`], the heaviest of the interface's
+/// faces: what a drawn mark's letter is cut from (Rattle's R).
+pub const UI_BOLD_FACE: usize = 2;
+
 /// Every embedded face: Inter regular, medium and semibold; JetBrains Mono
 /// regular, semibold, bold and italic.
 pub const ALL: [&[u8]; 7] = [

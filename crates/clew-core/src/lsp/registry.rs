@@ -712,6 +712,17 @@ pub static SERVERS: &[ServerSpec] = &[
         source: Source::Toolchain { binary: "blood" },
     },
     ServerSpec {
+        name: "antt",
+        version: "toolchain",
+        languages: &["antt"],
+        args: &["lsp"],
+        // (It checks the project's proofs and runs no program of it.)
+        runs_project_code: None,
+        // AnTT's own language server, a command of the `antt` program,
+        // which is built from Rattle's repository.
+        source: Source::Toolchain { binary: "antt" },
+    },
+    ServerSpec {
         name: "lua-language-server",
         version: "toolchain",
         languages: &["lua"],

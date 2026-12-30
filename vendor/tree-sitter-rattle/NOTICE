@@ -1,0 +1,15 @@
+tree-sitter-rattle
+Copyright 2026 Md. Fakhrul Alam Shuvo (fakhrul62)
+
+This is an unofficial community project. It is not made, endorsed or supported by Anthropic PBC.
+"Rattle" and "AnTT" refer to the languages published at https://github.com/anthropics/rattle.
+
+This grammar is built on tree-sitter-rust (https://github.com/tree-sitter/tree-sitter-rust,
+commit 77a3747266f4):
+  - rust/grammar.js and rust/highlights.scm are copied unchanged
+  - src/scanner.c is copied with its exported symbols renamed from tree_sitter_rust_ to tree_sitter_rattle_
+  - the first part of queries/highlights.scm is rust/highlights.scm
+  Copyright (c) 2017 Maxim Sokolov, licensed under the MIT License (rust/LICENSE).
+
+The test fixtures quote short examples from rattle/docs and rattle/tests in
+https://github.com/anthropics/rattle (Copyright 2026 Anthropic PBC, Apache License 2.0).

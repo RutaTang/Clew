@@ -48,7 +48,7 @@ pub fn module_doc_with(
     include: &dyn Fn(&str) -> Option<String>,
 ) -> String {
     match lang_key {
-        "rust" => rust_crate_doc(source, include),
+        "rust" | "rattle" => rust_crate_doc(source, include),
         _ => module_doc(source, lang_key),
     }
 }
@@ -224,7 +224,7 @@ pub(crate) fn block_doc(inner: &str) -> String {
 pub fn module_doc(source: &str, lang_key: &str) -> String {
     let lines = source.lines().map(|l| l.trim_end_matches('\r'));
     match lang_key {
-        "rust" => rust_crate_doc(source, &|_| None),
+        "rust" | "rattle" => rust_crate_doc(source, &|_| None),
         "python" => {
             // The first statement, when it is a string literal.
             let body: Vec<&str> = lines
@@ -562,7 +562,7 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
     // but re-exports lists them ([`crate::rustapi::link_crates`] fills in
     // what they name).
     let reexports: Vec<DocItem> = match lang {
-        Lang::Rust => crate::rustapi::reexports(source)
+        Lang::Rust | Lang::Rattle => crate::rustapi::reexports(source, lang)
             .iter()
             .map(crate::rustapi::reexport_item)
             .collect(),
@@ -598,7 +598,7 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
                 // `type Item = …;` in an `impl` is a member of the impl, not
                 // a type of the module: saying so keeps it out of the type
                 // map and the glossary, which list the project's own types.
-                kind: if lang == Lang::Rust && s.kind == "type" && l.container.is_some() {
+                kind: if lang.is_rust_like() && s.kind == "type" && l.container.is_some() {
                     ASSOCIATED_TYPE.to_string()
                 } else {
                     s.kind.clone()
@@ -713,10 +713,12 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
             _ if local => false,
             // A trait's methods carry no `pub`: they are exactly as public as
             // the trait, which is what the member rule below cannot see.
-            (Lang::Rust, Some(Container::Trait)) => member_of.is_none_or(|p| public[p]),
+            (Lang::Rust | Lang::Rattle, Some(Container::Trait)) => {
+                member_of.is_none_or(|p| public[p])
+            }
             // A trait implementation's methods are reachable wherever the
             // type is — they are its API through the trait, `pub` or not.
-            (Lang::Rust, Some(Container::TraitImpl)) => true,
+            (Lang::Rust | Lang::Rattle, Some(Container::TraitImpl)) => true,
             // C++ access is section-based, so a member's own declaration line
             // says nothing about it; its type's `public:`/`private:` labels do.
             (Lang::Cpp, _) if member_of.is_some() => located[i].cpp_public.unwrap_or(true),
@@ -742,7 +744,7 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
             (Lang::Blood, _) if parent[i].is_some_and(|p| !public[p]) => false,
             // An enum's variants, and the fields of a variant, carry no
             // `pub`: they are as public as the enum.
-            (Lang::Rust, _)
+            (Lang::Rust | Lang::Rattle, _)
                 if raws[i].kind == "variant"
                     || (raws[i].kind == "field"
                         && parent[i].is_some_and(|p| raws[p].kind == "variant")) =>
@@ -774,7 +776,7 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
         // What rustdoc reads off an item's attributes: `#[doc(hidden)]`
         // leaves it out however `pub` it is; `#[macro_export]` exports a
         // `macro_rules!`, which has no `pub` to say so.
-        if lang == Lang::Rust {
+        if lang.is_rust_like() {
             let attrs = crate::rustapi::attrs_above(&lines, raws[i].line);
             if attrs.hidden {
                 public[i] = false;
@@ -865,8 +867,9 @@ pub fn build_file(source: &str, lang_key: &str) -> Vec<DocItem> {
         items = crate::lua::nest_members(items, &located, source);
     }
     match lang {
-        Lang::Rust => {
-            let mut items = nest_rust_impls(items, &crate::outline::rust_impl_blocks(source));
+        Lang::Rust | Lang::Rattle => {
+            let blocks = crate::outline::rust_impl_blocks_in(source, lang);
+            let mut items = nest_rust_impls(items, &blocks);
             // In source order with the rest (stable: an item before a
             // re-export written on its line).
             items.extend(reexports);
@@ -2405,7 +2408,7 @@ fn is_public(decl: &str, name: &str, lang: Lang, is_member: bool) -> bool {
         // `pub` alone: `pub(crate)`, `pub(super)` and `pub(in path)` are
         // the crate's own, which rustdoc leaves out of its API, and
         // `pub(self)` is private by another name.
-        Lang::Rust => d.strip_prefix("pub").is_some_and(|rest| {
+        Lang::Rust | Lang::Rattle => d.strip_prefix("pub").is_some_and(|rest| {
             !rest.trim_start().starts_with('(')
                 && (rest.starts_with(char::is_whitespace) || rest.is_empty())
         }),
@@ -2465,6 +2468,8 @@ fn is_public(decl: &str, name: &str, lang: Lang, is_member: bool) -> bool {
         Lang::Zig => d.starts_with("pub ") || d.starts_with("pub\t"),
         // Everything but what is declared `priv` ([`crate::blood::is_public`]).
         Lang::Blood => crate::blood::is_public(d),
+        // AnTT's `pub`, among a declaration's marks (`abbrev pub larger : …`).
+        Lang::Antt => before_name(d, name).split_whitespace().any(|w| w == "pub"),
         // A leading underscore is Ruby's own marker of a private helper; the
         // `private` sections a class opens are decided in `build_file`'s
         // caller as they are for C++.

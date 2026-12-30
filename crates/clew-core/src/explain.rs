@@ -4054,6 +4054,16 @@ end N
                 "D C M",
             ),
             (
+                "a.rt",
+                "struct S { a: u8 }\nenum E { A }\ntrait T {\n    fn f(&self) -> u8;\n}\nimpl T for S as ByA {\n    fn f(&self) -> u8\n        ensures { result ≡ 0 }\n    {\n        0\n    }\n}\nmod m {\n    struct In;\n}\n",
+                "S E T m In",
+            ),
+            (
+                "a.antt",
+                "data D : Type 0 where\n  a : D\n\nrecord R : Type 0 where\n  x : D\n\nf : D → D\nf d = d\n",
+                "D R",
+            ),
+            (
                 "a.blood",
                 "namespace a\n\npub struct S {\n    a: u64,\n}\n\npub enum E {\n    A,\n    B,\n}\n\npub trait T {\n    fn f(s: Self) -> u64;\n}\n\nimpl T for S {\n    fn f(s: Self) -> u64 { s.a }\n}\n\npub service Sv {\n    fn g() -> u64\n}\n",
                 "S E T T for S Sv",
