@@ -6,7 +6,8 @@
 //! when it plainly is one ([`intent`]) — and answers said aloud: an
 //! on-device voice model, fetched as verified ([`speech`]), run by the
 //! `clew-speak` program beside Clew ([`speaker`]), the answer made ready to
-//! be said ([`say`]) and played on the speaker ([`playback`]) — and taken
+//! be said ([`say`]), its Chinese in whichever script read as one
+//! ([`script`]), and played on the speaker ([`playback`]) — and taken
 //! back out of what the microphone hears, so the reader can talk over it
 //! ([`echo`]).
 //!
@@ -20,6 +21,7 @@ pub mod intent;
 pub mod models;
 pub mod playback;
 pub mod say;
+pub mod script;
 pub mod speaker;
 pub mod speech;
 #[cfg(all(test, unix))]

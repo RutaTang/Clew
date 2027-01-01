@@ -1036,7 +1036,9 @@ pub(crate) fn said_as_shown(lang: crate::i18n::Lang, said: &str, shown: &[&str])
             ],
             &["silvousplaît", "silteplaît", "merci"],
         ),
-        Lang::Zh => (
+        // One list for both scripts: what is said and the titles are read as
+        // Simplified below.
+        Lang::Zh | Lang::ZhHant => (
             &[
                 "麻烦",
                 "帮我",
@@ -1045,7 +1047,9 @@ pub(crate) fn said_as_shown(lang: crate::i18n::Lang, said: &str, shown: &[&str])
                 "我要",
                 "请",
                 "打开",
+                "开启",
                 "显示",
+                "前往",
                 "转到",
                 "跳转到",
                 "切换到",
@@ -1090,12 +1094,18 @@ pub(crate) fn said_as_shown(lang: crate::i18n::Lang, said: &str, shown: &[&str])
             ],
         ),
     };
-    fn compact(text: &str) -> String {
+    let chinese = matches!(lang, Lang::Zh | Lang::ZhHant);
+    let compact = |text: &str| -> String {
+        let text = match chinese {
+            true => clew_voice::script::simplified(text),
+            // Japanese writes some of the same characters, its lists too.
+            false => text.into(),
+        };
         text.chars()
             .filter(|c| c.is_alphanumeric())
             .flat_map(char::to_lowercase)
             .collect()
-    }
+    };
     // Each time the longest word that fits, whatever the lists' order:
     // "ouvrez" is not "ouvre" and a "z", nor "aux" "au" and an "x".
     let bare = |text: &str| -> String {

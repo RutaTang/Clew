@@ -239,6 +239,20 @@ impl FontSystem {
         &self.locale
     }
 
+    /// clew patch: shape what comes next for a reader of `locale`, where it
+    /// was made for the system's. Text shaped before keeps its faces.
+    pub fn set_locale(&mut self, locale: &str) {
+        if self.locale == locale {
+            return;
+        }
+        self.locale = String::from(locale);
+        self.fallbacks = Fallbacks::new(&*self.dyn_fallback, &[], locale);
+        #[cfg(feature = "shape-run-cache")]
+        {
+            self.shape_run_cache = crate::ShapeRunCache::default();
+        }
+    }
+
     /// Get the database.
     pub const fn db(&self) -> &fontdb::Database {
         &self.db

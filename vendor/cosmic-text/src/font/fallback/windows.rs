@@ -54,6 +54,8 @@ fn han_unification(locale: &str) -> &'static [&'static str] {
         "zh-HK" => &["MingLiU_HKSCS"],
         // Taiwan
         "zh-TW" => &["Microsoft JhengHei UI"],
+        // clew patch: Chinese written in its Traditional script.
+        _ if super::traditional(locale) => &["Microsoft JhengHei UI"],
         // Simplified Chinese is the default (also catches "zh-CN" for China)
         _ => &["Microsoft YaHei UI"],
     }

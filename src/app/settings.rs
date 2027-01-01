@@ -626,6 +626,7 @@ impl App {
             }
             SettingsMsg::SetLanguage(pref) => {
                 let saved = crate::i18n::apply_and_save(pref);
+                crate::fonts::follow(pref.resolve());
                 self.status_follows_language();
                 if let Err(e) = saved {
                     self.status = tr!("Could not save the language: {error}", error = e);

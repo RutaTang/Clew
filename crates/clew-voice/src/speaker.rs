@@ -160,6 +160,13 @@ impl Speaker {
         speed: f32,
         part: &mut dyn FnMut(Vec<f32>) -> bool,
     ) -> Result<(), SayError> {
+        // The Chinese voice knows its words in Simplified alone; in the
+        // other script it would read them a character at a time, and wrongly
+        // where one has two readings (銀行, 重複).
+        let text = match lang {
+            "zh" => crate::script::simplified(text),
+            _ => text.into(),
+        };
         self.next += 1;
         let id = self.next;
         let request = serde_json::json!({
@@ -497,6 +504,48 @@ mod tests {
         let err = said(&speakers, model, &dir, "Again.", "en", 0, 1.0).unwrap_err();
         assert!(matches!(err, SayError::Voice(_)), "{err}");
         assert!(!speakers.loaded(), "a voice that failed is let go");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The Chinese voice is given Simplified, whichever script the answer is
+    /// in, as it knows its words in no other; what another language says is
+    /// left as written, its Chinese characters too.
+    #[cfg(unix)]
+    #[test]
+    fn traditional_chinese_is_said_by_the_words_the_voice_knows() {
+        let model = &crate::speech::VOICE_MODELS[0];
+        let dir = model_dir("script", model);
+        let _writing = writing_programs();
+        let program = dir.join("clew-speak");
+        crate::testexec::write_stand_in(
+            &program,
+            &format!(
+                "#!/bin/sh\n\
+                 echo '{{\"ready\":{{\"rate\":24000,\"voices\":8}}}}'\n\
+                 n=0\n\
+                 while read -r line; do\n\
+                   n=$((n+1))\n\
+                   printf '%s\\n' \"$line\" >> '{}'\n\
+                   echo \"{{\\\"audio\\\":{{\\\"id\\\":$n,\\\"pcm\\\":\\\"\\\"}}}}\"\n\
+                 done\n",
+                dir.join("asked").display()
+            ),
+        );
+        let speakers = Speakers::new(program);
+        for (text, lang) in [("重複的函式。", "zh"), ("關數を開く。", "ja")] {
+            speakers
+                .say(model, &dir, text, lang, 0, 1.0, &mut |_, _| true)
+                .unwrap();
+        }
+        let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+        let texts: Vec<String> = asked
+            .lines()
+            .map(|line| {
+                let request: serde_json::Value = serde_json::from_str(line).unwrap();
+                request["say"]["text"].as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(texts, ["重复的函式。", "關數を開く。"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

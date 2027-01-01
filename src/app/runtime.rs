@@ -189,7 +189,7 @@ impl App {
             // the saved ones for the first window, those of the windows open
             // for a later one.
             theme_pref: {
-                crate::i18n::init();
+                crate::fonts::follow(crate::i18n::init().resolve());
                 theme::init()
             },
             update: UpdateState {
