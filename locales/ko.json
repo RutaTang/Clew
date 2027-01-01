@@ -1815,6 +1815,7 @@
  "Tools for This File": "이 파일용 도구",
  "Value Flow failed: {error}": "값 흐름을 가져오지 못했습니다: {error}",
  "Finding where `{name}` flows…": "`{name}`의 흐름을 찾는 중…",
+ "Traditional Chinese": "번체 중국어",
  "Traits and Derives": "트레이트와 derive",
  "Trust and Connect": "신뢰하고 연결",
  "Trusted {kind} key {fingerprint} and saved it to {path}. Connecting…": "{kind} 키 {fingerprint}을(를) 신뢰하고 {path}에 저장했습니다. 연결하는 중…",

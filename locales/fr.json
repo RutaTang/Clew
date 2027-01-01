@@ -1815,6 +1815,7 @@
  "Tools for This File": "Outils pour ce fichier",
  "Value Flow failed: {error}": "Échec du flux des valeurs : {error}",
  "Finding where `{name}` flows…": "Recherche du flux de `{name}`…",
+ "Traditional Chinese": "Chinois traditionnel",
  "Traits and Derives": "Traits et dérivations",
  "Trust and Connect": "Approuver et se connecter",
  "Trusted {kind} key {fingerprint} and saved it to {path}. Connecting…": "Clé {kind} {fingerprint} approuvée et enregistrée dans {path}. Connexion…",

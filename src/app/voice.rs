@@ -1053,6 +1053,26 @@ pub(crate) fn said_as_shown(lang: crate::i18n::Lang, said: &str, shown: &[&str])
             ],
             &["一下", "吧", "谢谢"],
         ),
+        // The same words in Traditional characters, as Taiwan says them:
+        // 開啟 where Simplified says 打开.
+        Lang::ZhTw => (
+            &[
+                "麻煩",
+                "幫我",
+                "給我",
+                "我想",
+                "我要",
+                "請",
+                "開啟",
+                "打開",
+                "顯示",
+                "前往",
+                "跳轉到",
+                "切換到",
+                "去",
+            ],
+            &["一下", "吧", "謝謝"],
+        ),
         Lang::Ko => (
             &[],
             &[

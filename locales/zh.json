@@ -1815,6 +1815,7 @@
  "Tools for This File": "当前文件的工具",
  "Value Flow failed: {error}": "无法显示值流向：{error}",
  "Finding where `{name}` flows…": "正在查找 `{name}` 的流向…",
+ "Traditional Chinese": "繁体中文",
  "Traits and Derives": "trait 与 derive",
  "Trust and Connect": "信任并连接",
  "Trusted {kind} key {fingerprint} and saved it to {path}. Connecting…": "已信任 {kind} 密钥 {fingerprint} 并保存到 {path}，正在连接…",

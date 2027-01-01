@@ -13,7 +13,7 @@ IDE 是你写代码的地方，<br />
 [![下载量](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
 [![许可证](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](LICENSE)
 
-[English](README.md) · **简体中文** · [Français](README.fr.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
+[English](README.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [Français](README.fr.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.zh-CN.dark.svg"><img alt="下载 macOS 版" src="assets/readme/download-macos.zh-CN.svg" height="48"></picture></a>
 

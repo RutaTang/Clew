@@ -1,5 +1,5 @@
-//! The interface in the reader's language — English, French, Chinese,
-//! Korean or Japanese.
+//! The interface in the reader's language — English, French, Simplified
+//! or Traditional Chinese, Korean or Japanese.
 //!
 //! Text is written in English where it is used and looked up, by that
 //! English, in a catalog per language (`locales/*.json`, built into the
@@ -29,12 +29,14 @@ pub enum Lang {
     Fr,
     /// Simplified Chinese.
     Zh,
+    /// Traditional Chinese, as written in Taiwan.
+    ZhTw,
     Ko,
     Ja,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 5] = [Lang::En, Lang::Fr, Lang::Zh, Lang::Ko, Lang::Ja];
+    pub const ALL: [Lang; 6] = [Lang::En, Lang::Fr, Lang::Zh, Lang::ZhTw, Lang::Ko, Lang::Ja];
 
     /// Its code in the config file and the catalogs' names.
     pub fn code(self) -> &'static str {
@@ -42,6 +44,7 @@ impl Lang {
             Lang::En => "en",
             Lang::Fr => "fr",
             Lang::Zh => "zh",
+            Lang::ZhTw => "zh-TW",
             Lang::Ko => "ko",
             Lang::Ja => "ja",
         }
@@ -55,6 +58,7 @@ impl Lang {
             Lang::En => "English",
             Lang::Fr => "Français",
             Lang::Zh => "简体中文",
+            Lang::ZhTw => "繁體中文",
             Lang::Ko => "한국어",
             Lang::Ja => "日本語",
         }
@@ -66,6 +70,7 @@ impl Lang {
             Lang::En => "English",
             Lang::Fr => "French",
             Lang::Zh => "Simplified Chinese",
+            Lang::ZhTw => "Traditional Chinese",
             Lang::Ko => "Korean",
             Lang::Ja => "Japanese",
         }
@@ -78,6 +83,7 @@ impl Lang {
             Lang::En => "en",
             Lang::Fr => "fr",
             Lang::Zh => "zh-Hans",
+            Lang::ZhTw => "zh-Hant",
             Lang::Ko => "ko",
             Lang::Ja => "ja",
         }
@@ -92,23 +98,34 @@ impl Lang {
             Lang::En => None,
             Lang::Fr => Some("fr"),
             Lang::Zh => Some("zh-cn"),
+            Lang::ZhTw => Some("zh-tw"),
             Lang::Ko => Some("ko"),
             Lang::Ja => Some("ja"),
         }
     }
 
     /// The language a code or a system locale names ("fr", "fr-FR",
-    /// "fr_FR.UTF-8", "zh-Hans-CN", "ja-JP"), if one it speaks.
+    /// "fr_FR.UTF-8", "zh-Hans-CN", "zh-Hant-TW", "ja-JP"), if one it
+    /// speaks. Chinese is told apart by its script and region: a
+    /// Traditional script or a region that writes it (Taiwan, Hong Kong,
+    /// Macao) is Traditional, and everything else — a Simplified script,
+    /// a region that writes it, or a bare "zh", as config files written
+    /// before Traditional was offered keep it — is Simplified.
     pub fn parse(code: &str) -> Option<Lang> {
-        let primary = code
+        let mut subtags = code
             .split(['-', '_', '.', '@'])
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+            .map(str::to_ascii_lowercase);
+        let primary = subtags.next().unwrap_or_default();
         match primary.as_str() {
             "en" => Some(Lang::En),
             "fr" => Some(Lang::Fr),
-            "zh" => Some(Lang::Zh),
+            "zh" => Some(
+                if subtags.any(|t| matches!(t.as_str(), "hant" | "tw" | "hk" | "mo")) {
+                    Lang::ZhTw
+                } else {
+                    Lang::Zh
+                },
+            ),
             "ko" => Some(Lang::Ko),
             "ja" => Some(Lang::Ja),
             _ => None,
@@ -118,7 +135,7 @@ impl Lang {
     /// Whether it writes without spaces between words, and so counts and
     /// breaks lines by the character.
     pub fn is_cjk(self) -> bool {
-        matches!(self, Lang::Zh | Lang::Ko | Lang::Ja)
+        matches!(self, Lang::Zh | Lang::ZhTw | Lang::Ko | Lang::Ja)
     }
 
     fn from_u8(n: u8) -> Lang {
@@ -127,6 +144,9 @@ impl Lang {
             2 => Lang::Zh,
             3 => Lang::Ko,
             4 => Lang::Ja,
+            // Traditional came after the others; it keeps the next number
+            // rather than moving theirs.
+            5 => Lang::ZhTw,
             _ => Lang::En,
         }
     }
@@ -138,6 +158,7 @@ impl Lang {
             Lang::Zh => 2,
             Lang::Ko => 3,
             Lang::Ja => 4,
+            Lang::ZhTw => 5,
         }
     }
 }
@@ -238,7 +259,7 @@ thread_local! {
 pub fn caps(label: &str) -> String {
     match current() {
         Lang::En | Lang::Fr => label.to_uppercase(),
-        Lang::Zh | Lang::Ja | Lang::Ko => label.to_string(),
+        Lang::Zh | Lang::ZhTw | Lang::Ja | Lang::Ko => label.to_string(),
     }
 }
 
@@ -466,6 +487,7 @@ fn source(lang: Lang) -> Option<&'static str> {
         Lang::En => None,
         Lang::Fr => Some(include_str!("../../locales/fr.json")),
         Lang::Zh => Some(include_str!("../../locales/zh.json")),
+        Lang::ZhTw => Some(include_str!("../../locales/zh-TW.json")),
         Lang::Ko => Some(include_str!("../../locales/ko.json")),
         Lang::Ja => Some(include_str!("../../locales/ja.json")),
     }
@@ -475,7 +497,8 @@ type Catalog = HashMap<String, &'static str>;
 
 /// `lang`'s catalog: English text to its translation, read once.
 fn catalog(lang: Lang) -> &'static Catalog {
-    static CATALOGS: [OnceLock<Catalog>; 5] = [
+    static CATALOGS: [OnceLock<Catalog>; 6] = [
+        OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
@@ -546,7 +569,8 @@ pub fn lookup_in(lang: Lang, english: &str) -> &str {
 /// every time.
 pub fn english_of(shown: &str) -> Option<&'static str> {
     type Back = HashMap<&'static str, &'static str>;
-    static BACK: [OnceLock<Back>; 5] = [
+    static BACK: [OnceLock<Back>; 6] = [
+        OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
@@ -730,7 +754,8 @@ pub fn quoted(text: &str) -> std::borrow::Cow<'_, str> {
     let (open, close) = match current() {
         Lang::En | Lang::Zh => ("\u{201c}", "\u{201d}"),
         Lang::Fr => ("\u{ab}\u{a0}", "\u{a0}\u{bb}"),
-        Lang::Ja => ("\u{300c}", "\u{300d}"),
+        // Traditional Chinese quotes a name as Japanese does, 「…」.
+        Lang::ZhTw | Lang::Ja => ("\u{300c}", "\u{300d}"),
         Lang::Ko => ("\u{2018}", "\u{2019}"),
     };
     // Every index below is a backtick's, an apostrophe's or a line break's:
@@ -1116,7 +1141,7 @@ mod tests {
         use ab_glyph::Font as _;
         let inter = ab_glyph::FontRef::try_from_slice(crate::fonts::ALL[0]).expect("Inter");
         let mut led = 0;
-        for lang in [Lang::Fr, Lang::Zh, Lang::Ja, Lang::Ko] {
+        for lang in [Lang::Fr, Lang::Zh, Lang::ZhTw, Lang::Ja, Lang::Ko] {
             for (source, shown) in catalog(lang) {
                 for label in [source.as_str(), shown] {
                     if label.chars().count() > 24 {
@@ -1409,6 +1434,9 @@ mod tests {
         with_lang(Lang::Ja, || assert_eq!(quoted("`x`"), "\u{300c}x\u{300d}"));
         with_lang(Lang::Ko, || assert_eq!(quoted("`x`"), "\u{2018}x\u{2019}"));
         with_lang(Lang::Zh, || assert_eq!(quoted("`x`"), "\u{201c}x\u{201d}"));
+        with_lang(Lang::ZhTw, || {
+            assert_eq!(quoted("`x`"), "\u{300c}x\u{300d}")
+        });
     }
 
     /// A text that sends the reader to a page of Settings ("… in Settings →
@@ -1869,7 +1897,7 @@ mod tests {
     fn every_listed_message_is_said_whole_in_every_language() {
         use crate::miscellaneous::extern_messages::{EXTERNAL, MESSAGES};
         let mut unsaid = Vec::new();
-        for lang in [Lang::Fr, Lang::Zh, Lang::Ko, Lang::Ja] {
+        for lang in [Lang::Fr, Lang::Zh, Lang::ZhTw, Lang::Ko, Lang::Ja] {
             with_lang(lang, || {
                 for &template in MESSAGES.iter().chain(EXTERNAL) {
                     // A place glued to a word's end, last, is a tail the
@@ -2384,6 +2412,23 @@ mod tests {
     fn system_locales_are_read_by_their_language() {
         assert_eq!(Lang::parse("fr_FR.UTF-8"), Some(Lang::Fr));
         assert_eq!(Lang::parse("zh-Hans-CN"), Some(Lang::Zh));
+        // Chinese is read by its script and region; a bare "zh", as a
+        // config file written before Traditional was offered keeps it,
+        // stays Simplified.
+        assert_eq!(Lang::parse("zh"), Some(Lang::Zh));
+        assert_eq!(Lang::parse("zh-CN"), Some(Lang::Zh));
+        assert_eq!(Lang::parse("zh-SG"), Some(Lang::Zh));
+        assert_eq!(Lang::parse("zh-TW"), Some(Lang::ZhTw));
+        assert_eq!(Lang::parse("zh-Hant"), Some(Lang::ZhTw));
+        assert_eq!(Lang::parse("zh-Hant-TW"), Some(Lang::ZhTw));
+        assert_eq!(Lang::parse("zh-HK"), Some(Lang::ZhTw));
+        assert_eq!(Lang::parse("zh-MO"), Some(Lang::ZhTw));
+        assert_eq!(Lang::parse("zh_TW.UTF-8"), Some(Lang::ZhTw));
+        // Every language's own code reads back as itself, as the config
+        // file keeps it.
+        for lang in Lang::ALL {
+            assert_eq!(Lang::parse(lang.code()), Some(lang), "{}", lang.code());
+        }
         assert_eq!(Lang::parse("ja-JP"), Some(Lang::Ja));
         assert_eq!(Lang::parse("ko"), Some(Lang::Ko));
         assert_eq!(Lang::parse("de-DE"), None);

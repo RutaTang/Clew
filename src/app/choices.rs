@@ -107,7 +107,18 @@ impl App {
                 Lang::Fr => (tr_noop!("French"), &["法文"]),
                 Lang::Zh => (
                     tr_noop!("Chinese"),
-                    &["Simplified Chinese", "汉语", "普通话", "中文", "华语"],
+                    &[
+                        "Simplified Chinese",
+                        "简体中文",
+                        "汉语",
+                        "普通话",
+                        "中文",
+                        "华语",
+                    ],
+                ),
+                Lang::ZhTw => (
+                    tr_noop!("Traditional Chinese"),
+                    &["繁體中文", "繁体中文", "臺灣中文", "台灣中文", "繁中"],
                 ),
                 Lang::Ko => (tr_noop!("Korean"), &["韩文", "朝鲜语"]),
                 Lang::Ja => (tr_noop!("Japanese"), &["日文"]),

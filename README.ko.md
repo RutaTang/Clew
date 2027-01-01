@@ -13,7 +13,7 @@ Clew는 코드를 이해하는 통합 이해 환경(Integrated Understanding Env
 [![다운로드 수](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
 [![라이선스](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Français](README.fr.md) · **한국어** · [日本語](README.ja.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Français](README.fr.md) · **한국어** · [日本語](README.ja.md)
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.ko.dark.svg"><img alt="macOS용 다운로드" src="assets/readme/download-macos.ko.svg" height="48"></picture></a>
 

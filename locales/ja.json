@@ -1815,6 +1815,7 @@
  "Tools for This File": "このファイルのツール",
  "Value Flow failed: {error}": "値の流れを取得できませんでした: {error}",
  "Finding where `{name}` flows…": "`{name}` の流れを調べています…",
+ "Traditional Chinese": "繁体字中国語",
  "Traits and Derives": "トレイトと derive",
  "Trust and Connect": "信頼して接続",
  "Trusted {kind} key {fingerprint} and saved it to {path}. Connecting…": "{kind} 鍵 {fingerprint} を信頼し、{path} に保存しました。接続しています…",
