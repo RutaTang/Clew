@@ -4785,7 +4785,10 @@ mod tests {
         );
         let load = d.launch["load"].as_str().unwrap();
         assert!(load.contains("Code.compile_file(file)"), "{load}");
-        assert!(load.contains(&ex.to_string_lossy().into_owned()), "{load}");
+        // The path as the Elixir string spells it: a Windows path's `\`s
+        // are escaped there.
+        let spelled = ex.to_string_lossy().replace('\\', "\\\\");
+        assert!(load.contains(&spelled), "{load}");
         let run = d.launch["run"].as_str().unwrap();
         assert!(
             run.contains("ExUnit.Filters.parse_path(\"test/cart_test.exs:2\")"),

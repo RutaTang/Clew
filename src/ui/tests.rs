@@ -18775,7 +18775,14 @@ fn a_failure_alone_is_said_whole() {
         Some(Message::Explain(crate::ExplainMsg::Refresh)),
         crate::app::state::FailureOf::Explain,
     );
-    for width in [1320.0, 1440.0] {
+    // Windows' font is wider: the same failure needs a wider window
+    // there to be said whole.
+    let widths: &[f32] = if cfg!(windows) {
+        &[1440.0, 1600.0]
+    } else {
+        &[1320.0, 1440.0]
+    };
+    for &width in widths {
         let mut sim = sim_sized(&app, Size::new(width, 800.0));
         assert!(
             text_at(&mut sim, |t| t == failed, 0).is_some(),
@@ -18891,7 +18898,12 @@ fn what_failed_is_said_whole_before_the_setup_offer() {
     // finish: it crashed: inde…" beside nothing. (From 1380: the bar's
     // right end has the panel's toggle, and at 1280 this failure, the
     // offer and a server's refusal at the right no longer all fit.)
-    for width in [1380.0, 1440.0] {
+    let widths: &[f32] = if cfg!(windows) {
+        &[1440.0, 1600.0]
+    } else {
+        &[1380.0, 1440.0]
+    };
+    for &width in widths {
         let mut sim = sim_sized(&app, Size::new(width, 800.0));
         assert!(
             text_at(&mut sim, |t| t == failed, 0).is_some(),

@@ -1053,13 +1053,18 @@ fn without_a_model_voice_asks_for_one() {
 }
 
 fn junk_fetch(
-    _url: &str,
+    url: &str,
     max_bytes: u64,
     _cancel: &AtomicBool,
     sink: &mut dyn std::io::Write,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<u64, String> {
-    assert!(max_bytes > 100_000_000, "the model's own cap");
+    // A speech model's cap is its own size, not a round number; Smart
+    // Turn's, fetched beside it where `clew-speak` is here to judge
+    // with it, is a few megabytes.
+    if url.contains("ggml") {
+        assert!(max_bytes > 100_000_000, "the model's own cap: {max_bytes}");
+    }
     std::thread::sleep(std::time::Duration::from_millis(200));
     sink.write_all(b"not the model")
         .map_err(|e| e.to_string())?;
@@ -1189,7 +1194,19 @@ fn model_downloads_are_verified() {
     );
     assert!(!app.voice.installed(model));
     let store = app.voice.store.clone().unwrap();
-    assert_eq!(std::fs::read_dir(store.dir()).unwrap().count(), 0);
+    // Nothing of the speech model's is left. Smart Turn's folder may
+    // be: its download was started beside this one and discarded the
+    // same way, leaving the folder it would have landed in.
+    let left: Vec<_> = std::fs::read_dir(store.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|name| name != "turn")
+        .collect();
+    assert!(left.is_empty(), "left in the store: {left:?}");
+    let turn = store.dir().join("turn");
+    if turn.is_dir() {
+        assert_eq!(std::fs::read_dir(&turn).unwrap().count(), 0);
+    }
     app.voice.fetch = failing_fetch;
     let task = app.update(Message::Voice(VoiceMsg::Download("base.en")));
     assert!(app.voice.download_errors.is_empty(), "a new try clears it");

@@ -2370,7 +2370,11 @@ fn without_parameters(name: &str) -> &str {
 /// reader mistakes this function for a guard.
 pub(crate) fn resolve_rel(root: &Path, p: &str) -> PathBuf {
     let pb = PathBuf::from(p);
-    if pb.is_absolute() { pb } else { root.join(pb) }
+    // Worked out as written: `${workspaceFolder}/tool.py` with a verbatim
+    // root (`\\?\C:\...`, as `canonicalize` gives on Windows) keeps its
+    // `/`, and a verbatim path is taken literally — the file was said
+    // not to be there.
+    clew_core::normalized(&if pb.is_absolute() { pb } else { root.join(pb) })
 }
 
 /// What a Rust crate at `root` builds to run, by its `Cargo.toml`: the

@@ -393,7 +393,11 @@ impl Install {
             .and_then(|()| file.sync_all())
             .map_err(|e| format!("could not save the model: {e}"))?;
         let expected = self.expected.checksum;
+        // Closed before either refusal is returned: `self` is dropped on
+        // the way out and removes the partial file, which Windows will
+        // not do while it is open.
         if let Some(bytes) = self.expected.bytes.filter(|b| *b != self.written) {
+            drop(file);
             return Err(format!(
                 "the download does not match the published {} ({} bytes, not {bytes}), so it was discarded",
                 self.expected.name, self.written
@@ -402,6 +406,7 @@ impl Install {
         let hasher = std::mem::replace(&mut self.hasher, Hasher::of(&expected));
         let digest = hasher.finish();
         if digest != expected.hex() {
+            drop(file);
             return Err(format!(
                 "the download does not match the published {} (its {} is {digest}, not {}), so it was discarded",
                 self.expected.name,

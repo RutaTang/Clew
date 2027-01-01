@@ -506,6 +506,11 @@ fn a_launch_files_configurations_are_rows_by_name() {
         [("Serve", "", 0), ("Tool", "", 0), ("main.py", "", 1)]
     );
     let _ = pick(&mut app, "Tool", true);
+    assert!(
+        app.debug.session.is_some(),
+        "no run started: {}",
+        app.status
+    );
     assert_eq!(started(&app).0, "tool.py", "{}", app.status);
     assert_eq!(app.debug.ran.as_ref().unwrap().launch, Some(1));
     end(&mut app);

@@ -166,8 +166,17 @@ fn a_window_holds_its_folder_by_any_name() {
     assert!(app.holds_folder(&root, real(&root).as_deref()));
     assert!(app.holds_folder(&root, None), "by its own name alone");
     assert!(!app.holds_folder(&other, real(&other).as_deref()));
-    // A trailing step back to it is the same folder.
-    let round = root.join("src").join("..");
+    // A trailing step back to it is the same folder. Named without the
+    // verbatim prefix `canonicalize` gives on Windows: a verbatim
+    // path's components work `src/..` out by themselves, so by that
+    // name alone it would already be held.
+    let named = PathBuf::from(
+        root.to_string_lossy()
+            .strip_prefix(r"\\?\")
+            .map(str::to_string)
+            .unwrap_or_else(|| root.to_string_lossy().into_owned()),
+    );
+    let round = named.join("src").join("..");
     assert!(app.holds_folder(&round, real(&round).as_deref()));
     assert!(!app.holds_folder(&round, None));
 }
