@@ -669,6 +669,7 @@ impl App {
         }
         if !self.road_can_be_planned()
             || self.proj.explain.cache.is_empty()
+            || self.explaining_all()
             || !self.llm_available
             || self.llm_config().is_none()
         {

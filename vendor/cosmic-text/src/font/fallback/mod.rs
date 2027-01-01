@@ -165,6 +165,15 @@ impl Fallbacks {
 
 pub use platform::PlatformFallback;
 
+/// clew patch: whether `locale` names the Traditional script (`zh-Hant`, with
+/// or without what follows it).
+#[allow(dead_code)]
+fn traditional(locale: &str) -> bool {
+    locale
+        .split(['-', '_'])
+        .any(|part| part.eq_ignore_ascii_case("hant"))
+}
+
 #[cfg(not(feature = "warn_on_missing_glyphs"))]
 use log::debug as missing_warn;
 #[cfg(feature = "warn_on_missing_glyphs")]

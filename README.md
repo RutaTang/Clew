@@ -13,9 +13,11 @@ Clew is an Integrated Understanding Environment (IUE) where you understand it.
 [![Downloads](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
 [![License](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](LICENSE)
 
-**English** · [简体中文](README.zh-CN.md) · [Français](README.fr.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
+**English** · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-Hant.md) · [Français](README.fr.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.dark.svg"><img alt="Download for macOS" src="assets/readme/download-macos.svg" height="48"></picture></a>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-windows.dark.svg"><img alt="Windows: Coming Soon" src="assets/readme/download-windows.svg" height="48"></picture>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-linux.dark.svg"><img alt="Linux: Coming Soon" src="assets/readme/download-linux.svg" height="48"></picture>
 
 <br />
 
@@ -28,6 +30,8 @@ Clew is an Integrated Understanding Environment (IUE) where you understand it.
 As AI generates more code, keeping up with what it builds becomes increasingly difficult. Clew is designed to bridge this gap.
 
 With architecture visualization, weak spot detection, import, call and project graphs, Fake Run, debugging, walkthroughs and more, Clew helps you understand any codebase, top-down, bottom-up or directly from the feature you care about.
+
+<picture><source media="(max-width: 560px)" srcset="assets/readme/note.small.svg"><source media="(prefers-color-scheme: dark)" srcset="assets/readme/note.dark.svg"><img alt="Clew is not designed to be another editor or IDE, so we intentionally disable direct editing in Clew. Instead, the workflow is as follows: 1. Use your coding agent to write code. 2. Clew automatically detects any changes. 3. Use Clew to understand the codebase." src="assets/readme/note.svg"></picture>
 
 ## Showcases
 
@@ -89,7 +93,7 @@ Ask Clew helps you to resolve confusion and get answers about the code quickly a
 
 Jump Mode helps you to navigate anywhere and use any feature in Clew with your keyboard.
 
-<img src="assets/readme/jump.gif" alt="Jump Mode over the tea shop's pricing.py: ⌘J puts a short code on every button and row. Typing A keeps the codes that begin with it, and I after it opens checkout.py, the row marked AI." width="1000" />
+<img src="assets/readme/jump.gif" alt="Jump Mode over the tea shop's pricing.py: ⌘J puts a short code on every button and row. Typing A keeps the codes that begin with it, and O after it opens checkout.py, the row marked AO." width="1000" />
 
 ### Speak Mode
 

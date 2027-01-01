@@ -110,7 +110,10 @@ const FIX_ROOM: f32 = 110.0;
 /// The inputs sheet: a field per parameter (or how a type is made and
 /// used), what else the code depends on, and Run. Everything in it starts
 /// on the fields' left edge and ends on their right one.
-pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
+pub(crate) fn fake_sheet<'a>(
+    window: Option<iced::window::Id>,
+    sheet: &'a Sheet,
+) -> Element<'a, Message> {
     let run = Message::Fake(FakeMsg::Run);
     let cancel = Message::Fake(FakeMsg::CloseSheet);
     let inner = super::chrome::DIALOG_W - 2.0 * super::chrome::CONFIRM_PAD;
@@ -345,6 +348,7 @@ pub(crate) fn fake_sheet<'a>(sheet: &'a Sheet) -> Element<'a, Message> {
     .width(super::chrome::DIALOG_W)
     .padding(super::chrome::CONFIRM_PAD)
     .style(theme::modal_panel);
+    let panel = super::seen::seen(window, super::seen::What::FakeSheet, panel);
     modal(panel, Placement::Center, Backdrop::Dim(Some(cancel)))
 }
 

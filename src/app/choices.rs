@@ -109,6 +109,10 @@ impl App {
                     tr_noop!("Chinese"),
                     &["Simplified Chinese", "汉语", "普通话", "中文", "华语"],
                 ),
+                Lang::ZhHant => (
+                    tr_noop!("Traditional Chinese"),
+                    &["繁体中文", "繁体", "繁中"],
+                ),
                 Lang::Ko => (tr_noop!("Korean"), &["韩文", "朝鲜语"]),
                 Lang::Ja => (tr_noop!("Japanese"), &["日文"]),
             };
@@ -654,9 +658,10 @@ fn unspaced(c: char) -> bool {
 /// spaces, punctuation and apostrophes ("app's" — app, s; "l'appli" — l,
 /// appli), a figure's decimal point kept ("1.25"); and each character of
 /// what is written without spaces (中文 — 中, 文), as nothing says where its
-/// words end.
+/// words end. Chinese is one language in two scripts here: a speech model
+/// writes either, whichever the reader reads.
 pub(crate) fn units(text: &str) -> Vec<String> {
-    let text = text.to_lowercase();
+    let text = clew_voice::script::simplified(text).to_lowercase();
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut word = String::new();
@@ -937,6 +942,26 @@ mod tests {
             assert_eq!(
                 heard(&s, said).as_deref(),
                 Some("Language: French"),
+                "{said:?}"
+            );
+        }
+        // The two scripts of one language are two choices, each said in
+        // either and written in either.
+        for said in [
+            "switch to Traditional Chinese",
+            "把語言改成繁體中文",
+            "把语言改成繁体中文",
+        ] {
+            assert_eq!(
+                heard(&s, said).as_deref(),
+                Some("Language: Traditional Chinese"),
+                "{said:?}"
+            );
+        }
+        for said in ["switch to Simplified Chinese", "把語言改成簡體中文"] {
+            assert_eq!(
+                heard(&s, said).as_deref(),
+                Some("Language: Chinese"),
                 "{said:?}"
             );
         }

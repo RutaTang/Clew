@@ -140,7 +140,7 @@ fn a_step_shows_its_code_once_the_file_is_in() {
     let mut app = scanned_app("tour-then");
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let lib = root.join("src/lib.rs");
-    app.tour_then = Some((lib.clone(), Message::Tutorial(TutorialMsg::Exit)));
+    app.tour_then = Some((lib.clone(), vec![Message::Tutorial(TutorialMsg::Exit)]));
     app.tutorial = Some(3);
     let _ = app.tour_file_loaded(&root.join("notes.txt"));
     assert_eq!(app.tutorial, Some(3), "another file's load");

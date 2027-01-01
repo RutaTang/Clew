@@ -4056,6 +4056,19 @@ fn finalize(mut nodes: Vec<SymNode>, edges: HashSet<(usize, usize)>) -> ProjectC
     ProjectCallGraph::with_nodes(nodes)
 }
 
+/// `defs` file by file, in the order of the files' paths, each file's own as
+/// they came (an outline's: by line).
+///
+/// A definition's place here is its node's index, and the index is where the
+/// graph's map starts it out (`graphlayout`). Who lists a project's
+/// definitions reads them off a hash map, whose order is another one every
+/// launch: left in it, a project nothing had changed in had its Call Graph
+/// arranged anew each time it was opened.
+fn in_file_order(mut defs: Vec<Def>) -> Vec<Def> {
+    defs.sort_by(|a, b| a.file.as_os_str().cmp(b.file.as_os_str()));
+    defs
+}
+
 /// Each item's ordinal among its file's same-name CALLABLES, by line: the
 /// numbering `outline::fn_ordinals` gives within one file, applied per file
 /// by the one shared implementation (`outline::Ordinals`). Items are
@@ -4266,12 +4279,17 @@ impl ProjectCallGraph {
     /// The same graph as `build` over the same files, with no file read or
     /// parsed. A file that contributes nothing ([`FileCalls::is_empty`]) may
     /// be left out.
+    ///
+    /// The definitions and the files may come in any order, a hash map's
+    /// among them: the graph is the same ([`in_file_order`]).
     pub fn build_from_calls<'a>(
         defs: Vec<Def>,
         files: impl IntoIterator<Item = &'a FileCalls>,
         scope: &HashMap<PathBuf, HashSet<PathBuf>>,
     ) -> Self {
-        let files: Vec<&FileCalls> = files.into_iter().collect();
+        let mut files: Vec<&FileCalls> = files.into_iter().collect();
+        files.sort_by(|a, b| a.file.as_os_str().cmp(b.file.as_os_str()));
+        let defs = in_file_order(defs);
         let nodes: Vec<SymNode> = defs
             .into_iter()
             .filter(|d| is_node_kind(&d.kind))
@@ -10221,11 +10239,13 @@ impl ProjectCallGraph {
     /// Build the display graph from the full callable node set and symbol-keyed
     /// edges (the LSP-precise edge set, kept stable across edits by keying on
     /// `(file, name, ordinal)` rather than node index). Edges whose endpoints
-    /// aren't in `defs` are dropped. `defs` must be the callable definitions.
+    /// aren't in `defs` are dropped. `defs` must be the callable definitions,
+    /// in any order of their files ([`in_file_order`]).
     pub fn graph_from_sym_edges<'a>(
         defs: Vec<Def>,
         edges: impl IntoIterator<Item = &'a (SymKey, SymKey)>,
     ) -> Self {
+        let defs = in_file_order(defs);
         let keys = Self::keys_of(&defs);
         let idx_edges: HashSet<(usize, usize)> = {
             let mut lookup: HashMap<&SymKey, usize> = HashMap::new();
@@ -23914,6 +23934,79 @@ void main() {
         ];
         let g = ProjectCallGraph::build(defs, &sources, &HashMap::new());
         assert_eq!(g.node(id_named(&g, "Widget")).caller_count(), 0);
+    }
+
+    /// The same files make the same graph whatever order they come in: the
+    /// window keeps them in hash maps, which hand them out in another order
+    /// every launch. The order decided each function's index, the index
+    /// where its map starts it, and so the Call Graph of a project nothing
+    /// had changed in was arranged anew each time it was opened.
+    #[test]
+    fn the_same_files_in_any_order_make_the_same_graph() {
+        let file = |k: usize| PathBuf::from(format!("/p/f{k}.rs"));
+        let next = |k: usize| (k + 1) % 6;
+        let listed = |order: &[usize]| -> Vec<Def> {
+            order
+                .iter()
+                .flat_map(|&k| {
+                    let path = format!("/p/f{k}.rs");
+                    [
+                        def(&format!("top_{k}"), &path, 1),
+                        def(&format!("low_{k}"), &path, 5),
+                    ]
+                })
+                .collect()
+        };
+        let sources = |order: &[usize]| -> Vec<(PathBuf, String)> {
+            order
+                .iter()
+                .map(|&k| {
+                    let text = format!(
+                        "fn top_{k}() {{\n    low_{k}();\n    low_{}();\n}}\nfn low_{k}() {{}}\n",
+                        next(k)
+                    );
+                    (file(k), text)
+                })
+                .collect()
+        };
+        let scope: HashMap<PathBuf, HashSet<PathBuf>> = (0..6)
+            .map(|k| (file(k), HashSet::from([file(next(k))])))
+            .collect();
+        let sorted = [0, 1, 2, 3, 4, 5];
+        let linked = ProjectCallGraph::build(listed(&sorted), &sources(&sorted), &scope);
+        assert_eq!(linked.edge_count(), 12, "precondition: the calls are found");
+        let edges: SymEdges = (0..6)
+            .flat_map(|k| {
+                let key = |name: String, k: usize| (file(k), name, 0u32);
+                [
+                    (key(format!("top_{k}"), k), key(format!("low_{k}"), k)),
+                    (
+                        key(format!("top_{k}"), k),
+                        key(format!("low_{}", next(k)), next(k)),
+                    ),
+                ]
+            })
+            .collect();
+        let checked = ProjectCallGraph::graph_from_sym_edges(listed(&sorted), &edges);
+        for order in [[5, 4, 3, 2, 1, 0], [2, 5, 0, 3, 1, 4]] {
+            assert_eq!(
+                format!(
+                    "{:?}",
+                    ProjectCallGraph::build(listed(&order), &sources(&order), &scope)
+                ),
+                format!("{linked:?}"),
+                "linked by name, from {order:?}"
+            );
+            // And as the language servers' answers make it.
+            assert_eq!(
+                format!(
+                    "{:?}",
+                    ProjectCallGraph::graph_from_sym_edges(listed(&order), &edges)
+                ),
+                format!("{checked:?}"),
+                "from the servers' answers, {order:?}"
+            );
+        }
     }
 
     #[test]

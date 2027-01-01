@@ -3,6 +3,8 @@
 //! the SIL Open Font License (`assets/licenses/FONTS.md`).
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::Font;
 
@@ -86,6 +88,26 @@ pub fn load() {
     }
 }
 
+/// Draw Chinese in the forms of the script `lang` is written in: a character
+/// both scripts share is not drawn alike in the two, and the system's language,
+/// which the shaper reads, may be another than the one Clew is shown in. Other
+/// languages are left to the system's, as they were.
+pub fn follow(lang: crate::i18n::Lang) {
+    /// The system's locale, kept for when another language is chosen.
+    static SYSTEM: OnceLock<String> = OnceLock::new();
+    static TRADITIONAL: AtomicBool = AtomicBool::new(false);
+    let traditional = lang == crate::i18n::Lang::ZhHant;
+    if TRADITIONAL.swap(traditional, Ordering::Relaxed) == traditional {
+        return;
+    }
+    let Ok(mut system) = iced::advanced::graphics::text::font_system().write() else {
+        return;
+    };
+    let fonts = system.raw();
+    let before = SYSTEM.get_or_init(|| fonts.locale().to_string());
+    fonts.set_locale(if traditional { "zh-Hant" } else { before });
+}
+
 /// The faces as the app's builder takes them.
 pub fn sources() -> impl Iterator<Item = Cow<'static, [u8]>> {
     ALL.into_iter().map(Cow::Borrowed)
@@ -93,6 +115,60 @@ pub fn sources() -> impl Iterator<Item = Cow<'static, [u8]>> {
 
 #[cfg(test)]
 mod tests {
+    /// Chinese is drawn in the forms of the script it is read in: the face
+    /// for `骨` is another for a reader of Traditional, by the script's tag
+    /// alone, and back again for another reader.
+    #[test]
+    fn traditional_chinese_is_drawn_in_its_own_forms() {
+        use iced::advanced::graphics::text::cosmic_text as ct;
+        super::load();
+        // A shaper of this test's own: the tests beside it share the app's.
+        let db = iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("the font system")
+            .raw()
+            .db()
+            .clone();
+        let has = |name: &str| {
+            db.faces()
+                .any(|f| f.families.iter().any(|(family, _)| family == name))
+        };
+        let (simplified, traditional) = if cfg!(target_os = "macos") {
+            ("PingFang SC", "PingFang TC")
+        } else {
+            ("Noto Sans CJK SC", "Noto Sans CJK TC")
+        };
+        if !has(simplified) || !has(traditional) {
+            // Nothing to tell apart on a machine without both.
+            return;
+        }
+        let mut fonts = ct::FontSystem::new_with_locale_and_db("en-US".into(), db);
+        for (locale, wanted) in [
+            ("en-US", simplified),
+            ("zh-Hant", traditional),
+            ("zh-Hans", simplified),
+            ("zh_Hant_XX", traditional),
+            ("en-US", simplified),
+        ] {
+            fonts.set_locale(locale);
+            let mut buffer = ct::Buffer::new(&mut fonts, ct::Metrics::new(14.0, 18.0));
+            let attrs = ct::Attrs::new().family(ct::Family::Name("Inter"));
+            buffer.set_text(&mut fonts, "骨", &attrs, ct::Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut fonts, false);
+            let face = buffer
+                .layout_runs()
+                .flat_map(|run| run.glyphs.iter().map(|g| g.font_id))
+                .next()
+                .expect("a glyph");
+            let face = fonts.db().face(face).expect("its face");
+            assert!(
+                face.families.iter().any(|(family, _)| family == wanted),
+                "{locale}: {:?}",
+                face.families
+            );
+        }
+    }
+
     /// Italic words in Chinese are drawn with a face that has them: CJK
     /// faces have no italic, and asked only of italic faces the shaper
     /// found none — Ask's failure line in Chinese was all boxes.

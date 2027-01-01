@@ -1661,6 +1661,7 @@ pub(crate) const TOOLS_MENU_RIGHT: f32 = STRIP_MID + ICON_BTN / 2.0 + STRIP_MENU
 
 /// Window-space rectangle covering `count` consecutive ⋯ menu rows starting
 /// at row `first`, spanning the item column (inside the panel's padding).
+#[cfg(test)]
 pub(crate) fn tools_menu_rows_rect(app: &App, first: usize, count: usize) -> iced::Rectangle {
     let last = (first + count.max(1) - 1).min(TOOLS_MENU_ROWS.len() - 1);
     // On the strip, where it had room for them: their buttons there.

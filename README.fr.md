@@ -13,9 +13,11 @@ Clew est un IUE (Integrated Understanding Environment) : l’endroit où vous le
 [![Téléchargements](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
 [![Licence](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · **Français** · [한국어](README.ko.md) · [日本語](README.ja.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-Hant.md) · **Français** · [한국어](README.ko.md) · [日本語](README.ja.md)
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.fr.dark.svg"><img alt="Télécharger pour macOS" src="assets/readme/download-macos.fr.svg" height="48"></picture></a>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-windows.fr.dark.svg"><img alt="Windows: Bientôt" src="assets/readme/download-windows.fr.svg" height="48"></picture>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-linux.fr.dark.svg"><img alt="Linux: Bientôt" src="assets/readme/download-linux.fr.svg" height="48"></picture>
 
 <br />
 
@@ -28,6 +30,8 @@ Clew est un IUE (Integrated Understanding Environment) : l’endroit où vous le
 Plus l’IA génère de code, plus il devient difficile de suivre ce qu’elle construit. Clew est conçu pour combler cet écart.
 
 Avec la visualisation de l’architecture, la détection des points faibles, les graphes des imports, d’appels et du projet, l’Exécution simulée, le débogage, les visites guidées et bien plus, Clew vous aide à comprendre n’importe quelle base de code, de haut en bas, de bas en haut ou directement à partir de la fonctionnalité qui vous intéresse.
+
+<picture><source media="(max-width: 560px)" srcset="assets/readme/note.fr.small.svg"><source media="(prefers-color-scheme: dark)" srcset="assets/readme/note.fr.dark.svg"><img alt="Clew n’est pas conçu pour être un éditeur ou un IDE de plus, nous avons donc volontairement désactivé la modification directe dans Clew. Voici plutôt comment travailler : 1. Utilisez votre agent de code pour écrire le code. 2. Clew détecte automatiquement tous les changements. 3. Utilisez Clew pour comprendre la base de code." src="assets/readme/note.fr.svg"></picture>
 
 ## Démonstrations
 
@@ -89,7 +93,7 @@ La visite guidée vous aide à comprendre, à travers le code, comment fonctionn
 
 Le mode Saut vous aide à aller partout dans Clew et à utiliser toutes ses fonctions avec le clavier.
 
-<img src="assets/readme/jump.gif" alt="Le mode Saut devant le fichier pricing.py de la boutique de thé : ⌘J pose un court code sur chaque bouton et chaque ligne. Taper A ne garde que les codes qui commencent ainsi, puis I ouvre checkout.py, la ligne marquée AI." width="1000" />
+<img src="assets/readme/jump.gif" alt="Le mode Saut devant le fichier pricing.py de la boutique de thé : ⌘J pose un court code sur chaque bouton et chaque ligne. Taper A ne garde que les codes qui commencent ainsi, puis O ouvre checkout.py, la ligne marquée AO." width="1000" />
 
 ### Mode vocal
 

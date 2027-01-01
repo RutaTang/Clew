@@ -122,16 +122,17 @@ fn holds_phrase(said: &str, list: &'static str) -> bool {
 /// opens with, one after another ("Yes, okay, …") — or `None` when it
 /// opens with none or says nothing more: what may ask for something else
 /// than the command waiting ("Okay, show the overview instead"). As
-/// [`plain`] writes it.
+/// [`plain`] writes it, in the script it was said in.
 pub(crate) fn after_yes(said: &str) -> Option<String> {
-    let said = plain(said);
+    let kept = said_form(said, true).to_lowercase();
+    let said = lowered(&kept);
     let mut rest = said.as_str();
     let mut opened = false;
     while let Some(yes) = opening(rest, YES) {
         rest = rest[yes..].trim_start();
         opened = true;
     }
-    (opened && !rest.is_empty()).then(|| rest.to_string())
+    (opened && !rest.is_empty()).then(|| kept[kept.len() - rest.len()..].to_string())
 }
 
 /// Whether `said` is nothing but a yes, or nothing but a no ("yes", "yes,
@@ -187,7 +188,9 @@ const NAMES: &[&str] = &[
     "clue",
     "clou",
     "克鲁",
+    "克魯",
     "克卢",
+    "克盧",
     "克露",
     "클루",
     "클류",
@@ -517,7 +520,7 @@ pub(crate) fn sentence_end(c: char) -> bool {
 
 /// Sounds a Chinese transliteration goes on with after 克鲁 — "克鲁斯"
 /// (Cruz), "克鲁兹", "克鲁格" (Kruger), "克鲁尼" (Clooney): another name.
-const NAME_GOES_ON_IN_CHINESE: &str = "斯兹泽格尼姆";
+const NAME_GOES_ON_IN_CHINESE: &str = "斯兹茲泽澤格尼姆";
 
 /// Where Clew's name ends, said from the start of `at`, if it is said
 /// there as a word of its own: not the start of a longer word — "clueless",
@@ -591,7 +594,7 @@ fn begins(said: &str, phrase: &str) -> Option<usize> {
 /// too ("拜拜克鲁").
 pub(crate) fn stops_listening(said: &str) -> bool {
     let compact = |text: &str| -> String {
-        let mut text: String = text
+        let mut text: String = clew_voice::script::simplified(text)
             .chars()
             .filter(|c| c.is_alphanumeric())
             .flat_map(char::to_lowercase)
@@ -935,7 +938,7 @@ impl App {
     /// "opener" is still Ask's.
     fn spoken_glued(&mut self, said: &str) -> Option<(Done, Task<Message>)> {
         let kept = said_form(said, true);
-        let lower = kept.to_lowercase();
+        let lower = lowered(&kept);
         PHRASES
             .iter()
             .filter(|(kind, _)| matches!(kind, Kind::Open | Kind::GoTo))
@@ -1549,7 +1552,7 @@ fn word_ends(before: &str, after: &str) -> bool {
 /// with, as words of its own, is dropped — never all of it.
 fn lead_dropped(kept: &str, from: usize, to: usize, phrases: &[String]) -> Option<usize> {
     let rest = &kept[from..to];
-    let lower = rest.to_lowercase();
+    let lower = lowered(rest);
     // Cut by the lowercase's lengths: only where they are the text's.
     if lower.len() != rest.len() {
         return None;
@@ -1571,7 +1574,7 @@ fn lead_dropped(kept: &str, from: usize, to: usize, phrases: &[String]) -> Optio
 /// as words of its own, is dropped — never all of it.
 fn trail_dropped(kept: &str, from: usize, to: usize, phrases: &[String]) -> Option<usize> {
     let rest = &kept[from..to];
-    let lower = rest.to_lowercase();
+    let lower = lowered(rest);
     if lower.len() != rest.len() {
         return None;
     }
@@ -1658,7 +1661,7 @@ pub(crate) fn parts_said(said: &str) -> Vec<String> {
     for clause in clauses {
         let mut rest = clause.trim();
         loop {
-            let lower = rest.to_lowercase();
+            let lower = lowered(rest);
             if lower.len() != rest.len() {
                 break;
             }
@@ -1715,10 +1718,12 @@ pub(crate) fn reads_as_phrase(said: &str) -> bool {
 /// ([`THEN`]) — "and then show the call graph" — or `None` when it opens
 /// with none, or says nothing after it.
 pub(crate) fn joined_on(said: &str) -> Option<String> {
-    let lower = said.trim().to_lowercase();
+    let said = said.trim().to_lowercase();
+    let lower = lowered(&said);
     list_of(THEN).iter().find_map(|join| {
         let rest = lower.strip_prefix(join.as_str())?;
-        (word_ends(join, rest) && !rest.trim().is_empty()).then(|| rest.trim().to_string())
+        (word_ends(join, rest) && !rest.trim().is_empty())
+            .then(|| said[join.len()..].trim().to_string())
     })
 }
 
@@ -1744,7 +1749,7 @@ pub(crate) fn takes_any_words(said: &str) -> bool {
 /// Whether `said` opens as a thing asked of the window does
 /// ([`OPENS_A_COMMAND`]), what is only said around a request aside.
 pub(crate) fn opens_as_command(said: &str) -> bool {
-    let bare = without_fillers(said).to_lowercase();
+    let bare = lowered(&without_fillers(said));
     list_of(OPENS_A_COMMAND).iter().any(|open| {
         bare.strip_prefix(open.as_str())
             .is_some_and(|rest| word_ends(open, rest))
@@ -1797,7 +1802,7 @@ fn value_read(template: &str, said: &str, mend: bool) -> Option<String> {
     let (head, rest) = template.split_once('{')?;
     let (_, tail) = rest.split_once('}')?;
     let kept = said_form(said, mend);
-    let lower = kept.to_lowercase();
+    let lower = lowered(&kept);
     let (head, tail) = (plain(head), plain(tail));
     let rest = lower.strip_prefix(head.as_str())?;
     // A word of its own: "open" is not the start of "opener".
@@ -1831,7 +1836,15 @@ fn value_read(template: &str, said: &str, mend: bool) -> Option<String> {
 /// spaces, its spaces single, "please" said around it dropped, and the
 /// words a recognizer runs together or splits mended.
 fn plain(text: &str) -> String {
-    said_form(text, true).to_lowercase()
+    lowered(&said_form(text, true))
+}
+
+/// `text` as words heard are compared: lowercase, and Chinese in one script,
+/// as a speech model writes either whichever the reader reads. Each character
+/// is as long as the one it is for, so a place in one is the same place in
+/// the other; what is kept of what was said is cut from the text as written.
+fn lowered(text: &str) -> String {
+    clew_voice::script::simplified(text).to_lowercase()
 }
 
 /// [`plain`] with the case kept, mended (`mend`) or not.
@@ -2227,6 +2240,34 @@ mod tests {
             assert!(says_stop_listening("停止聆听。"));
             assert!(says_stop_listening("Stop Listening"));
         });
+        with_lang(Lang::ZhHant, || {
+            assert!(says_stop_listening("停止聆聽。"));
+            assert!(says_stop_listening("停止聆听。"));
+        });
+    }
+
+    /// A reader of Traditional Chinese is heard whichever script the speech
+    /// model writes, and what is looked for is kept as it was written.
+    #[test]
+    fn traditional_chinese_is_heard_in_either_script() {
+        use crate::i18n::{Lang, with_lang};
+        with_lang(Lang::ZhHant, || {
+            for said in ["搜尋設定檔", "搜寻設定檔"] {
+                assert_eq!(
+                    value_in(crate::i18n::lookup("search for {text}"), said).as_deref(),
+                    Some("設定檔"),
+                    "{said}"
+                );
+            }
+            for said in ["確定", "确定", "好的"] {
+                assert_eq!(yes_or_no(said), Some(true), "{said}");
+            }
+            for said in ["不要", "取消", "算了"] {
+                assert_eq!(yes_or_no(said), Some(false), "{said}");
+            }
+        });
+        assert!(stops_listening("拜拜，克魯。謝謝！"));
+        assert!(!stops_listening("拜拜"));
     }
 
     /// "Bye, Clew" is said as it is in every language, whichever Clew is

@@ -13,9 +13,11 @@ Clew는 코드를 이해하는 통합 이해 환경(Integrated Understanding Env
 [![다운로드 수](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
 [![라이선스](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Français](README.fr.md) · **한국어** · [日本語](README.ja.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-Hant.md) · [Français](README.fr.md) · **한국어** · [日本語](README.ja.md)
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.ko.dark.svg"><img alt="macOS용 다운로드" src="assets/readme/download-macos.ko.svg" height="48"></picture></a>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-windows.ko.dark.svg"><img alt="Windows: 출시 예정" src="assets/readme/download-windows.ko.svg" height="48"></picture>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-linux.ko.dark.svg"><img alt="Linux: 출시 예정" src="assets/readme/download-linux.ko.svg" height="48"></picture>
 
 <br />
 
@@ -28,6 +30,8 @@ Clew는 코드를 이해하는 통합 이해 환경(Integrated Understanding Env
 AI가 만들어 내는 코드가 늘어날수록, AI가 무엇을 만들고 있는지 따라잡기는 점점 더 어려워집니다. Clew는 이 간극을 메우기 위해 설계되었습니다.
 
 아키텍처 시각화, 취약 지점 탐지, 임포트·호출·프로젝트 그래프, 모의 실행, 디버그, 코드 투어 등으로, Clew는 하향식으로든, 상향식으로든, 관심 있는 기능에서 바로 시작하든, 어떤 코드베이스라도 이해할 수 있게 도와줍니다.
+
+<picture><source media="(max-width: 560px)" srcset="assets/readme/note.ko.small.svg"><source media="(prefers-color-scheme: dark)" srcset="assets/readme/note.ko.dark.svg"><img alt="Clew는 또 하나의 편집기나 IDE로 설계된 것이 아니므로, Clew 안에서의 직접 편집을 의도적으로 막아 두었습니다. 대신 작업 흐름은 다음과 같습니다. 1. 코딩 에이전트로 코드를 작성합니다. 2. Clew가 모든 변경을 자동으로 감지합니다. 3. Clew로 코드베이스를 이해합니다." src="assets/readme/note.ko.svg"></picture>
 
 ## 쇼케이스
 
@@ -89,7 +93,7 @@ Clew에게 묻기는 헷갈리는 점을 풀고 코드에 대한 답을 빠르�
 
 점프 모드는 키보드로 Clew의 어디로든 이동하고 모든 기능을 사용할 수 있게 도와줍니다.
 
-<img src="assets/readme/jump.gif" alt="찻집의 pricing.py 위에서 쓰는 점프 모드: ⌘J를 누르면 모든 버튼과 행에 짧은 코드가 붙는다. A를 입력하면 A로 시작하는 코드만 남고, 이어서 I를 입력하면 AI가 붙은 행인 checkout.py가 열린다." width="1000" />
+<img src="assets/readme/jump.gif" alt="찻집의 pricing.py 위에서 쓰는 점프 모드: ⌘J를 누르면 모든 버튼과 행에 짧은 코드가 붙는다. A를 입력하면 A로 시작하는 코드만 남고, 이어서 O를 입력하면 AO가 붙은 행인 checkout.py가 열린다." width="1000" />
 
 ### 음성 모드
 

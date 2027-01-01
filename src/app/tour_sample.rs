@@ -5,7 +5,9 @@
 //! in the history pointed at nothing in a project without one. Tea Shop has
 //! each of them, small enough to take in at a glance: an order's price with
 //! its discounts and tax, a schema, a web API, a `Discount` and its kinds,
-//! and in its history the commit that fixed how tax was worked out.
+//! in its history the commit that fixed how tax was worked out, and one
+//! file written in a hurry ([`HURRIED_FILE`]) for Weak Spots and Diagnosis
+//! to find something in.
 //!
 //! It is written to `<data>/tour/teashop` ([`place`]) with that history
 //! when git is installed, and written again only when what is there is no
@@ -42,11 +44,16 @@ const FILES: &[(&str, &str)] = sample![
     "teashop/receipts.py",
     "teashop/checkout.py",
     "teashop/api.py",
+    "teashop/suppliers.py",
     "tests/test_pricing.py",
 ];
 
 /// The file the tour's history steps are about.
 pub(crate) const FIXED_FILE: &str = "teashop/pricing.py";
+
+/// The file with a weak spot in it, and a mistake a language server finds:
+/// it hides every error it meets, and names a file it may never have read.
+pub(crate) const HURRIED_FILE: &str = "teashop/suppliers.py";
 
 /// [`FIXED_FILE`] before the fix: tax on the whole subtotal, discounts
 /// taken off after.
@@ -94,6 +101,11 @@ const HISTORY: &[Commit] = &[
         ],
     },
     Commit {
+        message: "Take new prices from the growers' lists",
+        date: "2025-03-14T18:50:00+00:00",
+        files: &[HURRIED_FILE],
+    },
+    Commit {
         message: FIX_MESSAGE,
         date: "2025-03-18T16:25:00+00:00",
         files: &[FIXED_FILE, "tests/test_pricing.py"],
@@ -109,7 +121,7 @@ with a 10% discount still paid tax on the money taken off. Take the
 discounts off first, then tax what is left, and never go below zero.";
 
 /// The commit that fixes [`FIXED_FILE`] (by its index in [`HISTORY`]).
-const FIX: usize = 3;
+const FIX: usize = 4;
 
 /// `rel` as commit `at` has it.
 fn content(at: usize, rel: &str) -> &'static str {
@@ -153,6 +165,15 @@ pub struct Placed {
     /// Whether it has its history (git was there to write it): the tour's
     /// history steps are left out when it does not.
     pub history: bool,
+    /// The commit that left [`FIXED_FILE`] as it was before the fix, where
+    /// the tour's Time Travel stops.
+    pub before_fix: Option<String>,
+}
+
+/// [`Placed::before_fix`] of the sample at `root`.
+fn before_fix(root: &Path) -> Option<String> {
+    let log = clew_core::git::file_history(root, FIXED_FILE, 2).ok()?;
+    log.into_iter().nth(1).map(|commit| commit.sha)
 }
 
 /// Write Tea Shop into `tour` (`<data>/tour`), unless it is already there as
@@ -170,6 +191,7 @@ pub(crate) fn place(tour: &Path) -> Result<Placed, String> {
         && intact(&root)
     {
         return Ok(Placed {
+            before_fix: before_fix(&root),
             root,
             history: true,
         });
@@ -226,7 +248,11 @@ pub(crate) fn place(tour: &Path) -> Result<Placed, String> {
     };
     let kind = if history { "history" } else { "files" };
     std::fs::write(&marker, format!("{want} {kind}")).map_err(error)?;
-    Ok(Placed { root, history })
+    Ok(Placed {
+        before_fix: before_fix(&root).filter(|_| history),
+        root,
+        history,
+    })
 }
 
 /// Whether every file of the sample at `root` is as Clew wrote it, and its

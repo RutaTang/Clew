@@ -284,7 +284,10 @@ impl App {
         {
             return Task::none();
         }
-        if self.proj.explain.cache.is_empty() || !self.llm_available || self.llm_config().is_none()
+        if self.proj.explain.cache.is_empty()
+            || self.explaining_all()
+            || !self.llm_available
+            || self.llm_config().is_none()
         {
             return Task::none();
         }

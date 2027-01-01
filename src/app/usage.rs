@@ -1013,6 +1013,20 @@ impl App {
         )
     }
 
+    /// [`Self::explain_estimate`] for the tour's own sample, with the two
+    /// pages its steps have written as they open
+    /// ([`crate::app::tutorial::PAGES_WRITTEN`]): the level on the
+    /// Architecture page, and the Roadmap's route.
+    pub(crate) fn tour_estimate(&self, calls: usize, nodes: usize) -> Option<Estimate> {
+        let entries = self.usage.entries.as_deref().unwrap_or(&[]);
+        let page = |purpose| estimate(entries, purpose, 1, &self.usage.model);
+        Some(
+            self.explain_estimate(calls, nodes)?
+                .with(page(ARCHITECTURE))
+                .with(page(ROADMAP)),
+        )
+    }
+
     /// What the Ask answer on `stream` used, and what it cost, said — once
     /// the server has told.
     pub(crate) fn answer_cost(&self, stream: u64) -> Option<String> {

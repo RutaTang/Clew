@@ -29,12 +29,22 @@ pub enum Lang {
     Fr,
     /// Simplified Chinese.
     Zh,
+    /// Traditional Chinese: a script, known by nothing but its name
+    /// (`zh-Hant`), here and wherever Clew names it.
+    ZhHant,
     Ko,
     Ja,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 5] = [Lang::En, Lang::Fr, Lang::Zh, Lang::Ko, Lang::Ja];
+    pub const ALL: [Lang; 6] = [
+        Lang::En,
+        Lang::Fr,
+        Lang::Zh,
+        Lang::ZhHant,
+        Lang::Ko,
+        Lang::Ja,
+    ];
 
     /// Its code in the config file and the catalogs' names.
     pub fn code(self) -> &'static str {
@@ -42,6 +52,7 @@ impl Lang {
             Lang::En => "en",
             Lang::Fr => "fr",
             Lang::Zh => "zh",
+            Lang::ZhHant => "zh-Hant",
             Lang::Ko => "ko",
             Lang::Ja => "ja",
         }
@@ -55,6 +66,7 @@ impl Lang {
             Lang::En => "English",
             Lang::Fr => "Français",
             Lang::Zh => "简体中文",
+            Lang::ZhHant => "繁體中文",
             Lang::Ko => "한국어",
             Lang::Ja => "日本語",
         }
@@ -66,6 +78,7 @@ impl Lang {
             Lang::En => "English",
             Lang::Fr => "French",
             Lang::Zh => "Simplified Chinese",
+            Lang::ZhHant => "Traditional Chinese",
             Lang::Ko => "Korean",
             Lang::Ja => "Japanese",
         }
@@ -78,6 +91,7 @@ impl Lang {
             Lang::En => "en",
             Lang::Fr => "fr",
             Lang::Zh => "zh-Hans",
+            Lang::ZhHant => "zh-Hant",
             Lang::Ko => "ko",
             Lang::Ja => "ja",
         }
@@ -92,22 +106,24 @@ impl Lang {
             Lang::En => None,
             Lang::Fr => Some("fr"),
             Lang::Zh => Some("zh-cn"),
+            Lang::ZhHant => Some("zh-Hant"),
             Lang::Ko => Some("ko"),
             Lang::Ja => Some("ja"),
         }
     }
 
     /// The language a code or a system locale names ("fr", "fr-FR",
-    /// "fr_FR.UTF-8", "zh-Hans-CN", "ja-JP"), if one it speaks.
+    /// "fr_FR.UTF-8", "zh-Hans-CN", "ja-JP"), if one it speaks. Chinese is
+    /// Traditional where the code names that script (macOS's always do), and
+    /// by nothing else.
     pub fn parse(code: &str) -> Option<Lang> {
-        let primary = code
+        let mut parts = code
             .split(['-', '_', '.', '@'])
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        match primary.as_str() {
+            .map(str::to_ascii_lowercase);
+        match parts.next().unwrap_or_default().as_str() {
             "en" => Some(Lang::En),
             "fr" => Some(Lang::Fr),
+            "zh" if parts.any(|part| part == "hant") => Some(Lang::ZhHant),
             "zh" => Some(Lang::Zh),
             "ko" => Some(Lang::Ko),
             "ja" => Some(Lang::Ja),
@@ -118,7 +134,10 @@ impl Lang {
     /// Whether it writes without spaces between words, and so counts and
     /// breaks lines by the character.
     pub fn is_cjk(self) -> bool {
-        matches!(self, Lang::Zh | Lang::Ko | Lang::Ja)
+        match self {
+            Lang::En | Lang::Fr => false,
+            Lang::Zh | Lang::ZhHant | Lang::Ko | Lang::Ja => true,
+        }
     }
 
     fn from_u8(n: u8) -> Lang {
@@ -127,6 +146,7 @@ impl Lang {
             2 => Lang::Zh,
             3 => Lang::Ko,
             4 => Lang::Ja,
+            5 => Lang::ZhHant,
             _ => Lang::En,
         }
     }
@@ -138,6 +158,7 @@ impl Lang {
             Lang::Zh => 2,
             Lang::Ko => 3,
             Lang::Ja => 4,
+            Lang::ZhHant => 5,
         }
     }
 }
@@ -238,7 +259,7 @@ thread_local! {
 pub fn caps(label: &str) -> String {
     match current() {
         Lang::En | Lang::Fr => label.to_uppercase(),
-        Lang::Zh | Lang::Ja | Lang::Ko => label.to_string(),
+        Lang::Zh | Lang::ZhHant | Lang::Ja | Lang::Ko => label.to_string(),
     }
 }
 
@@ -466,6 +487,7 @@ fn source(lang: Lang) -> Option<&'static str> {
         Lang::En => None,
         Lang::Fr => Some(include_str!("../../locales/fr.json")),
         Lang::Zh => Some(include_str!("../../locales/zh.json")),
+        Lang::ZhHant => Some(include_str!("../../locales/zh-Hant.json")),
         Lang::Ko => Some(include_str!("../../locales/ko.json")),
         Lang::Ja => Some(include_str!("../../locales/ja.json")),
     }
@@ -475,13 +497,8 @@ type Catalog = HashMap<String, &'static str>;
 
 /// `lang`'s catalog: English text to its translation, read once.
 fn catalog(lang: Lang) -> &'static Catalog {
-    static CATALOGS: [OnceLock<Catalog>; 5] = [
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-    ];
+    static CATALOGS: [OnceLock<Catalog>; Lang::ALL.len()] =
+        [const { OnceLock::new() }; Lang::ALL.len()];
     CATALOGS[usize::from(lang.to_u8())].get_or_init(|| parse_catalog(source(lang).unwrap_or("{}")))
 }
 
@@ -546,13 +563,7 @@ pub fn lookup_in(lang: Lang, english: &str) -> &str {
 /// every time.
 pub fn english_of(shown: &str) -> Option<&'static str> {
     type Back = HashMap<&'static str, &'static str>;
-    static BACK: [OnceLock<Back>; 5] = [
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-    ];
+    static BACK: [OnceLock<Back>; Lang::ALL.len()] = [const { OnceLock::new() }; Lang::ALL.len()];
     let lang = current();
     if lang == Lang::En {
         return None;
@@ -730,7 +741,7 @@ pub fn quoted(text: &str) -> std::borrow::Cow<'_, str> {
     let (open, close) = match current() {
         Lang::En | Lang::Zh => ("\u{201c}", "\u{201d}"),
         Lang::Fr => ("\u{ab}\u{a0}", "\u{a0}\u{bb}"),
-        Lang::Ja => ("\u{300c}", "\u{300d}"),
+        Lang::ZhHant | Lang::Ja => ("\u{300c}", "\u{300d}"),
         Lang::Ko => ("\u{2018}", "\u{2019}"),
     };
     // Every index below is a backtick's, an apostrophe's or a line break's:
@@ -1116,7 +1127,7 @@ mod tests {
         use ab_glyph::Font as _;
         let inter = ab_glyph::FontRef::try_from_slice(crate::fonts::ALL[0]).expect("Inter");
         let mut led = 0;
-        for lang in [Lang::Fr, Lang::Zh, Lang::Ja, Lang::Ko] {
+        for lang in Lang::ALL.into_iter().filter(|lang| *lang != Lang::En) {
             for (source, shown) in catalog(lang) {
                 for label in [source.as_str(), shown] {
                     if label.chars().count() > 24 {
@@ -1409,6 +1420,9 @@ mod tests {
         with_lang(Lang::Ja, || assert_eq!(quoted("`x`"), "\u{300c}x\u{300d}"));
         with_lang(Lang::Ko, || assert_eq!(quoted("`x`"), "\u{2018}x\u{2019}"));
         with_lang(Lang::Zh, || assert_eq!(quoted("`x`"), "\u{201c}x\u{201d}"));
+        with_lang(Lang::ZhHant, || {
+            assert_eq!(quoted("`x`"), "\u{300c}x\u{300d}")
+        });
     }
 
     /// A text that sends the reader to a page of Settings ("… in Settings →
@@ -1869,7 +1883,7 @@ mod tests {
     fn every_listed_message_is_said_whole_in_every_language() {
         use crate::miscellaneous::extern_messages::{EXTERNAL, MESSAGES};
         let mut unsaid = Vec::new();
-        for lang in [Lang::Fr, Lang::Zh, Lang::Ko, Lang::Ja] {
+        for lang in Lang::ALL.into_iter().filter(|lang| *lang != Lang::En) {
             with_lang(lang, || {
                 for &template in MESSAGES.iter().chain(EXTERNAL) {
                     // A place glued to a word's end, last, is a tail the
@@ -2387,6 +2401,44 @@ mod tests {
         assert_eq!(Lang::parse("ja-JP"), Some(Lang::Ja));
         assert_eq!(Lang::parse("ko"), Some(Lang::Ko));
         assert_eq!(Lang::parse("de-DE"), None);
+    }
+
+    /// Traditional Chinese is known by its script, however a system writes
+    /// the code; every language is known by its own code, in the config file
+    /// and as macOS has it, and keeps its place.
+    #[test]
+    fn traditional_chinese_is_known_by_its_script() {
+        for code in [
+            "zh-Hant",
+            "zh_Hant",
+            "zh-hant",
+            "zh-Hant-SG",
+            "zh_Hant.UTF-8",
+        ] {
+            assert_eq!(Lang::parse(code), Some(Lang::ZhHant), "{code}");
+        }
+        for code in ["zh", "zh-Hans", "zh_XX.UTF-8"] {
+            assert_eq!(Lang::parse(code), Some(Lang::Zh), "{code}");
+        }
+        for lang in Lang::ALL {
+            assert_eq!(Lang::parse(lang.code()), Some(lang));
+            assert_eq!(Lang::parse(lang.apple_code()), Some(lang));
+            assert_eq!(Lang::from_u8(lang.to_u8()), lang);
+            let pref = LangPref::Chosen(lang);
+            assert_eq!(LangPref::parse(pref.as_str()), Some(pref));
+        }
+    }
+
+    /// Nothing in the Traditional Chinese catalog is left in Simplified
+    /// characters, nor in the other's quotation marks.
+    #[test]
+    fn the_traditional_catalog_is_in_its_script() {
+        // Characters only Simplified writes, among its commonest.
+        const SIMPLIFIED: &str = "这们个么说对时还过让给从吗现发实设变环关应码输调页种样总价进动开运门问题间长东车书语读为买卖网络译认证务无处义习节级线组结统计记识询试话请选择单电脑软载显储库类档“”";
+        for (english, text) in catalog(Lang::ZhHant) {
+            let left: String = text.chars().filter(|c| SIMPLIFIED.contains(*c)).collect();
+            assert!(left.is_empty(), "{english:?}: {text:?} has {left:?}");
+        }
     }
 
     #[test]

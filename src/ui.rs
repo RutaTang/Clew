@@ -65,6 +65,7 @@ mod proof;
 mod weakspots;
 pub(crate) use fakerun::*;
 pub(crate) use weakspots::{of_a_document, only_notes, reason_words, spot_name};
+mod seen;
 mod slide;
 mod tutorial;
 pub(crate) use tutorial::*;
@@ -973,7 +974,7 @@ impl<'a> ActiveOverlay<'a> {
             Self::Connect => connect_modal(app),
             Self::TourPrep(prep) => tutorial::tour_prep_sheet(app, prep),
             Self::BpCondition(edit) => bp_condition_modal(app, edit),
-            Self::FakeRun(sheet) => fake_sheet(sheet),
+            Self::FakeRun(sheet) => fake_sheet(app.main_window, sheet),
             Self::LineNote(edit) => line_note_modal(app, edit),
             Self::ReadingNote(edit) => reading_note_modal(app, edit),
             Self::Why(bw) => why_modal(app, bw),
@@ -1110,7 +1111,10 @@ pub(crate) fn escape_message(app: &App) -> Option<Message> {
 /// throwing the reader back to the top of the file.
 pub fn view(app: &App) -> Element<'_, Message> {
     // Jump mode's codes, when they are up, go on what is built now.
-    jump::begin(app.jump.is_some() || app.ring.is_some());
+    // So they do for the tour's step on Jump Mode, to be looked at: on the
+    // window under it, which no press of theirs reaches.
+    let shown = tour_shows_codes(app);
+    jump::begin(app.jump.is_some() || app.ring.is_some() || shown);
     picker::set_open(app.picker.as_ref());
     heard::layer(heard::Layer::Window);
     // The divider says where the pointer is in the window; the sidebar is
@@ -1176,6 +1180,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         jump::scope(o.view(app), ring::ScopeTag::Layer(layer))
     });
     heard::layer(heard::Layer::Tutorial);
+    if shown {
+        jump::quiet();
+    }
     let tutorial = if app.tutorial.is_some() {
         jump::scope(
             tutorial_overlay(app),
@@ -1213,7 +1220,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let up = match (&app.jump, app.ring) {
         (Some(typed), _) => Some(jump::Up::Codes(typed)),
         (None, Some(ask)) => Some(jump::Up::Ring(ask)),
-        (None, None) => None,
+        (None, None) => shown.then_some(jump::Up::Codes("")),
     };
     // The tutorial, a shortcut being typed, jump mode's codes, a terminal:
     // their keys are their own, Tab too — in a terminal it completes what
@@ -1225,7 +1232,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // What is on top, whether or not it has a control of its own: a dialog
     // with none (the finder with no match) still has the window under it.
     let dialog = active_overlay(app).filter(ActiveOverlay::holds_keys);
-    let top = if app.tutorial.is_some() {
+    let top = if shown {
+        jump::OnTop {
+            layer: heard::Layer::Window,
+            scene: None,
+        }
+    } else if app.tutorial.is_some() {
         jump::OnTop {
             layer: heard::Layer::Tutorial,
             scene: None,

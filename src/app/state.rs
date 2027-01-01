@@ -2030,7 +2030,7 @@ pub struct App {
     /// hundreds of them opening folders at once wrote over each other's.
     pub(crate) recent_store: Option<PathBuf>,
     /// What the step on screen shows once the file it opened has loaded.
-    pub(crate) tour_then: Option<(PathBuf, Message)>,
+    pub(crate) tour_then: Option<(PathBuf, Vec<Message>)>,
     /// The status-bar `#[cfg]` target dropdown is open.
     pub show_target_menu: bool,
     /// The app menu of Windows and Linux (the ☰ in the top bar) is open.

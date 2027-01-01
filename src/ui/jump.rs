@@ -282,6 +282,12 @@ pub(crate) fn begin(on: bool) {
     });
 }
 
+/// Nothing built from here on is marked: the tour's card, over the codes
+/// it shows.
+pub(crate) fn quiet() {
+    BUILD.with(|b| b.borrow_mut().on = false);
+}
+
 /// What is built from here on is in `layer`.
 pub(crate) fn layer(layer: Layer) {
     BUILD.with(|b| b.borrow_mut().layer = Some(layer));

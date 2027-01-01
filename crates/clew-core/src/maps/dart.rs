@@ -964,8 +964,10 @@ fn state(files: &[File]) -> Option<ProjectMap> {
         map.detail(n, p.written.clone());
         n
     };
-    for name in holders.keys() {
-        holder_node(&mut map, name);
+    // In the order they are met, not as the hash map hands them out: a
+    // node's index is where the map's drawing starts it out.
+    for class in files.iter().flat_map(|f| &f.classes) {
+        holder_node(&mut map, class.name);
     }
     // What each provider creates: a `@riverpod class`, or the state class
     // its body constructs.
@@ -1220,6 +1222,28 @@ mod tests {
         );
         assert_eq!(node("Scaffold").line, 11);
         assert_eq!(node("runApp").line, 4);
+    }
+
+    /// The state classes come in the order they are met, the same each time
+    /// the map is made. They came as a hash map hands them out, so the map
+    /// was arranged anew with every build of it.
+    #[test]
+    fn the_state_map_comes_in_one_order() {
+        let made = || {
+            let maps = maps(&Corpus::of(APP));
+            let state = maps.into_iter().find(|m| m.id == "dart.state").unwrap();
+            state.nodes.into_iter().map(|n| n.label).collect::<Vec<_>>()
+        };
+        let first = made();
+        let holders: Vec<&str> = first
+            .iter()
+            .map(String::as_str)
+            .filter(|l| ["CartNotifier", "Counter", "CounterBloc"].contains(l))
+            .collect();
+        assert_eq!(holders, ["CounterBloc", "CartNotifier", "Counter"]);
+        for _ in 0..12 {
+            assert_eq!(made(), first);
+        }
     }
 
     #[test]

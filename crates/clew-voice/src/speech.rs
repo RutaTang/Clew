@@ -462,7 +462,7 @@ mod tests {
     /// Chinese, and one with Kokoro Chinese alone, Chinese alone.
     #[test]
     fn a_language_is_read_by_the_voice_that_speaks_it() {
-        for lang in ["zh", "zh-TW", "zh_CN"] {
+        for lang in ["zh", "zh-Hans", "zh-Hant", "zh_Hant"] {
             assert_eq!(
                 for_language(lang).map(|m| m.id),
                 Some("kokoro-v1.1-zh"),
