@@ -13,9 +13,11 @@ Clew はコードを理解するための統合理解環境（Integrated Underst
 [![ダウンロード数](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
 [![ライセンス](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Français](README.fr.md) · [한국어](README.ko.md) · **日本語**
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-Hant.md) · [Français](README.fr.md) · [한국어](README.ko.md) · **日本語**
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.ja.dark.svg"><img alt="macOS 版をダウンロード" src="assets/readme/download-macos.ja.svg" height="48"></picture></a>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-windows.ja.dark.svg"><img alt="Windows: 近日公開" src="assets/readme/download-windows.ja.svg" height="48"></picture>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-linux.ja.dark.svg"><img alt="Linux: 近日公開" src="assets/readme/download-linux.ja.svg" height="48"></picture>
 
 <br />
 
@@ -29,7 +31,7 @@ AI が生成するコードが増えるほど、AI が何を作っているの�
 
 アーキテクチャの可視化、弱点の検出、インポートグラフ、コールグラフ、プロジェクトグラフ、模擬実行、デバッグ、ウォークスルーなどを備え、Clew はトップダウンでも、ボトムアップでも、気になる機能から直接でも、どんなコードベースの理解も助けます。
 
-**Clew の中でコードを直接編集することはできません。変更はコーディングアシスタントを通して行い、Clew はその変更をリアルタイムで追いかけます。**
+<picture><source media="(max-width: 560px)" srcset="assets/readme/note.ja.small.svg"><source media="(prefers-color-scheme: dark)" srcset="assets/readme/note.ja.dark.svg"><img alt="Clew はもう一つのエディタや IDE として設計されたものではないので、Clew の中での直接編集は意図的に無効にしています。代わりに、ワークフローは次のとおりです。 1. コーディングエージェントでコードを書きます。 2. Clew がすべての変更を自動的に検知します。 3. Clew を使ってコードベースを理解します。" src="assets/readme/note.ja.svg"></picture>
 
 ## ショーケース
 

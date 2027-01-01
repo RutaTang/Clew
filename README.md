@@ -13,9 +13,11 @@ Clew is an Integrated Understanding Environment (IUE) where you understand it.
 [![Downloads](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
 [![License](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](LICENSE)
 
-**English** · [简体中文](README.zh-CN.md) · [Français](README.fr.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
+**English** · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-Hant.md) · [Français](README.fr.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.dark.svg"><img alt="Download for macOS" src="assets/readme/download-macos.svg" height="48"></picture></a>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-windows.dark.svg"><img alt="Windows: Coming Soon" src="assets/readme/download-windows.svg" height="48"></picture>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-linux.dark.svg"><img alt="Linux: Coming Soon" src="assets/readme/download-linux.svg" height="48"></picture>
 
 <br />
 
@@ -29,7 +31,7 @@ As AI generates more code, keeping up with what it builds becomes increasingly d
 
 With architecture visualization, weak spot detection, import, call and project graphs, Fake Run, debugging, walkthroughs and more, Clew helps you understand any codebase, top-down, bottom-up or directly from the feature you care about.
 
-**You can't edit code directly in Clew. Make changes through your coding assistant, and Clew keeps up with them as they happen.**
+<picture><source media="(max-width: 560px)" srcset="assets/readme/note.small.svg"><source media="(prefers-color-scheme: dark)" srcset="assets/readme/note.dark.svg"><img alt="Clew is not designed to be another editor or IDE, so we intentionally disable direct editing in Clew. Instead, the workflow is as follows: 1. Use your coding agent to write code. 2. Clew automatically detects any changes. 3. Use Clew to understand the codebase." src="assets/readme/note.svg"></picture>
 
 ## Showcases
 
