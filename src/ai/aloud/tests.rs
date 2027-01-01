@@ -794,7 +794,7 @@ fn in_another_language_letters_are_said_and_a_formula_is_mentioned() {
         ("x", "X"),
         ("x_i", "X I"),
         (r"\theta", "theta"),
-        ("-1", "-1"),
+        ("-1", "minus 1"),
         (r"100\%", "100%"),
         ("0.5", "0.5"),
         ("a+b", "die Formel auf dem Bildschirm"),
