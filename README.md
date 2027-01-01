@@ -29,6 +29,8 @@ As AI generates more code, keeping up with what it builds becomes increasingly d
 
 With architecture visualization, weak spot detection, import, call and project graphs, Fake Run, debugging, walkthroughs and more, Clew helps you understand any codebase, top-down, bottom-up or directly from the feature you care about.
 
+**You can't edit code directly in Clew. Make changes through your coding assistant, and Clew keeps up with them as they happen.**
+
 ## Showcases
 
 ### Overview

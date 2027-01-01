@@ -29,6 +29,8 @@ Plus l’IA génère de code, plus il devient difficile de suivre ce qu’elle c
 
 Avec la visualisation de l’architecture, la détection des points faibles, les graphes des imports, d’appels et du projet, l’Exécution simulée, le débogage, les visites guidées et bien plus, Clew vous aide à comprendre n’importe quelle base de code, de haut en bas, de bas en haut ou directement à partir de la fonctionnalité qui vous intéresse.
 
+**Vous ne pouvez pas modifier le code directement dans Clew. Passez par votre assistant de programmation, et Clew suit les changements au fur et à mesure.**
+
 ## Démonstrations
 
 ### Vue d’ensemble
