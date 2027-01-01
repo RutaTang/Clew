@@ -85,6 +85,50 @@ fn the_call_graph_draws_functions_and_who_calls_whom() {
     }
 }
 
+/// A project opened again has its Call Graph where it was: every function
+/// at the same place, its arrows between the same ones. Each opening gave
+/// the map its functions in another order, and so another arrangement of a
+/// project nothing had changed in.
+#[test]
+fn the_call_graph_is_arranged_the_same_every_time() {
+    let files: Vec<(String, String)> = (0..8)
+        .map(|k| {
+            let calls = (k + 1) % 8;
+            (
+                format!("src/part_{k}.rs"),
+                format!(
+                    "use crate::part_{calls}::low_{calls};\n\npub fn top_{k}() {{\n    low_{k}();\n    \
+                     low_{calls}();\n}}\n\npub fn low_{k}() {{}}\n"
+                ),
+            )
+        })
+        .chain([(
+            "src/lib.rs".to_string(),
+            (0..8).map(|k| format!("mod part_{k};\n")).collect(),
+        )])
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(rel, text)| (rel.as_str(), text.as_str()))
+        .collect();
+    let drawn = || {
+        let (app, _) = call_map("callmap-same-arrangement", &files);
+        let layout = app.proj.graph_layout.clone().expect("a map");
+        let nodes: Vec<(String, f32, f32)> = layout
+            .nodes
+            .iter()
+            .map(|n| (n.label.clone(), n.x, n.y))
+            .collect();
+        (nodes, layout.edges.clone())
+    };
+    let first = drawn();
+    assert_eq!(first.0.len(), 16, "precondition: every function drawn");
+    assert_eq!(first.1.len(), 16, "precondition: and every call");
+    for again in 1..4 {
+        assert_eq!(drawn(), first, "opened again, {again}");
+    }
+}
+
 /// The Call Graph's list has the map's search: what is typed finds the
 /// graph's functions — by the name the map gives them, one the map does
 /// not draw among them — each a row of the list, in place of its rankings.

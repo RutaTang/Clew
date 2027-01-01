@@ -679,6 +679,13 @@ mod tests {
         let started = std::time::Instant::now();
         let built = build_from(&corpus);
         println!("built {} maps in {:?}", built.len(), started.elapsed());
+        // Built again, each is the same, its nodes in the same order: where
+        // its drawing starts them out.
+        for _ in 0..3 {
+            for (again, first) in build_from(&corpus).iter().zip(&built) {
+                assert!(again == first, "{} came out another way", first.id);
+            }
+        }
         for m in &built {
             assert!(m.is_well_formed(), "{}", m.id);
             println!(
