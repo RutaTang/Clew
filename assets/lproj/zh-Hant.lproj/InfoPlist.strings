@@ -1,0 +1,2 @@
+/* What macOS shows when Clew first asks to use the microphone. */
+"NSMicrophoneUsageDescription" = "按下語音鍵或麥克風按鈕時，Clew 會開始聆聽，你可以說出一條命令，或就程式碼提問。你說的話只在這台 Mac 上轉成文字，不會傳到別處。";
