@@ -63,6 +63,8 @@ fn han_unification(locale: &str) -> &'static [&'static str] {
         "zh-HK" => &["Noto Sans CJK HK"],
         // Taiwan
         "zh-TW" => &["Noto Sans CJK TC"],
+        // clew patch: Chinese written in its Traditional script.
+        _ if super::traditional(locale) => &["Noto Sans CJK TC"],
         // Simplified Chinese is the default (also catches "zh-CN" for China)
         _ => &["Noto Sans CJK SC"],
     }

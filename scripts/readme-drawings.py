@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """The README's drawings (assets/readme/*.svg), each for GitHub's light theme
 and for its dark one: the languages Clew supports, as blocks of a logo over a
-name (languages*.svg), and the download buttons, one per language the README
-is in (download-macos*.svg).
+name (languages*.svg), and, in every language the README is in, the download
+buttons, one for each system (download-macos*.svg, download-windows*.svg,
+download-linux*.svg), and the note that Clew edits nothing (note*.svg, with a
+narrower one for phones).
 
-To make the languages again, and, with a folder of Noto's fonts, the buttons:
+To make the languages again, and, with a folder of fonts, the others:
 
-    python3 scripts/readme-drawings.py [/folder/with/noto/fonts]
+    python3 scripts/readme-drawings.py [/folder/with/fonts]
 
-Needs fontTools and HarfBuzz's `hb-shape`, and, for the buttons in languages
-Inter has no letters for, NotoSansSC-Bold, NotoSansKR-Bold and NotoSansJP-Bold
-(.otf or .ttf) in the folder named.
+Needs fontTools and HarfBuzz's `hb-shape`, and, for the languages Inter has no
+letters for, a bold face of each (`FACES`; .otf or .ttf) in the
+folder named.
 
 The logos are those of the icon font the app ships, whose licenses are in
 assets/NERDFONT-LICENSE.md; each is its project's own mark. One the font has
@@ -24,34 +26,59 @@ import json
 import math
 import subprocess
 import sys
+from itertools import groupby
 from pathlib import Path
 
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.recordingPen import DecomposingRecordingPen
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
+from fontTools.svgLib.path import parse_path
 from fontTools.ttLib import TTFont
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 
-# Each README's suffix, what its button says, and the font of the letters
-# Inter does not have.
+# The open fonts with the letters Inter does not have, by what they are for:
+# the first of each that is in the folder named is used.
+FACES = {
+    "Simplified": ("NotoSansSC-Bold", "FandolHei-Bold"),
+    "Traditional": ("NotoSansTC-Bold", "NotoSansJP-Bold"),
+    "Japanese": ("NotoSansJP-Bold",),
+    "Korean": ("NotoSansKR-Bold", "NanumGothic-Bold"),
+}
+# Each README's suffix, what its button says, that a system is one to come, as
+# its picture is read out and as the ribbon over its corner has room to say it,
+# and the letters they need besides Inter's.
 BUTTONS = [
-    ("", "Download for macOS", None),
-    (".zh-CN", "下载 macOS 版", "NotoSansSC-Bold"),
-    (".fr", "Télécharger pour macOS", None),
-    (".ko", "macOS용 다운로드", "NotoSansKR-Bold"),
-    (".ja", "macOS 版をダウンロード", "NotoSansJP-Bold"),
+    ("", "Download for macOS", "Coming Soon", "SOON", None),
+    (".zh-CN", "下载 macOS 版", "即将推出", "即将推出", "Simplified"),
+    (".zh-Hant", "下載 macOS 版", "即將推出", "即將推出", "Traditional"),
+    (".fr", "Télécharger pour macOS", "Bientôt", "BIENTÔT", None),
+    (".ko", "macOS용 다운로드", "출시 예정", "출시 예정", "Korean"),
+    (".ja", "macOS 版をダウンロード", "近日公開", "近日公開", "Japanese"),
 ]
 # The suffix of each theme's file, the button's colour and its words'.
 THEMES = [("", "#1d1d1f", "#fff"), (".dark", "#f5f5f7", "#1d1d1f")]
+# The same for a system to come: an outline, as there is nothing to press, the
+# colour of its name and of the ribbon over its corner, and the ribbon's words'.
+SOON = [("", "#d1d9e0", "#1f2328", "#fff"), (".dark", "#3d444d", "#f0f6fc", "#0d1117")]
 
 HEIGHT = 48
 SIZE = 17
 PAD = 26
 GAP = 10
-APPLE = 0xF179
-APPLE_HEIGHT = 21
+# The marks in the icon font, and how tall each is drawn to read as large as
+# the others.
+APPLE, APPLE_HEIGHT = 0xF179, 21
+COMING = [("windows", "Windows", 0xE62A, 17), ("linux", "Linux", 0xE712, 21)]
+# In a button to come: the room before the mark, how large the name is, and the
+# room the ribbon has after it.
+BEFORE, NAMED, BESIDE = 22, 16, 38
+# The ribbon across its top right corner, as Flutter's banner lies across a
+# window's: how broad it is, how far its middle is from the middle of the
+# button's round end, and how large its words are and how long, at most.
+BROAD, AWAY = 12, 12
+RIBBON_SIZE, RIBBON_LONG = 8.5, 31
 
 
 # The blocks of the languages' picture, seven across, in its points: as wide
@@ -70,6 +97,65 @@ BLOCKS = [("", "#f6f8fa", "#d1d9e0", "#1f2328"), (".dark", "#151b23", "#3d444d",
 INK = "ink"
 # Every outline of a mark after its first: a badge's letters.
 REST = "rest"
+
+# The note that Clew edits nothing, in the languages of `BUTTONS` and in their
+# order: what it says, and the steps under it.
+NOTES = [
+    (
+        "Clew is not designed to be another editor or IDE, so we intentionally disable direct editing in Clew. "
+        "Instead, the workflow is as follows:",
+        "Use your coding agent to write code.",
+        "Clew automatically detects any changes.",
+        "Use Clew to understand the codebase.",
+    ),
+    (
+        "Clew 并非设计为另一个编辑器或 IDE，因此我们有意禁用了在 Clew 中直接编辑的功能。工作流程如下：",
+        "用你的编程智能体编写代码。",
+        "Clew 自动检测所有更改。",
+        "用 Clew 理解代码库。",
+    ),
+    (
+        "Clew 並非設計為另一個編輯器或 IDE，因此我們刻意停用了在 Clew 中直接編輯的功能。工作流程如下：",
+        "用你的 AI 代理程式撰寫程式碼。",
+        "Clew 自動偵測所有變更。",
+        "用 Clew 理解程式碼庫。",
+    ),
+    (
+        "Clew n’est pas conçu pour être un éditeur ou un IDE de plus, nous avons donc volontairement désactivé la "
+        "modification directe dans Clew. Voici plutôt comment travailler :",
+        "Utilisez votre agent de code pour écrire le code.",
+        "Clew détecte automatiquement tous les changements.",
+        "Utilisez Clew pour comprendre la base de code.",
+    ),
+    (
+        "Clew는 또 하나의 편집기나 IDE로 설계된 것이 아니므로, Clew 안에서의 직접 편집을 의도적으로 막아 두었습니다. "
+        "대신 작업 흐름은 다음과 같습니다.",
+        "코딩 에이전트로 코드를 작성합니다.",
+        "Clew가 모든 변경을 자동으로 감지합니다.",
+        "Clew로 코드베이스를 이해합니다.",
+    ),
+    (
+        "Clew はもう一つのエディタや IDE として設計されたものではないので、Clew の中での直接編集は意図的に無効にしています。"
+        "代わりに、ワークフローは次のとおりです。",
+        "コーディングエージェントでコードを書きます。",
+        "Clew がすべての変更を自動的に検知します。",
+        "Clew を使ってコードベースを理解します。",
+    ),
+]
+# Each theme's box for it: its ground, its edge, its mark and its words.
+CALLED = [("", "#eef6ff", "#b6d7ff", "#0969da", "#1f2328"), (".dark", "#121d2f", "#24456e", "#4493f8", "#f0f6fc")]
+# The box as it is on a computer and, narrower, on a phone, where the wide one's
+# words would be too small to read: its width, its words' size and their lines'
+# height, the room at its sides and over and under its words, and its mark's size
+# and the room after it.
+WIDE = (WIDTH, 19, 29, 26, 22, 30, 20)
+NARROW = (400, 15.5, 23.5, 16, 16, 22, 12)
+# An i in a ring, as strokes on a grid of 24.
+INFO = "M21 12a9 9 0 1 1-18 0a9 9 0 0 1 18 0zM12 11.200v5M12 7.700v.01"
+# What may not begin a line.
+TRAILS = "，。、！？；：）」』》ーぁぃぅぇぉっゃゅょァィゥェォッャュョ,.!?;:)"
+
+
 def arc(cx, cy, r, start, end):
     """An arc round (cx, cy), from the angle `start` to `end` in degrees, as
     curves: none longer than a quarter turn."""
@@ -392,45 +478,237 @@ def main():
     languages(icons)
     if len(sys.argv) > 1:
         buttons(icons, Path(sys.argv[1]))
+        note(Path(sys.argv[1]))
 
 
-def buttons(icons, noto):
-    """The download buttons, one per language the README is in."""
+def letters(needs, folder):
+    """The face with the letters a language `needs` besides Inter's, if any."""
+    if not needs:
+        return None
+    tried = [folder / (name + end) for name in FACES[needs] for end in (".otf", ".ttf")]
+    found = next((path for path in tried if path.is_file()), None)
+    if not found:
+        sys.exit(f"none of {FACES[needs]} is in the folder named; see the top of this script")
+    return Face(found)
+
+
+def words(inter, text, other, x, size, middle=HEIGHT / 2):
+    """`text` from `x` on, about the height `middle`: its capitals, or, in
+    a script with none, the whole of it, as each font has its letters at a
+    height of its own."""
+    baseline = middle + inter.font["OS/2"].sCapHeight / inter.upm * size / 2
+    if not any(ord(char) in inter.cmap for char in text if char != " "):
+        bounds = BoundsPen(None)
+        parse_path(other.set(text, 0, 0, size)[0], bounds)
+        baseline = middle - (bounds.bounds[1] + bounds.bounds[3]) / 2
+    path = ""
+    for ours, run in runs(text, inter):
+        drawn, x = (inter if ours else other).set(run, x, baseline, size)
+        path += drawn
+    return path, x
+
+
+def pieces(text):
+    """`text` cut where a line may end: at its spaces, between any two letters
+    of Chinese, and, in Japanese, where a word most likely begins: after
+    hiragana or a mark, and before anything but hiragana."""
+    japanese = any("\u3040" < char < "\u3097" for char in text)
+    cut = []
+    for char in text:
+        last = cut[-1][-1] if cut else " "
+        if char in TRAILS or char == " ":
+            begins = False
+        elif japanese:
+            begins = not "\u3040" < char < "\u3097" and (last in " 、。" or "\u3040" < last < "\u3097")
+        else:
+            begins = last == " " or "\u3000" <= char <= "\u9fff" or "\u3000" <= last <= "\u9fff"
+        if begins or not cut:
+            cut.append(char)
+        else:
+            cut[-1] += char
+    return cut
+
+
+def lines(text, room, long):
+    """`text` in lines no longer than `room`, as many as it needs and as even
+    as a last one of a word or two asks for. `long` measures a piece."""
+    sizes = [(piece, long(piece)) for piece in pieces(text)]
+
+    def within(room):
+        set_, at = [""], 0
+        for piece, size in sizes:
+            bare = size - (long(" ") if piece.endswith(" ") else 0)
+            if set_[-1] and at + bare > room:
+                set_.append("")
+                at = 0
+            set_[-1] += piece
+            at += size
+        return [line.rstrip() for line in set_]
+
+    best = within(room)
+    while len(best) > 1 and long(best[-1]) < room / 4:
+        room -= 4
+        if len(tried := within(room)) > len(best):
+            break
+        best = tried
+    return best
+
+
+def note(folder):
+    """The note that Clew edits nothing, as a box with its words in it: for a
+    computer in each theme, and for a phone in one that follows the theme."""
     inter = Face(ASSETS / "fonts" / "Inter-SemiBold.otf")
-    apple = icons.cmap[APPLE]
-    bounds = BoundsPen(icons.glyphs)
-    icons.glyphs[apple].draw(bounds)
-    left, bottom, right, top = bounds.bounds
-    scale = APPLE_HEIGHT / (top - bottom)
-    # A little above the middle: the leaf is light, and the fruit under it is
-    # what the eye centres.
-    foot = HEIGHT / 2 - 0.8 + APPLE_HEIGHT / 2
-    mark = icons.outline(apple, scale, PAD - left * scale, foot + bottom * scale)
-    baseline = HEIGHT / 2 + inter.font["OS/2"].sCapHeight / inter.upm * SIZE / 2
+    for (language, *_, needs), (text, *steps) in zip(BUTTONS, NOTES):
+        whole = " ".join([text] + [f"{n}. {step}" for n, step in enumerate(steps, 1)])
+        other = letters(needs, folder)
+        # FandolHei's own marks are thin in its bold face too.
+        marks = letters("Japanese", folder) if needs == "Simplified" else other
 
-    for language, text, other in BUTTONS:
-        if other:
-            found = [p for e in (".otf", ".ttf") if (p := noto / (other + e)).is_file()]
-            if not found:
-                sys.exit(f"{other} is not in the folder named; see the top of this script")
-            other = Face(found[0])
-        x, words = PAD + (right - left) * scale + GAP, ""
-        for ours, run in runs(text, inter):
-            path, x = (inter if ours else other).set(run, x, baseline)
-            words += path
+        def face(char):
+            return inter if ord(char) in inter.cmap else marks if char in TRAILS else other
+
+        def long(piece, size=1):
+            """How long `piece` is, near enough to cut a line by."""
+            of = ((face(char), ord(char)) for char in piece)
+            return sum(f.font["hmtx"][f.cmap[code]][0] / f.upm for f, code in of) * size
+
+        for wide, size, leading, side, over, mark, after in (WIDE, NARROW):
+            left = side + mark + after
+            room = wide - left - side
+
+            def cut(text, room):
+                return lines(text, room, lambda piece: long(piece, size))
+
+            # Each line: how far down it is, from where on, and what it says.
+            top, said = over, []
+            for line in cut(text, room):
+                said.append((top, left, line))
+                top += leading
+            top += leading * 0.3
+            # The steps' numbers end at one place, and their words begin at one.
+            number = max(long(f"{n}.", size) for n in range(1, len(steps) + 1))
+            indent = number + size * 0.5
+            for n, step in enumerate(steps, 1):
+                said.append((top, left + number - long(f"{n}.", size), f"{n}."))
+                for line in cut(step, room - indent):
+                    said.append((top, left + indent, line))
+                    top += leading
+            height = round(top + over)
+            path = ""
+            for top, x, line in said:
+                # About one middle in every script: that of Inter's capitals.
+                baseline = top + leading / 2 + inter.font["OS/2"].sCapHeight / inter.upm * size / 2
+                for of, run in groupby(line, face):
+                    drawn, x = of.set("".join(run), x, baseline, size)
+                    path += drawn
+            # The mark goes with the first line.
+            at = over + (leading - mark) / 2
+            scale = mark / 24
+
+            def box(ground, edge, blue, ink, style=""):
+                return (
+                    f"{style}"
+                    f'  <rect x=".5" y=".5" width="{wide - 1}" height="{height - 1}" rx="12" {ground} {edge}/>\n'
+                    f'  <path transform="translate({side} {short(at)}) scale({short(scale)})" fill="none" '
+                    f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" {blue} d="{INFO}"/>\n'
+                    f'  <path {ink} d="{path}"/>\n'
+                )
+
+            if wide == WIDTH:
+                made = [
+                    (theme, wide, box(f'fill="{g}"', f'stroke="{e}"', f'stroke="{b}"', f'fill="{i}"'))
+                    for theme, g, e, b, i in CALLED
+                ]
+            else:
+                rules = [f".g{{fill:{g};stroke:{e}}}.b{{stroke:{b}}}.i{{fill:{i}}}" for _, g, e, b, i in CALLED]
+                style = f"  <style>{rules[0]}@media(prefers-color-scheme:dark){{{rules[1]}}}</style>\n"
+                # Larger than it is drawn for, to fill a phone held sideways too.
+                made = [(".small", 560, box('class="g"', "", 'class="b"', 'class="i"', style))]
+            for suffix, shown, body in made:
+                out = ASSETS / "readme" / f"note{language}{suffix}.svg"
+                out.write_text(
+                    f'<svg xmlns="http://www.w3.org/2000/svg" width="{shown}" height="{short(height * shown / wide)}" '
+                    f'viewBox="0 0 {wide} {height}" role="img" aria-label="{whole}">\n'
+                    f"  <title>{whole}</title>\n{body}</svg>\n",
+                    encoding="utf-8",
+                )
+                print(out.name, f"{wide}x{height}", out.stat().st_size)
+
+
+def buttons(icons, folder):
+    """The download buttons, one for each system per language the README is
+    in: macOS's, and those to come."""
+    inter = Face(ASSETS / "fonts" / "Inter-SemiBold.otf")
+
+    def mark(code, tall, at=PAD, above=0.0):
+        """A system's mark from `at` on, `above` the button's middle, and
+        where it ends."""
+        bounds = BoundsPen(icons.glyphs)
+        icons.glyphs[icons.cmap[code]].draw(bounds)
+        left, bottom, right, top = bounds.bounds
+        scale = tall / (top - bottom)
+        foot = HEIGHT / 2 - above + tall / 2
+        path = icons.outline(icons.cmap[code], scale, at - left * scale, foot + bottom * scale)
+        return path, at + (right - left) * scale
+
+    def save(name, said, width, shapes):
+        out = ASSETS / "readme" / name
+        out.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{HEIGHT}" '
+            f'viewBox="0 0 {width} {HEIGHT}" role="img" aria-label="{said}">\n'
+            f"  <title>{said}</title>\n" + "".join(f"  {shape}\n" for shape in shapes) + "</svg>\n",
+            encoding="utf-8",
+        )
+        print(out.name, width, out.stat().st_size)
+
+    for language, text, soon, ribbon, needs in BUTTONS:
+        other = letters(needs, folder)
+        # A little above the middle: the leaf is light, and the fruit under it
+        # is what the eye centres.
+        apple, x = mark(APPLE, APPLE_HEIGHT, above=0.8)
+        said, x = words(inter, text, other, x + GAP, SIZE)
         width = round(x + PAD + 2)
         for theme, ground, ink in THEMES:
-            out = ASSETS / "readme" / f"download-macos{language}{theme}.svg"
-            out.write_text(
-                f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{HEIGHT}" '
-                f'viewBox="0 0 {width} {HEIGHT}" role="img" aria-label="{text}">\n'
-                f"  <title>{text}</title>\n"
-                f'  <rect width="{width}" height="{HEIGHT}" rx="{HEIGHT // 2}" fill="{ground}"/>\n'
-                f'  <path fill="{ink}" d="{mark}{words}"/>\n'
-                "</svg>\n",
-                encoding="utf-8",
+            save(
+                f"download-macos{language}{theme}.svg",
+                text,
+                width,
+                [
+                    f'<rect width="{width}" height="{HEIGHT}" rx="{HEIGHT // 2}" fill="{ground}"/>',
+                    f'<path fill="{ink}" d="{apple}{said}"/>',
+                ],
             )
-            print(out.name, width, out.stat().st_size)
+
+        # The ribbon's words, about its middle.
+        long = words(inter, ribbon, other, 0, RIBBON_SIZE, 0)[1]
+        size = min(RIBBON_SIZE, RIBBON_SIZE * RIBBON_LONG / long)
+        long = words(inter, ribbon, other, 0, size, 0)[1]
+        over, _ = words(inter, ribbon, other, -long / 2, size, 0)
+        # Those to come are all as wide as the widest.
+        drawn = []
+        for system, name, code, tall in COMING:
+            logo, x = mark(code, tall, BEFORE)
+            said, x = words(inter, name, other, x + GAP, NAMED)
+            drawn.append((system, name, logo + said, x))
+        width = round(max(x for *_, x in drawn) + BESIDE)
+        aside = AWAY * math.sqrt(0.5)
+        middle = f"{short(width - HEIGHT / 2 + aside)} {short(HEIGHT / 2 - aside)}"
+        for system, name, shape, _ in drawn:
+            for theme, edge, ink, ground in SOON:
+                save(
+                    f"download-{system}{language}{theme}.svg",
+                    f"{name}: {soon}",
+                    width,
+                    [
+                        f'<clipPath id="button"><rect width="{width}" height="{HEIGHT}" rx="{HEIGHT // 2}"/></clipPath>',
+                        f'<rect x=".5" y=".5" width="{width - 1}" height="{HEIGHT - 1}" '
+                        f'rx="{short((HEIGHT - 1) / 2)}" fill="none" stroke="{edge}"/>',
+                        f'<path fill="{ink}" d="{shape}"/>',
+                        f'<g clip-path="url(#button)"><g transform="translate({middle}) rotate(45)">'
+                        f'<path fill="{ink}" d="M{-HEIGHT} {-BROAD // 2}h{2 * HEIGHT}v{BROAD}h{-2 * HEIGHT}z"/>'
+                        f'<path fill="{ground}" d="{over}"/></g></g>',
+                    ],
+                )
 
 
 if __name__ == "__main__":

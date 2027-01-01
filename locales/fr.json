@@ -366,6 +366,7 @@
  "Checking…": "Vérification…",
  "Child debug session failed: {error}": "Échec de la session de débogage enfant : {error}",
  "Chinese": "Chinois",
+ "Traditional Chinese": "Chinois traditionnel",
  "Choose a .sln or .slnx File": "Choisir un fichier .sln ou .slnx",
  "Choose a JDK's Home Folder": "Choisir le dossier d’installation d’un JDK",
  "Choose a Python Interpreter": "Choisir un interpréteur Python",

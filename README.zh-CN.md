@@ -13,9 +13,11 @@ IDE 是你写代码的地方，<br />
 [![下载量](https://img.shields.io/github/downloads/RutaTang/Clew/total?style=flat-square&color=50a14f)](https://github.com/RutaTang/Clew/releases)
 [![许可证](https://img.shields.io/badge/license-MIT-yellow?style=flat-square)](LICENSE)
 
-[English](README.md) · **简体中文** · [Français](README.fr.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
+[English](README.md) · **简体中文** · [繁體中文](README.zh-Hant.md) · [Français](README.fr.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.zh-CN.dark.svg"><img alt="下载 macOS 版" src="assets/readme/download-macos.zh-CN.svg" height="48"></picture></a>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-windows.zh-CN.dark.svg"><img alt="Windows: 即将推出" src="assets/readme/download-windows.zh-CN.svg" height="48"></picture>
+&nbsp;<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-linux.zh-CN.dark.svg"><img alt="Linux: 即将推出" src="assets/readme/download-linux.zh-CN.svg" height="48"></picture>
 
 <br />
 
@@ -29,7 +31,7 @@ AI 生成的代码越来越多，要跟上它写出的东西也越来越难。Cl
 
 架构可视化、薄弱点检测、导入图、调用图和项目图、模拟运行、调试、导览，还有更多功能：无论自上而下、自下而上，还是直接从你关心的功能入手，Clew 都能帮你读懂任何代码库。
 
-**在 Clew 里不能直接编辑代码。修改交给你的编程助手，Clew 会实时跟上每一处改动。**
+<picture><source media="(max-width: 560px)" srcset="assets/readme/note.zh-CN.small.svg"><source media="(prefers-color-scheme: dark)" srcset="assets/readme/note.zh-CN.dark.svg"><img alt="Clew 并非设计为另一个编辑器或 IDE，因此我们有意禁用了在 Clew 中直接编辑的功能。工作流程如下： 1. 用你的编程智能体编写代码。 2. Clew 自动检测所有更改。 3. 用 Clew 理解代码库。" src="assets/readme/note.zh-CN.svg"></picture>
 
 ## 功能展示
 

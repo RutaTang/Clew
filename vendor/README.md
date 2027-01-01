@@ -123,6 +123,16 @@ and the patch matches such text to the face of the normal width
 `words_set_high_and_low_are_raised_and_lowered` keeps it. When iced has a way
 to raise a span, ask for it there and drop this patch.
 
+A twelfth patch draws Chinese in the forms of its Traditional script for a
+reader of it: `han_unification` (`src/font/fallback/`) knows the script by its
+tag (`traditional`, for `zh-Hant` and whatever follows it), where the release
+compared whole locales, none of which a system reports; and
+`FontSystem::set_locale` (`src/font/system.rs`) has what is shaped next follow
+the language Clew is shown in, where the release reads the system's once. The
+test `traditional_chinese_is_drawn_in_its_own_forms`
+(`src/miscellaneous/fonts.rs`) keeps it. When a release does both, drop this
+patch.
+
 ## iced_wgpu 0.14.0
 
 iced 0.14's GPU renderer. On Windows it presents to a window's own swap

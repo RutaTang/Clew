@@ -52,6 +52,8 @@ fn han_unification(locale: &str) -> &'static [&'static str] {
         "zh-HK" => &["PingFang HK"],
         // Taiwan
         "zh-TW" => &["PingFang TC"],
+        // clew patch: Chinese written in its Traditional script.
+        _ if super::traditional(locale) => &["PingFang TC"],
         // Simplified Chinese is the default (also catches "zh-CN" for China)
         _ => &["PingFang SC"],
     }

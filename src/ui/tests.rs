@@ -38937,11 +38937,13 @@ fn probe_the_readme_pictures() {
 async fn probe_the_tutorial() {
     let lang = match std::env::var("TUTOR_LANG").as_deref() {
         Ok("zh") => crate::i18n::Lang::Zh,
+        Ok("zh-Hant") => crate::i18n::Lang::ZhHant,
         Ok("ja") => crate::i18n::Lang::Ja,
         Ok("ko") => crate::i18n::Lang::Ko,
         Ok("fr") => crate::i18n::Lang::Fr,
         _ => crate::i18n::Lang::En,
     };
+    crate::fonts::follow(lang);
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         crate::i18n::with_lang(lang, || tutorial_drawn(&handle));

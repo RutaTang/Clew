@@ -9669,6 +9669,7 @@ fn the_server_is_told_the_language_the_reader_reads_now() {
         (Lang::Fr, Some("fr")),
         (Lang::En, None),
         (Lang::Zh, Some("zh-cn")),
+        (Lang::ZhHant, Some("zh-Hant")),
     ] {
         while rx.try_recv().is_ok() {}
         with_lang(lang, || {

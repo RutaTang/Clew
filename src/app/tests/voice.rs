@@ -1357,6 +1357,29 @@ fn a_command_is_heard_in_the_language_the_palette_shows() {
         None,
         "a request, for Ask"
     );
+    // In Traditional, and however the speech model writes it: it may write
+    // either script, whichever is read.
+    let hant = ["呼叫圖", "檢視：隱藏縮圖", "檢視：顯示縮圖", "開啟資料夾…"];
+    for (said, at) in [
+        ("開啟呼叫圖", 0),
+        ("请打开呼叫图。", 0),
+        ("顯示縮圖", 2),
+        ("隐藏缩图", 1),
+        ("檢視：隱藏縮圖", 1),
+        ("打開資料夾", 3),
+    ] {
+        assert_eq!(said_as_shown(Lang::ZhHant, said, &hant), Some(at), "{said}");
+    }
+    assert_eq!(
+        said_as_shown(Lang::ZhHant, "關閉縮圖", &hant),
+        None,
+        "close never shows it"
+    );
+    assert_eq!(
+        said_as_shown(Lang::Zh, "打開調用圖", &zh),
+        Some(0),
+        "and for a reader of Simplified"
+    );
     let fr = [
         "Graphe d’appels",
         "Affichage : Masquer la minimap",

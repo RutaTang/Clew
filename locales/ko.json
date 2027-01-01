@@ -366,6 +366,7 @@
  "Checking…": "확인 중…",
  "Child debug session failed: {error}": "하위 디버그 세션 실패: {error}",
  "Chinese": "중국어",
+ "Traditional Chinese": "중국어(번체)",
  "Choose a .sln or .slnx File": ".sln 또는 .slnx 파일 선택",
  "Choose a JDK's Home Folder": "JDK 홈 폴더 선택",
  "Choose a Python Interpreter": "Python 인터프리터 선택",
