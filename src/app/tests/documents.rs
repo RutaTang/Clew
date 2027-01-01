@@ -540,7 +540,7 @@ fn go_to_definition_follows_a_documents_references() {
         let (line, col) = place_of(&app, needle, into);
         let (to, line) = app.way_in_document(0, line, col)?;
         let rel = to.strip_prefix(&root).unwrap();
-        Some((rel.to_str().unwrap().to_string(), line))
+        Some((clew_core::rel_string(rel), line))
     };
     let at = |file: &str, line| Some((file.to_string(), line));
     assert_eq!(goes("main.tex", "thm:main", 3), at("proofs.tex", Some(5)));
@@ -562,7 +562,7 @@ fn go_to_definition_follows_a_documents_references() {
         let (line, col) = place_of(&app, needle, into);
         let (to, line) = app.way_in_document(0, line, col)?;
         let rel = to.strip_prefix(&root).unwrap();
-        Some((rel.to_str().unwrap().to_string(), line))
+        Some((clew_core::rel_string(rel), line))
     };
     assert_eq!(goes("main.typ", "@main", 2), at("proofs.typ", Some(3)));
     assert_eq!(goes("main.typ", "@knuth84", 2), at("refs.bib", Some(1)));
@@ -1064,7 +1064,7 @@ fn a_part_of_a_document_is_compiled_as_the_whole() {
     let graph = &app.proj.import_graph;
     let of = |file: &str| -> Vec<String> {
         let mains = mains(graph, &root.join(file));
-        let rel = |path: &PathBuf| path.strip_prefix(&root).unwrap().display().to_string();
+        let rel = |path: &PathBuf| clew_core::rel_string(path.strip_prefix(&root).unwrap());
         mains.iter().map(rel).collect()
     };
     assert_eq!(of("parts/one.tex"), ["thesis.tex"]);

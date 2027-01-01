@@ -1089,44 +1089,61 @@ mod tests {
     fn a_users_toolchains_are_found_where_their_installers_put_them() {
         use std::ffi::OsString;
         use std::path::{Path, PathBuf};
+        // Absolute as this system spells it: `/home/me` has no drive on
+        // Windows and is not absolute there, so every folder under it was
+        // filtered out and the list came back empty.
+        #[cfg(windows)]
+        let home = Path::new("C:/Users/me");
+        #[cfg(not(windows))]
         let home = Path::new("/home/me");
         let none = |_: &str| None;
         assert_eq!(
             super::user_tool_dirs(Some(home), &none),
             [
-                "/home/me/.cargo/bin",
-                "/home/me/.elan/bin",
-                "/home/me/.local/bin",
-                "/home/me/go/bin",
-                "/home/me/.ghcup/bin",
-                "/home/me/.volta/bin",
-                "/home/me/.asdf/shims",
-                "/home/me/.local/share/mise/shims",
-                "/home/me/.nodenv/shims",
-                "/home/me/.local/share/fnm/aliases/default/bin",
-                "/home/me/Library/Application Support/fnm/aliases/default/bin",
-                "/home/me/.fnm/aliases/default/bin",
-                "/home/me/.bun/bin",
-                "/home/me/.deno/bin",
-                "/home/me/.blood/bin",
+                ".cargo/bin",
+                ".elan/bin",
+                ".local/bin",
+                "go/bin",
+                ".ghcup/bin",
+                ".volta/bin",
+                ".asdf/shims",
+                ".local/share/mise/shims",
+                ".nodenv/shims",
+                ".local/share/fnm/aliases/default/bin",
+                "Library/Application Support/fnm/aliases/default/bin",
+                ".fnm/aliases/default/bin",
+                ".bun/bin",
+                ".deno/bin",
+                ".blood/bin",
             ]
-            .map(PathBuf::from)
+            .map(|rel| home.join(rel))
         );
         let moved = |name: &str| match name {
-            "CARGO_HOME" => Some(OsString::from("/opt/cargo")),
+            "CARGO_HOME" => Some(OsString::from(if cfg!(windows) {
+                "C:/opt/cargo"
+            } else {
+                "/opt/cargo"
+            })),
             "ELAN_HOME" => Some(OsString::from("relative/elan")),
             _ => None,
         };
         let dirs = super::user_tool_dirs(Some(home), &moved);
-        assert_eq!(dirs[0], Path::new("/opt/cargo/bin"));
         assert_eq!(
-            dirs[1],
-            Path::new("/home/me/.elan/bin"),
-            "relative is ignored"
+            dirs[0],
+            Path::new(if cfg!(windows) {
+                "C:/opt/cargo/bin"
+            } else {
+                "/opt/cargo/bin"
+            })
         );
+        assert_eq!(dirs[1], home.join(".elan/bin"), "relative is ignored");
         assert_eq!(
             super::user_tool_dirs(None, &moved),
-            [PathBuf::from("/opt/cargo/bin")]
+            [PathBuf::from(if cfg!(windows) {
+                "C:/opt/cargo/bin"
+            } else {
+                "/opt/cargo/bin"
+            })]
         );
         // TeX Live's newest year, its programs for this machine; MacTeX's
         // own link before them.
@@ -1161,13 +1178,24 @@ mod tests {
             Some(nvm.join(".nvm/versions/node/v20.11.0/bin"))
         );
         assert_eq!(super::nvm_newest(Some(home), &none), None, "no nvm");
-        // After the user's own path, never before it.
+        // After the user's own path, never before it. (A path list is
+        // joined by `:` off Windows and `;` on it, and its entries are
+        // absolute as the system spells them.)
+        let (first, second) = if cfg!(windows) {
+            ("C:/tools/bin", "C:/Users/me/.cargo/bin")
+        } else {
+            ("/usr/bin", "/home/me/.cargo/bin")
+        };
+        let sep = if cfg!(windows) { ";" } else { ":" };
         let merged = super::merge_paths(
-            super::merge_paths(None, Some("/usr/bin".into())),
-            Some("/home/me/.cargo/bin:/usr/bin".into()),
+            super::merge_paths(None, Some(first.into())),
+            Some(format!("{second}{sep}{first}").into()),
         )
         .unwrap();
-        assert_eq!(merged, "/usr/bin:/home/me/.cargo/bin");
+        assert_eq!(
+            merged,
+            std::ffi::OsString::from(format!("{first}{sep}{second}"))
+        );
     }
 
     /// The login shell's `PATH` is read once the shell exits, though a job

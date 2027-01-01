@@ -25,12 +25,22 @@ pub fn area(r: f64) -> f64 {
 mod tests {
     use super::*;
 
-    #[test]
+#[test]
     fn adds() {
         assert_eq!(area(1.0), 3.0);
     }
 }
 ";
+
+/// A pytest node id's file part as `pytest_node` writes it: `/` between
+/// its parts and no Windows verbatim prefix (`\\?\`), which pytest cannot
+/// open once the separators are turned.
+fn node_file(file: &std::path::Path) -> String {
+    let text = file.to_string_lossy();
+    text.strip_prefix(r"\\?\")
+        .unwrap_or(&text)
+        .replace('\\', "/")
+}
 
 /// Run on a Rust file with no launch file builds the program it is compiled
 /// in with Cargo, the status line saying so and its tab named for it — not
@@ -231,7 +241,7 @@ fn run_test_runs_the_python_test_at_the_line() {
         node,
         format!(
             "{}::TestPrices::test_total",
-            root.join("tests/test_prices.py").display()
+            node_file(&root.join("tests/test_prices.py"))
         )
     );
     assert_eq!(name, "test_total");
@@ -434,7 +444,7 @@ async fn a_lean_files_main_runs_through_lake() {
     let said: Vec<&str> = session.output.iter().map(|(_, t)| t.as_str()).collect();
     assert!(
         said.iter()
-            .any(|t| t.contains(&format!("hi from {}", file.display()))),
+            .any(|t| t.contains(&format!("hi from {}", node_file(&file)))),
         "{said:?}"
     );
     assert!(said.iter().any(|t| t.contains("careful")), "{said:?}");
@@ -545,7 +555,7 @@ def test_add(a, b):
     else {
         panic!("{class:?}");
     };
-    assert_eq!(node, &format!("{}::TestCart", file.display()));
+    assert_eq!(node, &format!("{}::TestCart", node_file(&file)));
     assert_eq!((name.as_str(), *tested), ("TestCart", Tested::Group));
     assert_eq!(class.verdict(0).unwrap(), "Tests in TestCart passed");
     assert_eq!(class.verdict(1).unwrap(), "Some tests in TestCart failed");
@@ -558,18 +568,18 @@ def test_add(a, b):
     let RunPlan::Pytest { node, name, .. } = &whole else {
         panic!("{whole:?}");
     };
-    assert_eq!(node, &file.display().to_string());
+    assert_eq!(node, &node_file(&file));
     assert_eq!(name, "test_cart.py");
     // One case, alone; the whole test from its `def`.
     let RunPlan::Pytest { node, tested, .. } = at(17) else {
         panic!();
     };
-    assert_eq!(node, format!("{}::test_add[3-4]", file.display()));
+    assert_eq!(node, format!("{}::test_add[3-4]", node_file(&file)));
     assert_eq!(tested, Tested::One);
     let RunPlan::Pytest { node, .. } = at(19) else {
         panic!();
     };
-    assert_eq!(node, format!("{}::test_add", file.display()));
+    assert_eq!(node, format!("{}::test_add", node_file(&file)));
     // A project whose hook names cases its own way: the whole test.
     write(
         &root,
@@ -579,7 +589,7 @@ def test_add(a, b):
     let RunPlan::Pytest { node, name, .. } = at(17) else {
         panic!();
     };
-    assert_eq!(node, format!("{}::test_add", file.display()));
+    assert_eq!(node, format!("{}::test_add", node_file(&file)));
     assert_eq!(name, "test_add");
     assert_eq!(app.test_at(pane, 17), Some(crate::TestAt::One));
     // Run from the menu's line, the run is named for what it runs.
@@ -641,7 +651,7 @@ def test_plain(n):
     let RunPlan::Pytest { node, .. } = at(5) else {
         panic!();
     };
-    assert_eq!(node, format!("{}::test_boxed", file.display()));
+    assert_eq!(node, format!("{}::test_boxed", node_file(&file)));
     // The other test's case, alone.
     assert_eq!(
         app.test_at(pane, 13),
@@ -650,7 +660,7 @@ def test_plain(n):
     let RunPlan::Pytest { node, .. } = at(13) else {
         panic!();
     };
-    assert_eq!(node, format!("{}::test_plain[1]", file.display()));
+    assert_eq!(node, format!("{}::test_plain[1]", node_file(&file)));
     // The package's root ends the search: the conftest above it is not read.
     let fixtures = crate::app::runplan::conftest_fixtures(&file);
     assert_eq!(fixtures.names, ["box"]);

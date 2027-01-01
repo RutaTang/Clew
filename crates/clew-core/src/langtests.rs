@@ -3785,6 +3785,28 @@ mod tests {
     /// a file's every test a group, first.
     /// A file saved with a byte-order mark before its `namespace` line is
     /// still in that namespace: the test's full name has it.
+    /// A stand-in program `name` in `bin`, as the system names a program
+    /// it can run: `name.exe` on Windows, where a bare `name` is not one
+    /// of the names `PATHEXT` finds a program by and the lookup passed
+    /// the planted file by ("go wasn't found here"); `name` elsewhere,
+    /// made executable. Returns where it was planted.
+    fn planted(bin: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(bin).unwrap();
+        let path = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
+    /// Where [`planted`] put `name` in `bin`.
+    fn planted_at(bin: &Path, name: &str) -> PathBuf {
+        bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+
     #[test]
     fn a_csharp_namespace_after_a_byte_order_mark() {
         assert_eq!(
@@ -3947,14 +3969,7 @@ mod tests {
         for name in [
             "go", "dotnet", "dart", "flutter", "bundle", "mix", "rebar3", "mvn", "sbt",
         ] {
-            let path = bin.join(name);
-            std::fs::create_dir_all(&bin).unwrap();
-            std::fs::write(&path, "#!/bin/sh\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            planted(&bin, name);
         }
         let search = bin.as_os_str();
         let run = |lang: &str, file: &Path, line: usize| {
@@ -3992,14 +4007,20 @@ mod tests {
         );
 
         write("app/settings.gradle.kts", "");
-        write("app/gradlew", "#!/bin/sh\n");
+        // The wrapper as the system runs it: `gradlew.bat` on Windows.
+        let gradlew = if cfg!(windows) {
+            "app/gradlew.bat"
+        } else {
+            "app/gradlew"
+        };
+        write(gradlew, "#!/bin/sh\n");
         write("app/lib/build.gradle.kts", "");
         let kt = write(
             "app/lib/src/test/kotlin/com/acme/CartTest.kt",
             "package com.acme\n\nclass CartTest {\n    @Test\n    fun adds() {\n    }\n}\n",
         );
         let c = run("kotlin", &kt, 5);
-        assert_eq!(c.program, root.join("app/gradlew"));
+        assert_eq!(c.program, root.join(gradlew));
         assert_eq!(
             c.args,
             [
@@ -4041,7 +4062,7 @@ mod tests {
             "void main() {\n  test('adds', () {});\n}\n",
         );
         let c = run("dart", &dart, 2);
-        assert_eq!(c.program, bin.join("flutter"));
+        assert_eq!(c.program, planted_at(&bin, "flutter"));
         assert_eq!(c.args, ["test", "test/a_test.dart", "--plain-name", "adds"]);
 
         write("rb/Gemfile", "");
@@ -4095,13 +4116,7 @@ mod tests {
         // Scala's by sbt; Elixir's by mix in a Mix project, by elixir
         // outside one.
         for name in ["kotlinc", "gradle", "elixir"] {
-            let path = bin.join(name);
-            std::fs::write(&path, "#!/bin/sh\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            planted(&bin, name);
         }
         let main = |lang: &str, file: &Path| main_command(&root, file, lang, search).unwrap();
         let app = write(
@@ -4109,18 +4124,18 @@ mod tests {
             "fun main() {}\n",
         );
         let c = main("kotlin", &app);
-        assert_eq!(c.program, root.join("app/gradlew"));
+        assert_eq!(c.program, root.join(gradlew));
         assert_eq!(c.args.last().unwrap(), "run");
         let script = write("tools/build.main.kts", "println(1)\n");
         let c = main("kotlin", &script);
         assert_eq!(
             (c.program, c.args[0].as_str()),
-            (bin.join("kotlinc"), "-script")
+            (planted_at(&bin, "kotlinc"), "-script")
         );
         let c = main("scala", &scala);
         assert_eq!(
             (c.program, c.args.clone()),
-            (bin.join("sbt"), vec!["run".to_string()])
+            (planted_at(&bin, "sbt"), vec!["run".to_string()])
         );
         let seed = write("ex/priv/seed.exs", "IO.puts(1)\n");
         let c = main("elixir", &seed);
@@ -4132,7 +4147,7 @@ mod tests {
             )
         );
         let loose = write("loose/hello.exs", "IO.puts(1)\n");
-        assert_eq!(main("elixir", &loose).program, bin.join("elixir"));
+        assert_eq!(main("elixir", &loose).program, planted_at(&bin, "elixir"));
 
         // What the reader gives a program goes where its tool takes a
         // program's arguments: in Gradle's `--args`, in sbt's own command,
@@ -4431,12 +4446,7 @@ mod tests {
             "dotnet",
             "cabal",
         ] {
-            let path = write(&format!("bin/{name}"), "#!/bin/sh\n");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            planted(&bin, name);
         }
         let search = bin.as_os_str();
         let choices = clew_protocol::LanguageChoices::default();
@@ -4512,7 +4522,7 @@ mod tests {
         );
         let d = debug("ruby", &spec, 2);
         assert_eq!((d.adapter, &d.start), ("ruby", &DebugStart::RubyCommand));
-        assert_eq!(d.program, bin.join("bundle"));
+        assert_eq!(d.program, planted_at(&bin, "bundle"));
         assert_eq!(d.args, ["exec", "rspec", "spec/cart_spec.rb:2"]);
         // Ruby's command runs under rdbg as it is: the reader's after it.
         let mut given = d.clone();
@@ -4540,7 +4550,7 @@ mod tests {
         assert_eq!(
             d.start,
             DebugStart::DartTests {
-                flutter: Some(bin.join("flutter"))
+                flutter: Some(planted_at(&bin, "flutter"))
             }
         );
 
@@ -4575,7 +4585,7 @@ mod tests {
             .iter()
             .map(|w| w.as_str().unwrap())
             .collect();
-        assert_eq!(command[0], bin.join("gradle").to_string_lossy());
+        assert_eq!(command[0], planted_at(&bin, "gradle").to_string_lossy());
         assert_eq!(
             command[1..],
             d.args.iter().map(String::as_str).collect::<Vec<_>>()
@@ -4718,7 +4728,7 @@ mod tests {
         assert_eq!((d.adapter, &d.start), ("csharp", &DebugStart::DotnetTests));
         assert_eq!(
             d.launch["command"][0],
-            bin.join("dotnet").to_string_lossy().as_ref()
+            planted_at(&bin, "dotnet").to_string_lossy().as_ref()
         );
         assert_eq!(d.launch["command"][1], "test");
 
@@ -5577,12 +5587,7 @@ mod tests {
             "dotnet",
             "zig",
         ] {
-            let path = write(&format!("bin/{name}"), "#!/bin/sh\n");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            planted(&bin, name);
         }
         let search = bin.as_os_str();
         let debug = |lang: &str, file: &Path| {
@@ -5604,7 +5609,7 @@ mod tests {
         let d = debug("kotlin", &kt);
         assert_eq!(d.adapter, "java");
         let words = command(&d);
-        assert_eq!(words[0], bin.join("gradle").to_string_lossy());
+        assert_eq!(words[0], planted_at(&bin, "gradle").to_string_lossy());
         assert!(words.contains(&"run".to_string()) && words.contains(&"--init-script".to_string()));
 
         let kts = write("scripts/hello.main.kts", "println(1)\n");

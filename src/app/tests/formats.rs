@@ -122,9 +122,19 @@ impl<T: PartialEq + Debug> Store<'_, T> {
     /// What Clew keeps is what the newest sample holds, every sample is
     /// read, and a later Clew's file is left as it is.
     fn is_kept(&self) -> &Self {
+        self.is_kept_spelled(|value| value)
+    }
+
+    /// [`Store::is_kept`], for a store whose kept text spells a place as
+    /// this system spells it where the sample spells it as the system it
+    /// was left on did — a trust record's root is `C:\p\shop` on Windows
+    /// for the sample's `/p/shop`, the same place in the only spelling
+    /// that names it here. `spelled` writes what was kept as the sample
+    /// writes it, for the comparison alone; the file is not touched.
+    fn is_kept_spelled(&self, spelled: impl Fn(Value) -> Value) -> &Self {
         let name = self.at.file_name().unwrap().to_string_lossy();
         (self.keep)(&self.holds);
-        let now = self.value_of(&self.text());
+        let now = spelled(self.value_of(&self.text()));
         assert!(
             now == self.newest(),
             "{name} is no longer kept as its newest sample has it: see the top of \
@@ -201,6 +211,36 @@ fn objects(value: &Value, at: String, places: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+/// `value` with every string — a field's value or a table's key — that is
+/// `keyed` written `sample` instead: a place as the sample spells it, for
+/// the one store whose kept text names a root this system spells its own
+/// way (see `what_the_user_allowed`).
+fn spelled_as_sample(value: Value, keyed: &str, sample: &str) -> Value {
+    match value {
+        Value::String(text) if text == keyed => Value::String(sample.to_string()),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| spelled_as_sample(item, keyed, sample))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, field)| {
+                    let name = if name == keyed {
+                        sample.to_string()
+                    } else {
+                        name
+                    };
+                    (name, spelled_as_sample(field, keyed, sample))
+                })
+                .collect(),
+        ),
+        other => other,
     }
 }
 
@@ -522,8 +562,13 @@ fn the_walkthroughs() {
 fn the_explanations() {
     let store = TempDir::new("format-explain");
     let root = Path::new("/p/shop");
+    // The sample spells the file `/p/shop/src/cart.rs`; joined onto the
+    // root it would be written `/p/shop\src/cart.rs` on Windows, a
+    // different text for the same place. Written whole, it is kept as the
+    // sample has it on every system.
+    let cart = PathBuf::from("/p/shop/src/cart.rs");
     let node = |name: &str| Node::Function {
-        file: root.join("src/cart.rs"),
+        file: cart.clone(),
         name: name.into(),
         ordinal: 1,
     };
@@ -550,10 +595,10 @@ fn the_explanations() {
         language: Some("French".into()),
         ..cached("Adds up the cart.")
     };
-    let file = Node::File(root.join("src/cart.rs"));
-    let folder = Node::Folder(root.join("src"));
+    let file = Node::File(cart.clone());
+    let folder = Node::Folder(PathBuf::from("/p/shop/src"));
     let kinds = Node::Type {
-        file: root.join("src/cart.rs"),
+        file: cart.clone(),
         name: "Cart".into(),
         ordinal: 0,
     };
@@ -612,8 +657,11 @@ fn the_search_index() {
         model: service.model.clone(),
         base_url: service.base_url.clone(),
         entries: vec![
-            entry(Node::File(root.join("src/cart.rs")), [0.5, -0.25, 1.0]),
-            entry(Node::Folder(root.join("src")), [0.1, 0.0, -1.0]),
+            entry(
+                Node::File(PathBuf::from("/p/shop/src/cart.rs")),
+                [0.5, -0.25, 1.0],
+            ),
+            entry(Node::Folder(PathBuf::from("/p/shop/src")), [0.1, 0.0, -1.0]),
         ],
     };
     Store {
@@ -733,18 +781,25 @@ fn what_the_user_allowed() {
     };
     let mut allowed = Trust::default();
     allow(&mut allowed);
+    // The sample's root as this system keys it (`C:\p\shop` on Windows,
+    // where a rooted path without a drive names no place until the drive
+    // it is on is said), and back: what is compared is the record, not
+    // the spelling one system gives its root.
+    let keyed = clew_core::derived::project_key(None, root);
+    let as_sample = |value: Value| spelled_as_sample(value, &keyed, "/p/shop");
+    let holds = as_sample(serde_json::to_value(&allowed).unwrap());
     Store {
         at: data.join("trust.toml"),
         number: "format",
         samples: samples!["trust.1.toml"],
-        holds: serde_json::to_value(&allowed).unwrap(),
+        holds,
         read: &|| {
             let trust = Trust::load_checked().ok()?;
-            Some(serde_json::to_value(&trust).unwrap())
+            Some(as_sample(serde_json::to_value(&trust).unwrap()))
         },
         keep: &|_| drop(Trust::default().update(allow)),
     }
-    .is_kept()
+    .is_kept_spelled(as_sample)
     .keeps_what_a_later_clew_added(1, || {
         let more = |trust: &mut Trust| trust.trust_root(None, Path::new("/p/other"));
         Trust::default().update(more).unwrap();
@@ -1091,7 +1146,25 @@ fn the_settings() {
         allow: Vec::new(),
         timeout: mcp::config::DEFAULT_TIMEOUT,
     };
+    // The sample's `cwd` is `/p/shop`: an absolute path on the system it was
+    // left on, and on Windows a rooted path with no drive, which names no
+    // place there — refused, as a relative one is, rather than run in
+    // whatever folder the drive happens to be at.
+    #[cfg(windows)]
+    assert_eq!(
+        mcp::config::load(),
+        (
+            vec![docs],
+            vec![
+                "MCP server `files`: `cwd` must be an absolute path (or start with `~/`)"
+                    .to_string()
+            ]
+        )
+    );
+    #[cfg(not(windows))]
     assert_eq!(mcp::config::load(), (vec![docs, files], Vec::new()));
+    #[cfg(windows)]
+    let _ = files;
     let client = mcp::config::oauth_client("docs").unwrap();
     assert_eq!(client.client_id, "clew");
     assert_eq!(client.client_secret.as_deref(), Some("s-1"));

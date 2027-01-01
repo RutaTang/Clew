@@ -2161,7 +2161,6 @@ mod tests {
 
     /// A fresh, empty directory for the calling test (emptied again when
     /// asked for twice), removed when the test ends.
-    #[cfg(unix)]
     fn temp(name: &str) -> PathBuf {
         let dir = crate::app::tests::test_dir(&format!("server-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2743,7 +2742,6 @@ exit 3
         child.wait_with_output().unwrap()
     }
 
-    #[cfg(unix)]
     fn set_mtime_days_ago(path: &Path, days: u64) {
         let when = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
         clew_core::statefile::set_modified(path, when).unwrap();

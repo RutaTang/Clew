@@ -1,0 +1,28 @@
+# clew patch: the release's manifest, cut down to what a build needs.
+[package]
+edition = "2021"
+name = "tree-sitter-scss"
+version = "1.0.0"
+authors = ["Amaan Qureshi <amaanq12@gmail.com>"]
+build = "build.rs"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "SCSS grammar for tree-sitter"
+readme = false
+keywords = ["incremental", "parsing", "tree-sitter", "scss"]
+categories = ["parser-implementations", "parsing", "text-editors"]
+license = "MIT"
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-scss"
+
+[lib]
+name = "tree_sitter_scss"
+path = "src/lib.rs"
+
+[dependencies]
+tree-sitter = ">=0.21.0"
+
+[build-dependencies]
+cc = "1.2"

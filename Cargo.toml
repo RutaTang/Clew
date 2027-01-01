@@ -180,3 +180,6 @@ tree-sitter-lean4 = { path = "vendor/tree-sitter-lean4" }
 # The YAML grammar, which aborted the process on a file nested 254 deep and
 # read none past its 32,767th line (vendor/README.md).
 tree-sitter-yaml = { path = "vendor/tree-sitter-yaml" }
+# The SCSS grammar, whose build script passed a GCC warning flag to MSVC
+# unconditionally and so did not build for Windows (vendor/README.md).
+tree-sitter-scss = { path = "vendor/tree-sitter-scss" }

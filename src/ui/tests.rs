@@ -17628,15 +17628,17 @@ fn the_files_filter_lights_its_edge_while_it_has_the_keyboard() {
 /// year when it is not this one.
 #[test]
 fn a_commit_day_reads_as_month_and_day() {
+    // Noon UTC throughout, so the day named is the day in every time zone
+    // a runner sits in (midnight UTC is the day before in the Americas).
     let now = 1_793_793_600; // 2026-11-04T12:00Z
     assert_eq!(super::short_date(now, now), "Nov\u{a0}4");
-    assert_eq!(super::short_date(1_767_225_600, now), "Jan\u{a0}1"); // 2026-01-01
+    assert_eq!(super::short_date(1_767_268_800, now), "Jan\u{a0}1"); // 2026-01-01
     assert_eq!(
-        super::short_date(1_709_251_199, now),
+        super::short_date(1_709_208_000, now),
         "Feb\u{a0}29,\u{a0}2024"
     );
     assert_eq!(
-        super::short_date(946_598_400, now),
+        super::short_date(946_641_600, now),
         "Dec\u{a0}31,\u{a0}1999"
     );
 }
@@ -17683,9 +17685,9 @@ fn the_raised_note_says_when_its_function_changed() {
         vec![
             blame(1_793_793_600, false),
             blame(1, false),
-            blame(946_598_400, false),
-            blame(1_709_251_199, false),
-            blame(946_598_400, false),
+            blame(946_641_600, false),
+            blame(1_709_208_000, false),
+            blame(946_641_600, false),
         ],
     );
     assert!(shows(&mut sim_of(&app), "Feb\u{a0}29,\u{a0}2024"));
@@ -17696,9 +17698,9 @@ fn the_raised_note_says_when_its_function_changed() {
         vec![
             blame(1_793_793_600, false),
             blame(1, false),
-            blame(946_598_400, true),
-            blame(1_709_251_199, false),
-            blame(946_598_400, false),
+            blame(946_641_600, true),
+            blame(1_709_208_000, false),
+            blame(946_641_600, false),
         ],
     );
     assert!(shows(&mut sim_of(&app), "Feb\u{a0}29,\u{a0}2024"));
@@ -17708,9 +17710,9 @@ fn the_raised_note_says_when_its_function_changed() {
         vec![
             blame(1_793_793_600, false),
             blame(1, false),
-            blame(946_598_400, true),
-            blame(1_709_251_199, true),
-            blame(946_598_400, true),
+            blame(946_641_600, true),
+            blame(1_709_208_000, true),
+            blame(946_641_600, true),
         ],
     );
     assert!(shows(&mut sim_of(&app), "Uncommitted"));

@@ -2893,8 +2893,11 @@ mod tests {
             std::fs::write(dir.join("src/lib.rs"), lib).unwrap();
             format!(
                 r#"{{"id":"registry+https://github.com/rust-lang/crates.io-index#{name}@1.0.0","name":"{name}","version":"1.0.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"{}","targets":[{{"kind":["lib"],"src_path":"{}"}}]}}"#,
-                dir.join("Cargo.toml").display(),
-                dir.join("src/lib.rs").display()
+                // Written as JSON strings: a Windows path's `\`s are
+                // escapes in JSON, and the metadata as cargo writes it
+                // has them escaped — unescaped, it did not parse at all.
+                serde_json::to_string(&dir.join("Cargo.toml").to_string_lossy()).unwrap(),
+                serde_json::to_string(&dir.join("src/lib.rs").to_string_lossy()).unwrap()
             )
         };
         let good = package("good", "pub const V: &str = env!(\"CARGO_PKG_VERSION\");");

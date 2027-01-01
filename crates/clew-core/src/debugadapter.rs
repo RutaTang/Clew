@@ -712,8 +712,26 @@ fn python_for(
         .or_else(|| langenv::find_python_interpreter(root))
         .or_else(|| {
             let path = path?;
-            store::find_in_unresolved(path, "python3")
-                .or_else(|| store::find_in_unresolved(path, "python"))
+            // On Windows `python` is the installed interpreter's name and
+            // `python3` is usually the Microsoft Store's stand-in — an
+            // app-execution alias in `WindowsApps` that only offers to
+            // install Python and exits. Chosen first, a launch file's
+            // program never started and nothing said why. The stand-in
+            // is passed over wherever it is found; a real `python3`
+            // install is still taken.
+            let names: &[&str] = if cfg!(windows) {
+                &["python", "python3"]
+            } else {
+                &["python3", "python"]
+            };
+            names
+                .iter()
+                .filter_map(|name| store::find_in_unresolved(path, name))
+                .find(|found| {
+                    !found
+                        .components()
+                        .any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+                })
         })
 }
 
@@ -3041,6 +3059,8 @@ mod tests {
 
     /// [`super::python_with`] as though clew's own debugpy were not
     /// downloaded: the developer's data directory decides nothing here.
+    /// Only the Unix tests below call it (their Pythons are shell scripts).
+    #[cfg(unix)]
     fn python_with(
         python: &Path,
         program: &str,
@@ -3075,10 +3095,20 @@ mod tests {
         let plain = dir.path().join("plain.py");
         std::fs::write(&plain, "import os\n").unwrap();
         assert!(!lists_its_packages(&plain));
-        assert!(is_script_env(Path::new(
-            "/home/u/.cache/uv/environments-v2/tool-6e053ea93277214d/bin/python3"
-        )));
-        assert!(!is_script_env(Path::new("/usr/bin/python3")));
+        // An absolute path is spelled with a drive on Windows; a rooted
+        // path without one is not absolute there, and is refused alike.
+        #[cfg(windows)]
+        let (script_python, plain_python) = (
+            "C:/Users/u/.cache/uv/environments-v2/tool-6e053ea93277214d/Scripts/python.exe",
+            "C:/Python312/python.exe",
+        );
+        #[cfg(not(windows))]
+        let (script_python, plain_python) = (
+            "/home/u/.cache/uv/environments-v2/tool-6e053ea93277214d/bin/python3",
+            "/usr/bin/python3",
+        );
+        assert!(is_script_env(Path::new(script_python)));
+        assert!(!is_script_env(Path::new(plain_python)));
         assert!(!is_script_env(Path::new("environments-v2/x/bin/python3")));
         let install = AdapterInstall::ScriptEnv {
             uv: PathBuf::from("/u/bin/uv"),
@@ -3160,7 +3190,10 @@ mod tests {
     #[test]
     fn a_rust_program_is_debugged_with_rusts_type_summaries_and_its_panic() {
         let dir = TempDir::new("rust-lldb-setup");
-        let etc = dir.path().join("lib/rustlib/etc");
+        // Joined part by part, so the expected commands below spell the path
+        // with the system's separator throughout, as `rust_setup` writes it:
+        // `join("lib/rustlib/etc")` kept its `/`s inside a Windows path.
+        let etc = dir.path().join("lib").join("rustlib").join("etc");
         std::fs::create_dir_all(&etc).unwrap();
         std::fs::write(etc.join("lldb_lookup.py"), "").unwrap();
         std::fs::write(etc.join("lldb_commands"), "").unwrap();
@@ -4005,6 +4038,8 @@ mod tests {
     /// pytest goes in by pip, `--user` only outside any environment (a conda
     /// one included); by uv where the environment has no pip; and not at all
     /// into a system Python its distribution manages, which says why first.
+    /// The uv it finds is a shell script standing in for one, so Unix only.
+    #[cfg(unix)]
     #[test]
     fn pytest_is_installed_the_way_the_environment_takes_it() {
         let dir = TempDir::new("dap-pytest-via");

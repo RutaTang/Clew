@@ -146,7 +146,16 @@ impl Watcher {
     /// names a whole path.
     fn read(watcher: &Value, root: &Path) -> Option<Self> {
         let (base, pattern) = match watcher.get("globPattern")? {
-            Value::String(pattern) if Path::new(pattern).is_absolute() => (None, pattern.as_str()),
+            // A pattern is written as LSP writes paths, with `/`: one
+            // beginning `/` names a whole path on every system. Asked of
+            // the system, `/etc/tool/config.toml` is not absolute on
+            // Windows (no drive) and was read as relative to the project,
+            // so the file it names was never told of.
+            Value::String(pattern)
+                if Path::new(pattern).is_absolute() || pattern.starts_with('/') =>
+            {
+                (None, pattern.as_str())
+            }
             Value::String(pattern) => (Some(root.to_path_buf()), pattern.as_str()),
             relative => {
                 // The folder as a URI, or as the workspace folder it is.

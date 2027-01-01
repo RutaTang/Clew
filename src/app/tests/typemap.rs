@@ -420,7 +420,7 @@ fn explain_all_is_asked_about_each_type_and_what_it_uses() {
             (
                 format!(
                     "{}:{}",
-                    used.key.0.strip_prefix(&root).unwrap().display(),
+                    clew_core::rel_string(used.key.0.strip_prefix(&root).unwrap()),
                     used.key.1
                 ),
                 used.kind.as_str(),

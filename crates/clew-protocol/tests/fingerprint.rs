@@ -161,14 +161,25 @@ fn every_file_the_fingerprint_reads_is_watched_in_the_checkout_it_was_given() {
 /// that produced this test compiled its own last.
 fn compiled_build_script() -> PathBuf {
     let exe = std::env::current_exe().expect("the test binary's path");
-    let build = exe
+    let profile = exe
         .parent()
         .and_then(Path::parent)
-        .expect("the test binary runs from <target>/<profile>/deps")
-        .join("build");
+        .expect("the test binary runs from <target>/<profile>/deps");
+    // Build scripts are compiled for the host, so with an explicit
+    // `--target` (as CI now passes on every desktop entry) they are not
+    // beside this binary: it runs from
+    // `<target>/<triple>/<profile>/deps` and they are under
+    // `<target>/<profile>/build`. Both places are looked in, and the
+    // newest script of either is the one this build compiled.
+    let mut builds = vec![profile.join("build")];
+    if let Some(target) = profile.parent().and_then(Path::parent) {
+        builds.push(target.join(profile.file_name().unwrap()).join("build"));
+    }
     let name = format!("build-script-build{}", std::env::consts::EXE_SUFFIX);
-    std::fs::read_dir(&build)
-        .unwrap_or_else(|e| panic!("{}: {e}", build.display()))
+    builds
+        .iter()
+        .filter_map(|build| std::fs::read_dir(build).ok())
+        .flatten()
         .flatten()
         .filter(|entry| {
             entry
@@ -183,7 +194,11 @@ fn compiled_build_script() -> PathBuf {
         .unwrap_or_else(|| {
             panic!(
                 "no compiled clew-protocol build script under {}",
-                build.display()
+                builds
+                    .iter()
+                    .map(|build| build.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" or ")
             )
         })
 }

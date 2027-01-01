@@ -466,10 +466,10 @@ mod tests {
         let site = tmp.join("site-packages");
         std::fs::create_dir_all(site.join("requests")).unwrap();
         let ahead = SystemTime::now() + std::time::Duration::from_secs(3600);
-        std::fs::File::open(&site)
-            .unwrap()
-            .set_modified(ahead)
-            .unwrap();
+        // Through the helper that opens a folder as Windows requires —
+        // write-attributes access with backup semantics; a read-only
+        // handle there cannot set a directory's time (access denied).
+        crate::statefile::set_modified(&site, ahead).unwrap();
         let mut watch = FolderWatch::over(vec![site.clone()]);
         assert_eq!(watch.dirs[0].stamp, modified(&site));
         assert!(watch.dirs[0].stamp.is_some());

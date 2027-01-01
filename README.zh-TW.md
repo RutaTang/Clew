@@ -17,6 +17,7 @@ Clew 則是讓你理解程式碼的整合理解環境（Integrated Understanding
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.dark.svg"><img alt="下載 macOS 版" src="assets/readme/download-macos.svg" height="48"></picture></a>
 
+也有 [Windows（x86_64 與 ARM64）與 Linux 版](https://github.com/RutaTang/Clew/releases/latest)——在 Windows 上解壓縮後執行 `clew.exe`；此版本尚未簽章，首次執行時 SmartScreen 會提出警告。
 
 <br />
 

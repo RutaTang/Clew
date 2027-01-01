@@ -5,3 +5,16 @@
 # AVX-512 would crash on one without. Off, it targets the common baseline
 # (AVX2 on x86-64; any Apple Silicon), as other whisper.cpp apps ship.
 GGML_NATIVE = "OFF"
+
+# Building for Windows on ARM64 (aarch64-pc-windows-msvc) needs more, set in
+# the environment rather than here because it applies to that target alone:
+# whisper.cpp's ggml refuses MSVC on ARM ("MSVC is not supported for ARM, use
+# clang"), and the Visual Studio CMake generator ignores CMAKE_C_COMPILER, so
+# whisper.cpp is compiled with clang-cl under Ninja:
+#   CMAKE_GENERATOR=Ninja CMAKE_C_COMPILER=clang-cl
+#   CMAKE_CXX_COMPILER=clang-cl CMAKE_CXX_FLAGS=/EHsc
+# (whisper-rs-sys passes CMAKE_* variables through as CMake defines; /EHsc is
+# explicit because clang-cl compiles C++ with exceptions disabled by default
+# and ggml's C++ uses try/catch.) ring likewise needs clang on PATH there,
+# and whisper-rs-sys's bindgen needs libclang on either Windows architecture.
+# CI and the release workflow set all of this for their ARM64 entries.

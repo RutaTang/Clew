@@ -595,7 +595,9 @@ mod tests {
     use super::*;
 
     /// A loopback HTTP server answering `GET <path>` with the body `files`
-    /// gives for it, until it is dropped with the test. Its base URL.
+    /// gives for it, until it is dropped with the test. Its base URL. Only
+    /// the Unix fake-installer tests below call it.
+    #[cfg(unix)]
     fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());

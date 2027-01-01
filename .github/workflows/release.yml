@@ -11,13 +11,18 @@ name: Release
 #   - the macOS app: signed with a Developer ID, notarized (so it launches on
 #     other Macs with no Gatekeeper prompt), packed into a drag-to-Applications
 #     DMG. It is built AFTER the servers, because it embeds their digests.
-#   - the same app for Linux (x86_64, a .tar.gz): `clew` and the `clew-server`
-#     it opens local projects with, side by side, with the license notices of
-#     both and a `.sha256` sidecar. Built after the servers too, for the same
-#     digests. (Windows is not released for now: see the `desktop` job.)
+#   - the same app for Linux (x86_64, a .tar.gz) and for Windows (x86_64 and
+#     ARM64, a .zip each, built natively on a runner of each architecture):
+#     `clew`, the `clew-server` it opens local projects with and `clew-speak`,
+#     side by side — on Windows with the voice's DLLs beside them — with the
+#     license notices of all three and a `.sha256` sidecar. Built after the
+#     servers too, for the same digests. The Windows zips are not code-signed,
+#     so SmartScreen warns on first run; clew does not update itself there
+#     (its update notice opens the release page), as on Linux.
 #
 # Order: preflight (versions agree; fmt, clippy, rustdoc and the FULL test
-# suite pass, on macOS and Linux) → server builds → app builds → publish.
+# suite pass, on macOS, Linux and Windows) → server builds → app builds →
+# publish.
 #
 # Server digests embedded into the app — CLEW_SERVER_DIGESTS:
 #   The app job downloads the server jobs' artifacts, checks each binary against
@@ -185,9 +190,11 @@ jobs:
       - name: Test (server + core + protocol)
         run: scripts/hermetic-test.sh -p clew-server -p clew-core -p clew-protocol --locked
 
-  # The client on Linux, as CI's `desktop` job runs it, for a tag on a commit
-  # CI never passed: the window, voice and every tool are shipped there too.
-  # (Windows comes back with the `desktop` job's entry; see there.)
+  # The client on Linux and Windows, as CI's `desktop` job runs it, for a tag
+  # on a commit CI never passed: the window, voice and every tool are shipped
+  # there too. As in CI, every entry names its target triple and builds for
+  # it explicitly, so the ARM64 entry cannot quietly produce x86_64 binaries
+  # under emulation (see ci.yml's `desktop`).
   preflight-desktop:
     name: Preflight · app tests on ${{ matrix.os }}
     runs-on: ${{ matrix.runner }}
@@ -200,7 +207,16 @@ jobs:
         include:
           - os: Linux
             runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
             packages: -p clew -p clew-voice -p clew-speak
+          - os: Windows (x86_64)
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            packages: --workspace
+          - os: Windows (ARM64)
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            packages: --workspace
     defaults:
       run:
         shell: bash
@@ -212,13 +228,15 @@ jobs:
         uses: dtolnay/rust-toolchain@46817827a5bfabe028bf34e1cce71fd40e2ff697 # 1.95.0
         with:
           components: clippy
+          targets: ${{ matrix.target }}
       - name: Toolchain pins agree
         env:
           INSTALLED: ${{ steps.toolchain.outputs.name }}
         run: scripts/check-toolchain.sh "$INSTALLED"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          key: desktop
+          # One cache per target, as in CI's `desktop`.
+          key: desktop-${{ matrix.target }}
       # rust-cache empties target/'s other folders, the downloaded
       # sherpa-onnx libraries among them (see the script).
       - name: Forget emptied downloads
@@ -232,20 +250,71 @@ jobs:
       - name: Install fonts
         if: runner.os == 'Linux'
         run: sudo apt-get install -y fonts-dejavu-core fonts-noto-cjk
+      # ring assembles its ARM64 code with clang on Windows, and
+      # whisper-rs-sys's bindgen needs libclang on either architecture (see
+      # ci.yml's `desktop`): the runner images carry LLVM, so put it on PATH.
+      - name: LLVM on PATH (Windows)
+        if: runner.os == 'Windows'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [[ -d '/c/Program Files/LLVM/bin' ]]; then
+            echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+            export PATH="/c/Program Files/LLVM/bin:$PATH"
+          fi
+          clang --version | head -1
+          # No PDBs for the dev-profile build/clippy/test that follow: the
+          # workspace's test binaries carry gigabytes of them, more than
+          # the ARM64 runner's disk holds beside the build itself, and
+          # the failure summaries do not read backtraces.
+          echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
+          if [[ "$TARGET" == aarch64-pc-windows-msvc ]]; then
+            # whisper.cpp's ggml refuses MSVC on ARM ("MSVC is not supported
+            # for ARM, use clang"), and the Visual Studio CMake generator
+            # ignores CMAKE_C_COMPILER, so the ARM64 build compiles
+            # whisper.cpp with clang-cl under Ninja instead.
+            # whisper-rs-sys passes CMAKE_* variables through as CMake
+            # defines. /EHsc is explicit because clang-cl, unlike the
+            # Visual Studio generator's defaults, compiles C++ with
+            # exceptions disabled, and ggml's C++ uses try/catch.
+            {
+              echo 'CMAKE_GENERATOR=Ninja'
+              echo 'CMAKE_C_COMPILER=clang-cl'
+              echo 'CMAKE_CXX_COMPILER=clang-cl'
+              echo 'CMAKE_CXX_FLAGS=/EHsc'
+            } >> "$GITHUB_ENV"
+            # Ninja is on PATH in some runner images and bundled with
+            # Visual Studio's CMake in others; find either.
+            if ! command -v ninja >/dev/null; then
+              for d in '/c/Program Files/Microsoft Visual Studio/'*/*/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja \
+                       '/c/Program Files (x86)/Microsoft Visual Studio/'*/*/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja; do
+                if [[ -x "$d/ninja.exe" ]]; then
+                  echo "$(cygpath -w "$d")" >> "$GITHUB_PATH"
+                  "$d/ninja.exe" --version
+                  break
+                fi
+              done
+            else
+              ninja --version
+            fi
+          fi
       - name: Clippy (deny warnings)
         env:
           PACKAGES: ${{ matrix.packages }}
-        run: cargo clippy $PACKAGES --all-targets --locked -- -D warnings
+          TARGET: ${{ matrix.target }}
+        run: cargo clippy $PACKAGES --all-targets --locked --target "$TARGET" -- -D warnings
       - name: Test (Linux, hermetic)
         if: runner.os == 'Linux'
         env:
           PACKAGES: ${{ matrix.packages }}
-        run: scripts/hermetic-test.sh $PACKAGES --locked
+          TARGET: ${{ matrix.target }}
+        run: scripts/hermetic-test.sh $PACKAGES --locked --target "$TARGET"
       - name: Test (Windows)
         if: runner.os == 'Windows'
         env:
           PACKAGES: ${{ matrix.packages }}
-        run: cargo test $PACKAGES --locked --no-fail-fast
+          TARGET: ${{ matrix.target }}
+        run: cargo test $PACKAGES --locked --no-fail-fast --target "$TARGET"
 
   # Headless clew-server for the Linux remotes the client can auto-deploy to.
   # Static musl, so one binary per arch runs on any Linux. Remote macOS is not
@@ -633,7 +702,7 @@ jobs:
   # the script is a Unix shell script, and the dependency graph of a target
   # does not depend on the machine that reads it.
   desktop-notices:
-    name: App notices · Linux
+    name: App notices · desktop
     needs: [preflight]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -653,7 +722,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p notices
-          for pair in linux-x86_64:x86_64-unknown-linux-gnu; do
+          for pair in linux-x86_64:x86_64-unknown-linux-gnu \
+                      windows-x86_64:x86_64-pc-windows-msvc \
+                      windows-arm64:aarch64-pc-windows-msvc; do
             slug="${pair%%:*}"; target="${pair#*:}"
             cargo fetch --locked --target "$target"
             scripts/third-party-notices.sh "notices/$slug.THIRD-PARTY-NOTICES.txt" --target "$target" clew clew-server clew-speak
@@ -664,23 +735,19 @@ jobs:
           path: notices/
           if-no-files-found: error
 
-  # The app for Linux: `clew`, `clew-server` and `clew-speak` built for release,
-  # with this release's server digests embedded exactly as in the macOS app,
-  # packed with their notices. Not signed: clew does not update itself on
-  # these systems (its update notice opens the release page), and nothing in
-  # the archive asks for more than the user who unpacks it. The Linux build
-  # links the system's C library and ALSA's (libasound2); the window finds
-  # X11 or Wayland when it starts.
-  #
-  # Windows is not released for now. Its packaging below is kept; to ship it
-  # again, add back this matrix entry, `preflight-desktop`'s Windows entry
-  # (`os: Windows`, `runner: windows-latest`, `packages: --workspace`), the
-  # `windows-x86_64:x86_64-pc-windows-msvc` pair to `desktop-notices`, and
-  # `Clew-*-windows-x86_64.zip` to the assets `publish` requires:
-  #
-  #       - os: Windows
-  #         runner: windows-latest
-  #         slug: windows-x86_64
+  # The app for Linux and Windows: `clew`, `clew-server` and `clew-speak`
+  # built for release, with this release's server digests embedded exactly as
+  # in the macOS app, packed with their notices. Not signed: clew does not
+  # update itself on these systems (its update notice opens the release
+  # page), and nothing in the archive asks for more than the user who
+  # unpacks it — on Windows that means SmartScreen warns on first run. The
+  # Linux build links the system's C library and ALSA's (libasound2); the
+  # window finds X11 or Wayland when it starts. Each Windows architecture is
+  # built natively on a runner of that architecture (`windows-11-arm` for
+  # ARM64) and for its named target explicitly, and the packaging step
+  # checks every shipped PE file's machine type against the entry's, so a
+  # zip named for one architecture cannot hold the other's binaries — which
+  # running them would not catch on ARM64, where x86_64 runs under emulation.
   desktop:
     name: App · ${{ matrix.os }}
     needs: [preflight, server, desktop-notices]
@@ -695,6 +762,21 @@ jobs:
           - os: Linux
             runner: ubuntu-latest
             slug: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            machine: ""
+          - os: Windows (x86_64)
+            runner: windows-latest
+            slug: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            # The PE machine type (IMAGE_FILE_MACHINE_AMD64), as the two
+            # bytes sit in the file, for the packaging check below.
+            machine: "6486"
+          - os: Windows (ARM64)
+            runner: windows-11-arm
+            slug: windows-arm64
+            target: aarch64-pc-windows-msvc
+            # IMAGE_FILE_MACHINE_ARM64, likewise.
+            machine: "64aa"
     defaults:
       run:
         shell: bash
@@ -704,6 +786,8 @@ jobs:
           persist-credentials: false
       - id: toolchain
         uses: dtolnay/rust-toolchain@46817827a5bfabe028bf34e1cce71fd40e2ff697 # 1.95.0
+        with:
+          targets: ${{ matrix.target }}
       - name: Toolchain pins agree
         env:
           INSTALLED: ${{ steps.toolchain.outputs.name }}
@@ -712,6 +796,49 @@ jobs:
       - name: Install ALSA headers
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      # ring assembles its ARM64 code with clang on Windows, and
+      # whisper-rs-sys's bindgen needs libclang on either architecture (see
+      # ci.yml's `desktop`): the runner images carry LLVM, so put it on PATH.
+      - name: LLVM on PATH (Windows)
+        if: runner.os == 'Windows'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [[ -d '/c/Program Files/LLVM/bin' ]]; then
+            echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+            export PATH="/c/Program Files/LLVM/bin:$PATH"
+          fi
+          clang --version | head -1
+          if [[ "$TARGET" == aarch64-pc-windows-msvc ]]; then
+            # whisper.cpp's ggml refuses MSVC on ARM ("MSVC is not supported
+            # for ARM, use clang"), and the Visual Studio CMake generator
+            # ignores CMAKE_C_COMPILER, so the ARM64 build compiles
+            # whisper.cpp with clang-cl under Ninja instead.
+            # whisper-rs-sys passes CMAKE_* variables through as CMake
+            # defines. /EHsc is explicit because clang-cl, unlike the
+            # Visual Studio generator's defaults, compiles C++ with
+            # exceptions disabled, and ggml's C++ uses try/catch.
+            {
+              echo 'CMAKE_GENERATOR=Ninja'
+              echo 'CMAKE_C_COMPILER=clang-cl'
+              echo 'CMAKE_CXX_COMPILER=clang-cl'
+              echo 'CMAKE_CXX_FLAGS=/EHsc'
+            } >> "$GITHUB_ENV"
+            # Ninja is on PATH in some runner images and bundled with
+            # Visual Studio's CMake in others; find either.
+            if ! command -v ninja >/dev/null; then
+              for d in '/c/Program Files/Microsoft Visual Studio/'*/*/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja \
+                       '/c/Program Files (x86)/Microsoft Visual Studio/'*/*/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja; do
+                if [[ -x "$d/ninja.exe" ]]; then
+                  echo "$(cygpath -w "$d")" >> "$GITHUB_PATH"
+                  "$d/ninja.exe" --version
+                  break
+                fi
+              done
+            else
+              ninja --version
+            fi
+          fi
       - name: Fetch this release's server builds
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -758,7 +885,9 @@ jobs:
             echo 'CLEW_SERVER_DIGESTS_END'
           } >> "$GITHUB_ENV"
       - name: Build clew, clew-server and clew-speak (release)
-        run: cargo build --release --locked -p clew -p clew-server -p clew-speak
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p clew -p clew-server -p clew-speak --target "$TARGET"
       # The archive: one folder, named for the release and the platform, with
       # the three programs (clew looks for its server and its voice beside
       # itself — on Windows the voice's DLLs too, which Cargo put beside
@@ -768,6 +897,8 @@ jobs:
       - name: Package
         env:
           SLUG: ${{ matrix.slug }}
+          TARGET: ${{ matrix.target }}
+          MACHINE: ${{ matrix.machine }}
           PROTO: ${{ needs.preflight.outputs.protocol }}
         run: |
           set -euo pipefail
@@ -780,10 +911,24 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then EXE=".exe"; fi
           DIR="Clew-$V-$SLUG"
           mkdir "$DIR"
-          cp "target/release/clew$EXE" "target/release/clew-server$EXE" \
-            "target/release/clew-speak$EXE" "$DIR/"
+          cp "target/$TARGET/release/clew$EXE" "target/$TARGET/release/clew-server$EXE" \
+            "target/$TARGET/release/clew-speak$EXE" "$DIR/"
           if [[ "$RUNNER_OS" == Windows ]]; then
-            cp target/release/*.dll "$DIR/"
+            cp "target/$TARGET/release/"*.dll "$DIR/"
+            # Every shipped PE file is this entry's architecture: the machine
+            # type at the PE header (its offset is the little-endian word at
+            # 0x3c; the machine is the two bytes four past it). Running the
+            # helpers below would not catch x86_64 binaries in the ARM64
+            # zip — Windows on ARM emulates them — so the bytes are checked.
+            for pe in "$DIR/"*.exe "$DIR/"*.dll; do
+              offset=$(od -An -tu4 -j 60 -N 4 "$pe" | tr -d ' ')
+              machine=$(od -An -tx1 -j $((offset + 4)) -N 2 "$pe" | tr -d ' \n')
+              if [[ "$machine" != "$MACHINE" ]]; then
+                echo "::error::$pe is machine $machine, not $MACHINE ($SLUG)"
+                exit 1
+              fi
+            done
+            echo "every PE file in $DIR is machine $MACHINE ($SLUG)"
           fi
           cp LICENSE "$DIR/LICENSE"
           cp "notices/$SLUG.THIRD-PARTY-NOTICES.txt" "$DIR/THIRD-PARTY-NOTICES.txt"
@@ -793,7 +938,14 @@ jobs:
           "$DIR/clew-speak$EXE" --version
           if [[ "$RUNNER_OS" == Windows ]]; then
             ASSET="$DIR.zip"
-            7z a -tzip "$ASSET" "$DIR" >/dev/null
+            if command -v 7z >/dev/null; then
+              7z a -tzip "$ASSET" "$DIR" >/dev/null
+            else
+              # The ARM64 runner image may carry no 7-Zip; PowerShell's own
+              # archiver writes the same zip layout (one top folder).
+              powershell.exe -NoProfile -Command \
+                "Compress-Archive -Path '$DIR' -DestinationPath '$ASSET'"
+            fi
           else
             ASSET="$DIR.tar.gz"
             tar -czf "$ASSET" "$DIR"
@@ -840,7 +992,9 @@ jobs:
             done
           done
           ls dist/*.dmg >/dev/null 2>&1 || { echo "::error::no DMG in the release"; missing=1; }
-          for app in "Clew-*-linux-x86_64.tar.gz"; do
+          for app in "Clew-*-linux-x86_64.tar.gz" \
+                     "Clew-*-windows-x86_64.zip" \
+                     "Clew-*-windows-arm64.zip"; do
             # shellcheck disable=SC2086 # the pattern is meant to glob
             if ! compgen -G "dist/$app" >/dev/null || ! compgen -G "dist/$app.sha256" >/dev/null; then
               echo "::error::missing release asset $app (or its .sha256)"

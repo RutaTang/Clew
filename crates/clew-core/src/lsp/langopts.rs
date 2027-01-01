@@ -1774,7 +1774,9 @@ exclude = ["crates/skip"]
     }
 
     /// Swift's sourcekit-lsp: swiftly's, and each swift.org toolchain in
-    /// the user's Library, named for the toolchain.
+    /// the user's Library, named for the toolchain. Unix only: those are
+    /// Unix paths, and the files it plants are made executable the Unix way.
+    #[cfg(unix)]
     #[test]
     fn sourcekit_lsp_is_found_in_swiftly_and_the_toolchains() {
         let dir = TempDir::new("langopts-swift");

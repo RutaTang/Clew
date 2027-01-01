@@ -42546,7 +42546,17 @@ fn the_tree_menu_opens_beside_copies_and_closes() {
     let _ = app.update(Message::Project(ProjectMsg::TreeMenuAct(TreeAct::CopyPath)));
     assert_eq!(
         app.status,
-        format!("Copied {}", root.join("notes.txt").display())
+        format!(
+            "Copied {}",
+            // Said without the verbatim prefix `canonicalize` put on the
+            // root on Windows (`\\?\C:\...`): the reader copies a path
+            // they can paste, not the kernel's spelling of it.
+            root.join("notes.txt")
+                .to_string_lossy()
+                .strip_prefix(r"\\?\")
+                .map(str::to_string)
+                .unwrap_or_else(|| root.join("notes.txt").to_string_lossy().into_owned())
+        )
     );
 
     // Beside what is read: the split opens, the file in its second half.

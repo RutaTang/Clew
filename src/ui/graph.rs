@@ -552,7 +552,7 @@ fn pick_place(app: &App, overlay: crate::Overlay, pick: &crate::app::model::Grap
         .project
         .as_ref()
         .and_then(|p| pick.file.strip_prefix(&p.root).ok())
-        .map(|rel| rel.display().to_string())
+        .map(clew_core::rel_string)
         .unwrap_or_default();
     let line = app
         .proj

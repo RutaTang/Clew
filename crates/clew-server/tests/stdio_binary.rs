@@ -253,6 +253,42 @@ fn a_spawned_process_is_given_no_relative_path_entry() {
 /// `OpenProject` answers with, a typed payload (`Stats`), and proxied bytes
 /// both ways (base64 in `ProcessInput` and `ProcessOutput`) — then a clean exit
 /// when the client closes its end.
+/// A child that echoes stdin's bytes to stdout as they come (`cat`).
+fn echoer(dir: &std::path::Path) -> (String, Vec<String>) {
+    if cfg!(windows) {
+        let script = dir.join("echoer.ps1");
+        std::fs::write(
+            &script,
+            "$in = [Console]::OpenStandardInput()\n\
+             $out = [Console]::OpenStandardOutput()\n\
+             $buf = New-Object byte[] 8192\n\
+             while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) { $out.Write($buf, 0, $n); $out.Flush() }\n",
+        )
+        .unwrap();
+        let powershell = std::env::var_os("SystemRoot")
+            .map(|root| {
+                std::path::PathBuf::from(root)
+                    .join("System32/WindowsPowerShell/v1.0/powershell.exe")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_else(|| "powershell.exe".into());
+        (
+            powershell,
+            vec![
+                "-NoProfile".into(),
+                "-ExecutionPolicy".into(),
+                "Bypass".into(),
+                "-File".into(),
+                script.to_string_lossy().into_owned(),
+            ],
+        )
+    } else {
+        let _ = dir;
+        ("cat".into(), Vec::new())
+    }
+}
+
 #[test]
 fn a_session_over_real_stdio() {
     let root = project();
@@ -290,13 +326,18 @@ fn a_session_over_real_stdio() {
         other => panic!("expected Stats, got {other:?}"),
     }
 
-    // Bytes both ways, including ones JSON strings cannot hold raw.
+    // Bytes both ways, including ones JSON strings cannot hold raw. The
+    // echoing child is `cat` off Windows; on it, a PowerShell script
+    // echoing stdin's bytes (binary ones included) to stdout — a bare
+    // Windows install has no `cat`, and the payload's echo is what is
+    // under test, not the child's language.
+    let (cmd, args) = echoer(root.path());
     server.send(
         4,
         Request::SpawnProcess {
             proc: 7,
-            cmd: "cat".into(),
-            args: vec![],
+            cmd,
+            args,
             cwd: None,
         },
     );

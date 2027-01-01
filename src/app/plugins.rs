@@ -4910,7 +4910,12 @@ impl App {
 /// resolved (`/private/var/…` for `/var/…`, no `..`, no trailing `/`), the
 /// window as it was opened.
 fn same_folder(a: &Path, b: &Path) -> bool {
-    a == b
+    // As written first, with `.` and `..` worked out: a request naming
+    // the open folder as `<root>/./` is the same folder, and on Windows
+    // canonicalizing that spelling — a verbatim root (`\\?\C:\...`) with
+    // `/./` after it — fails, so the request was left for a window that
+    // was already this one.
+    clew_core::normalized(a) == clew_core::normalized(b)
         || match (a.canonicalize(), b.canonicalize()) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,

@@ -423,6 +423,8 @@ mod tests {
     /// Held by a test while it writes a program and starts it: a program
     /// started while another test's is still open for writing — its file
     /// handle inherited between fork and exec — fails as "text file busy".
+    /// Only the Unix speaker tests below write programs.
+    #[cfg(unix)]
     fn writing_programs() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: Mutex<()> = Mutex::new(());
         LOCK.lock().unwrap_or_else(|e| e.into_inner())

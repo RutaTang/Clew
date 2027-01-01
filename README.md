@@ -17,6 +17,8 @@ Clew is an Integrated Understanding Environment (IUE) where you understand it.
 
 <a href="https://github.com/RutaTang/Clew/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/download-macos.dark.svg"><img alt="Download for macOS" src="assets/readme/download-macos.svg" height="48"></picture></a>
 
+Also for [Windows (x86_64 and ARM64) and Linux](https://github.com/RutaTang/Clew/releases/latest) — on Windows, unzip and run `clew.exe`; the build is not code-signed yet, so SmartScreen warns on first run.
+
 <br />
 
 <img src="assets/readme/hero.png" alt="Clew with a Python file open. The caret is on the function total, and an explanation beside the code says what the function does and why it exists." width="1000" />

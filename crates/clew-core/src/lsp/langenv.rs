@@ -2523,9 +2523,18 @@ mod tests {
         // (On the `PATH` the tests were started with: read now, it is at
         // times another test's folder of stand-ins, with no python3.)
         let started = crate::testutil::started_path();
+        // The Microsoft Store's stand-in (`WindowsApps\python3.exe`, an
+        // app-execution alias that only offers to install Python) is not
+        // a Python: found first, it failed the venv build with its offer
+        // as the error. A real install beside it is the one to use.
         let python3 = names
             .iter()
-            .find_map(|name| crate::lsp::store::find_in_unresolved(&started, name))
+            .filter_map(|name| crate::lsp::store::find_in_unresolved(&started, name))
+            .find(|path| {
+                !path
+                    .components()
+                    .any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+            })
             .expect("this test needs python3 on PATH");
         let built = std::process::Command::new(python3)
             .env("PATH", &started)
@@ -3304,10 +3313,11 @@ mod tests {
         let real = std::fs::canonicalize(&root).unwrap();
         let cache = home.join("cache");
         let poetry = cache.join("pypoetry/virtualenvs");
-        let name = format!(
-            "demo_app-{}",
-            path_hash(real.to_string_lossy().as_bytes(), 32)
-        );
+        // As Poetry hashes it (`poetry_cwd`): on Windows lowercased and
+        // without the verbatim prefix canonicalizing adds — the raw
+        // canonical path hashed to a folder no Poetry made, and the
+        // environment planted here was never the one looked for.
+        let name = format!("demo_app-{}", path_hash(poetry_cwd(&real).as_bytes(), 32));
         for py in ["3.9", "3.12", "3.11"] {
             python_at(&poetry.join(format!("{name}-py{py}")), "python");
         }

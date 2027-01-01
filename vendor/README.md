@@ -381,6 +381,21 @@ later commit and write the commit here and in `Cargo.toml`. When a grammar
 for Rattle is released on crates.io with a binding for
 `tree-sitter-language`, depend on that and delete this copy.
 
+## tree-sitter-scss 1.0.0
+
+The SCSS grammar. Its build script passed `-Wno-unused-parameter`
+unconditionally: a GCC/Clang flag that MSVC's cl.exe reads as its own `/W`
+option with an invalid argument (error D8021), so the grammar — and with it
+clew — could not be built for Windows, on either architecture. The patch asks
+cc for the flag only where the compiler takes it (`flag_if_supported`, as the
+other grammars do) and compiles as UTF-8 under MSVC, as the vendored
+tree-sitter-yaml above does. The binding is the release's, kept at
+`src/lib.rs` beside the parser rather than under `bindings/rust/`, without
+its tests; the grammar sources the parser is generated from (`grammar.js`,
+`src/grammar.json`) are left out. The release ships no license file; its
+manifest declares MIT, and `LICENSE` is the tree-sitter-grammars MIT text.
+When a release builds under MSVC, delete this copy and the patch entry.
+
 ## tree-sitter-yaml 0.7.2
 
 The YAML grammar. Its scanner writes what it is inside of into a buffer of

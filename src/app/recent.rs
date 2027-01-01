@@ -131,10 +131,13 @@ pub(crate) fn said(folder: &Path) -> (String, String) {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);
+    // Said with `/` between its parts on every system, as a project-relative
+    // place is (`clew_core::rel_string`): a recent folder's place read
+    // `scratchpad\r17` on Windows beside every other place's `/`.
     let place = match home.as_deref().and_then(|h| parent.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-        None => parent.display().to_string(),
+        Some(rest) => format!("~/{}", clew_core::rel_string(rest)),
+        None => parent.display().to_string().replace('\\', "/"),
     };
     (name, place)
 }

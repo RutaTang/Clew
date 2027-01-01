@@ -73,6 +73,86 @@ fn temp_project(name: &str) -> TempDir {
     dir
 }
 
+/// A child program for the process tests, as this system runs one: the
+/// Unix tests spawn `sleep`, `cat` and `sh -c ...`, none of which a bare
+/// Windows install has — the spawn failed and every assertion after it
+/// was about a process that never started. On Windows the same child is
+/// a PowerShell script (written into the test's project, so it goes with
+/// it) doing the same thing: sleeping without reading stdin, echoing
+/// stdin's bytes, closing stdout and living on, leaving a descendant
+/// holding stdout, writing to stderr and exiting with a code. The
+/// process behaviour under test is the server's, not the child's
+/// language, and it is exercised the same either way.
+fn child(
+    dir: &Path,
+    name: &str,
+    unix: (&str, &[&str]),
+    windows_script: &str,
+) -> (String, Vec<String>) {
+    if cfg!(windows) {
+        let script = dir.join(format!("{name}.ps1"));
+        std::fs::write(&script, windows_script).unwrap();
+        let powershell = std::env::var_os("SystemRoot")
+            .map(|root| {
+                PathBuf::from(root)
+                    .join("System32/WindowsPowerShell/v1.0/powershell.exe")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_else(|| "powershell.exe".into());
+        (
+            powershell,
+            vec![
+                "-NoProfile".into(),
+                "-ExecutionPolicy".into(),
+                "Bypass".into(),
+                "-File".into(),
+                script.to_string_lossy().into_owned(),
+            ],
+        )
+    } else {
+        let _ = (dir, name, windows_script);
+        (
+            unix.0.to_string(),
+            unix.1.iter().map(|arg| arg.to_string()).collect(),
+        )
+    }
+}
+
+/// A child that lives 30 seconds and never reads stdin (`sleep 30`).
+fn sleeper(dir: &Path) -> (String, Vec<String>) {
+    child(
+        dir,
+        "sleeper",
+        ("sleep", &["30"]),
+        "Start-Sleep -Seconds 30\n",
+    )
+}
+
+/// A child that echoes stdin's bytes to stdout as they come (`cat`),
+/// binary bytes included.
+fn echoer(dir: &Path) -> (String, Vec<String>) {
+    child(
+        dir,
+        "echoer",
+        ("cat", &[]),
+        "$in = [Console]::OpenStandardInput()\n\
+         $out = [Console]::OpenStandardOutput()\n\
+         $buf = New-Object byte[] 8192\n\
+         while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) { $out.Write($buf, 0, $n); $out.Flush() }\n",
+    )
+}
+
+/// A `SpawnProcess` request for `child`, in the project root.
+fn spawn(proc: u64, child: (String, Vec<String>)) -> Request {
+    Request::SpawnProcess {
+        proc,
+        cmd: child.0,
+        args: child.1,
+        cwd: None,
+    }
+}
+
 /// A fresh in-process server (a local client's) and its message stream.
 fn server() -> (Server, Rx) {
     data_dir();
@@ -3120,18 +3200,7 @@ async fn process_input_to_a_stalled_child_never_blocks_the_loop() {
 
     // `sleep` never reads stdin, so its pipe fills and stays full.
     assert!(
-        server
-            .handle(
-                2,
-                Request::SpawnProcess {
-                    proc: 3,
-                    cmd: "sleep".into(),
-                    args: vec!["30".into()],
-                    cwd: None,
-                },
-            )
-            .await
-            .is_none(),
+        server.handle(2, spawn(3, sleeper(&root)),).await.is_none(),
         "spawn should succeed"
     );
 
@@ -3227,15 +3296,7 @@ async fn open_project_kills_the_previous_projects_processes() {
     open_project(&mut server, &mut rx, 1, &root_a).await;
     assert!(
         server
-            .handle(
-                2,
-                Request::SpawnProcess {
-                    proc: 6,
-                    cmd: "sleep".into(),
-                    args: vec!["30".into()],
-                    cwd: None,
-                },
-            )
+            .handle(2, spawn(6, sleeper(&root_a)),)
             .await
             .is_none()
     );
@@ -3402,20 +3463,7 @@ async fn stdin_overflow_kills_the_process_loudly() {
     let (mut server, mut rx) = server();
     let root = temp_project("stdin-overflow");
     open_project(&mut server, &mut rx, 1, &root).await;
-    assert!(
-        server
-            .handle(
-                2,
-                Request::SpawnProcess {
-                    proc: 5,
-                    cmd: "sleep".into(),
-                    args: vec!["30".into()],
-                    cwd: None,
-                },
-            )
-            .await
-            .is_none()
-    );
+    assert!(server.handle(2, spawn(5, sleeper(&root)),).await.is_none());
     // Pump until the queue (256 frames) plus the pipe are full; the overflow
     // must surface as an error, well before this generous cap.
     let chunk = vec![b'x'; 64 * 1024];
@@ -3463,12 +3511,7 @@ async fn process_input_is_capped_at_the_protocol_chunk() {
     let (mut server, mut rx) = server();
     let root = temp_project("stdin-chunk-cap");
     open_project(&mut server, &mut rx, 1, &root).await;
-    let spawn_cat = |proc| Request::SpawnProcess {
-        proc,
-        cmd: "cat".into(),
-        args: vec![],
-        cwd: None,
-    };
+    let spawn_cat = |proc| spawn(proc, echoer(&root));
     assert!(server.handle(2, spawn_cat(6)).await.is_none());
     let over = server
         .handle(
@@ -3549,12 +3592,20 @@ async fn closing_stdout_does_not_kill_a_running_child() {
         server
             .handle(
                 2,
-                Request::SpawnProcess {
-                    proc: 12,
-                    cmd: "sh".into(),
-                    args: vec!["-c".into(), "exec 1>&-; sleep 1; exit 7".into()],
-                    cwd: None,
-                },
+                spawn(
+                    12,
+                    child(
+                        &root,
+                        "close-stdout",
+                        ("sh", &["-c", "exec 1>&-; sleep 1; exit 7"]),
+                        // Close the stdout handle itself, as `exec 1>&-`
+                        // does, then live on and exit 7.
+                        "Add-Type -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetStdHandle(int n); [DllImport(\"kernel32.dll\")] public static extern bool CloseHandle(System.IntPtr h);' -Name K -Namespace W\n\
+                         [W.K]::CloseHandle([W.K]::GetStdHandle(-11)) | Out-Null\n\
+                         Start-Sleep -Seconds 1\n\
+                         exit 7\n",
+                    ),
+                ),
             )
             .await
             .is_none(),
@@ -3605,15 +3656,25 @@ async fn a_descendant_holding_stdout_does_not_delay_the_exit() {
         server
             .handle(
                 2,
-                Request::SpawnProcess {
-                    proc: 21,
-                    cmd: "sh".into(),
-                    args: vec![
-                        "-c".into(),
-                        "exec 3<&0; (read line <&3) & echo started; exit 3".into()
-                    ],
-                    cwd: None,
-                },
+                spawn(
+                    21,
+                    child(
+                        &root,
+                        "descendant",
+                        (
+                            "sh",
+                            &["-c", "exec 3<&0; (read line <&3) & echo started; exit 3"],
+                        ),
+                        "$psi = New-Object System.Diagnostics.ProcessStartInfo\n\
+                         $psi.FileName = (Get-Process -Id $PID).Path\n\
+                         $psi.Arguments = '-NoProfile -Command \"[Console]::In.ReadLine() | Out-Null\"'\n\
+                         $psi.UseShellExecute = $false\n\
+                         [System.Diagnostics.Process]::Start($psi) | Out-Null\n\
+                         [Console]::Out.WriteLine('started')\n\
+                         [Console]::Out.Flush()\n\
+                         exit 3\n",
+                    ),
+                ),
             )
             .await
             .is_none(),
@@ -3636,11 +3697,19 @@ async fn a_process_that_dies_says_why() {
     let (mut server, mut rx) = server();
     let root = temp_project("stderr-report");
     open_project(&mut server, &mut rx, 1, &root).await;
-    let spawn = |proc: u64, script: &str| Request::SpawnProcess {
-        proc,
-        cmd: "sh".into(),
-        args: vec!["-c".into(), script.into()],
-        cwd: None,
+    let spawn = |proc: u64, script: &str, windows_script: &str| {
+        let (cmd, args) = child(
+            &root,
+            &format!("dies-{proc}"),
+            ("sh", &["-c", script]),
+            windows_script,
+        );
+        Request::SpawnProcess {
+            proc,
+            cmd,
+            args,
+            cwd: None,
+        }
     };
 
     assert!(
@@ -3649,7 +3718,8 @@ async fn a_process_that_dies_says_why() {
                 2,
                 spawn(
                     4,
-                    "echo loading >&2; echo 'fatal: no toolchain' >&2; exit 4"
+                    "echo loading >&2; echo 'fatal: no toolchain' >&2; exit 4",
+                    "[Console]::Error.WriteLine('loading')\n[Console]::Error.WriteLine('fatal: no toolchain')\nexit 4\n",
                 )
             )
             .await
@@ -3679,7 +3749,12 @@ async fn a_process_that_dies_says_why() {
 
     // A killed process and a clean exit: no report. (Killed first, so no exit
     // can be skipped while waiting for the start.)
-    assert!(server.handle(3, spawn(6, "exec sleep 30")).await.is_none());
+    assert!(
+        server
+            .handle(3, spawn(6, "exec sleep 30", "Start-Sleep -Seconds 30\n"))
+            .await
+            .is_none()
+    );
     recv_note(&mut rx, "the running child", |event| match event {
         Event::ProcessStarted { proc: 6 } => Some(()),
         _ => None,
@@ -3688,7 +3763,14 @@ async fn a_process_that_dies_says_why() {
     server.handle(4, Request::ProcessKill { proc: 6 }).await;
     assert!(
         server
-            .handle(5, spawn(5, "echo fine >&2; exit 0"))
+            .handle(
+                5,
+                spawn(
+                    5,
+                    "echo fine >&2; exit 0",
+                    "[Console]::Error.WriteLine('fine')\nexit 0\n"
+                )
+            )
             .await
             .is_none()
     );

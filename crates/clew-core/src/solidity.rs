@@ -1796,7 +1796,11 @@ mod tests {
         ];
         let files: Vec<PathBuf> = rels.iter().map(|r| root.join(r)).collect();
         let read = |p: &Path| {
-            match p.to_str()? {
+            // Joined onto the root, a file's name carries the system's
+            // separator (`/p\remappings.txt` on Windows); the fixture is
+            // keyed by the `/` spelling on every system.
+            let key = p.to_str()?.replace('\\', "/");
+            match key.as_str() {
             "/p/remappings.txt" => Some(
                 "@openzeppelin/contracts/=contracts/\n\
                  forge-std/=lib/forge-std/src/ # its tests' library\n\

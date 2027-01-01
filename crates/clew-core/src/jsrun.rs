@@ -1094,6 +1094,8 @@ mod tests {
     /// A Node too old to strip TypeScript's types is not asked to: the
     /// reader is told what it is and the two ways on, where Node's own
     /// "bad option" said neither. One that strips them unasked gets no flag.
+    /// The Node it asks is a shell script standing in for one, so Unix only.
+    #[cfg(unix)]
     #[test]
     fn typescript_is_run_by_a_node_that_can() {
         use std::os::unix::fs::PermissionsExt;
@@ -1138,6 +1140,9 @@ mod tests {
         );
     }
 
+    // The runtimes it finds are shell scripts standing in for them, so
+    // Unix only.
+    #[cfg(unix)]
     #[test]
     fn a_program_runs_by_its_projects_runtime() {
         let root = crate::testutil::TempDir::new("jsrun-main");

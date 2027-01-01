@@ -1,9 +1,10 @@
 name: CI
 
 # Build + test on every push and PR. Clew's window — the editor, the floating
-# Ask, voice, every tool — is the same program on macOS and Linux, so the
-# whole workspace is built, linted and tested on each: macOS in its own job,
-# Linux in `desktop`. (Windows is not built or tested for now; see `desktop`.)
+# Ask, voice, every tool — is the same program on macOS, Linux and Windows, so
+# the whole workspace is built, linted and tested on each: macOS in its own
+# job, Linux and Windows (x86_64 and ARM64, each on a runner of its own
+# architecture) in `desktop`.
 # The headless backend (`clew-server` +
 # `clew-core` + `clew-protocol`) is the piece deployed to remote hosts over
 # SSH, so it is also built and tested on Linux on its own (no audio stack, as
@@ -92,25 +93,28 @@ jobs:
       - name: Test (server + core + protocol)
         run: scripts/hermetic-test.sh -p clew-server -p clew-core -p clew-protocol --locked
 
-  # The desktop app on Linux, where it must work as it does on macOS: the
-  # window and every feature in it — voice through the system's own audio
-  # stack (ALSA; Core Audio is the macOS job's) and whisper.cpp compiled by
-  # its C++ toolchain, the floating Ask,
-  # language servers, the debugger, the terminal. The microphone test opens
-  # the runner's default input for real (it has none, and must say so in
-  # words, not crash).
+  # The desktop app on Linux and Windows, where it must work as it does on
+  # macOS: the window and every feature in it — voice through the system's
+  # own audio stack (ALSA on Linux, WASAPI on Windows; Core Audio is the
+  # macOS job's) and whisper.cpp compiled by its C++ toolchain, the floating
+  # Ask, language servers, the debugger, the terminal. The microphone test
+  # opens the runner's default input for real (it has none, and must say so
+  # in words, not crash).
   #
   # Linux: the client and voice crates (the backend crates are the
-  # `linux-server` job's), hermetic like every Unix test run.
+  # `linux-server` job's), hermetic like every Unix test run. Windows: the
+  # whole workspace, on both architectures, each built and tested natively
+  # on a runner of that architecture (`windows-11-arm` for ARM64);
+  # `hermetic-test.sh` moves HOME and TMPDIR, which Windows programs do not
+  # read, so it runs plain `cargo test`.
   #
-  # Windows is left out for now, to keep CI to macOS and Linux. Its steps
-  # below are kept: adding this entry back to the matrix builds and tests the
-  # whole workspace there again (`hermetic-test.sh` moves HOME and TMPDIR,
-  # which Windows programs do not read, so it runs plain `cargo test`):
-  #
-  #       - os: Windows
-  #         runner: windows-latest
-  #         packages: --workspace
+  # Every entry names its target triple and every cargo step builds for it
+  # explicitly (`--target`), rather than trusting the host toolchain the
+  # runner happens to install: on the ARM64 runner an x86_64 host toolchain
+  # would otherwise build x86_64 binaries that still run, under emulation,
+  # and pass — while the release zip named for ARM64 held the wrong
+  # architecture. The toolchain step installs the named target's standard
+  # library for the same reason.
   desktop:
     name: Build & test · ${{ matrix.os }} · desktop app
     runs-on: ${{ matrix.runner }}
@@ -121,7 +125,16 @@ jobs:
         include:
           - os: Linux
             runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
             packages: -p clew -p clew-voice -p clew-speak
+          - os: Windows (x86_64)
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            packages: --workspace
+          - os: Windows (ARM64)
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            packages: --workspace
     defaults:
       run:
         shell: bash
@@ -133,13 +146,16 @@ jobs:
         uses: dtolnay/rust-toolchain@46817827a5bfabe028bf34e1cce71fd40e2ff697 # 1.95.0
         with:
           components: clippy
+          targets: ${{ matrix.target }}
       - name: Toolchain pins agree
         env:
           INSTALLED: ${{ steps.toolchain.outputs.name }}
         run: scripts/check-toolchain.sh "$INSTALLED"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          key: desktop
+          # One cache per target: the three entries build different
+          # architectures into the same target/ layout.
+          key: desktop-${{ matrix.target }}
       # rust-cache empties target/'s other folders, the downloaded
       # sherpa-onnx libraries among them (see the script).
       - name: Forget emptied downloads
@@ -155,22 +171,75 @@ jobs:
       - name: Install fonts
         if: runner.os == 'Linux'
         run: sudo apt-get install -y fonts-dejavu-core fonts-noto-cjk
+      # ring (rustls's cryptography) assembles its ARM64 code with clang on
+      # Windows — MSVC has no assembler it can use — and whisper-rs-sys's
+      # bindgen needs libclang on either architecture. The runner images
+      # carry LLVM; make sure it is on PATH rather than assuming the image
+      # put it there.
+      - name: LLVM on PATH (Windows)
+        if: runner.os == 'Windows'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [[ -d '/c/Program Files/LLVM/bin' ]]; then
+            echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+            export PATH="/c/Program Files/LLVM/bin:$PATH"
+          fi
+          clang --version | head -1
+          # No PDBs for the dev-profile build/clippy/test that follow: the
+          # workspace's test binaries carry gigabytes of them, more than
+          # the ARM64 runner's disk holds beside the build itself, and
+          # the failure summaries do not read backtraces.
+          echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
+          if [[ "$TARGET" == aarch64-pc-windows-msvc ]]; then
+            # whisper.cpp's ggml refuses MSVC on ARM ("MSVC is not supported
+            # for ARM, use clang"), and the Visual Studio CMake generator
+            # ignores CMAKE_C_COMPILER, so the ARM64 build compiles
+            # whisper.cpp with clang-cl under Ninja instead.
+            # whisper-rs-sys passes CMAKE_* variables through as CMake
+            # defines. /EHsc is explicit because clang-cl, unlike the
+            # Visual Studio generator's defaults, compiles C++ with
+            # exceptions disabled, and ggml's C++ uses try/catch.
+            {
+              echo 'CMAKE_GENERATOR=Ninja'
+              echo 'CMAKE_C_COMPILER=clang-cl'
+              echo 'CMAKE_CXX_COMPILER=clang-cl'
+              echo 'CMAKE_CXX_FLAGS=/EHsc'
+            } >> "$GITHUB_ENV"
+            # Ninja is on PATH in some runner images and bundled with
+            # Visual Studio's CMake in others; find either.
+            if ! command -v ninja >/dev/null; then
+              for d in '/c/Program Files/Microsoft Visual Studio/'*/*/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja \
+                       '/c/Program Files (x86)/Microsoft Visual Studio/'*/*/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja; do
+                if [[ -x "$d/ninja.exe" ]]; then
+                  echo "$(cygpath -w "$d")" >> "$GITHUB_PATH"
+                  "$d/ninja.exe" --version
+                  break
+                fi
+              done
+            else
+              ninja --version
+            fi
+          fi
       - name: Build (all targets)
         env:
           PACKAGES: ${{ matrix.packages }}
-        run: cargo build $PACKAGES --all-targets --locked
+          TARGET: ${{ matrix.target }}
+        run: cargo build $PACKAGES --all-targets --locked --target "$TARGET"
       # Code only one system uses is dead on the others, and only a build
       # for those can say so: denied here as in the lint job.
       - name: Clippy (deny warnings)
         env:
           PACKAGES: ${{ matrix.packages }}
-        run: cargo clippy $PACKAGES --all-targets --locked -- -D warnings
+          TARGET: ${{ matrix.target }}
+        run: cargo clippy $PACKAGES --all-targets --locked --target "$TARGET" -- -D warnings
       - name: Test (Linux, hermetic)
         if: runner.os == 'Linux'
         env:
           CLEW_TEST_MICROPHONE: "1"
           PACKAGES: ${{ matrix.packages }}
-        run: scripts/hermetic-test.sh $PACKAGES --locked
+          TARGET: ${{ matrix.target }}
+        run: scripts/hermetic-test.sh $PACKAGES --locked --target "$TARGET"
       # Every failure, each said in a few lines (no backtrace), gathered at
       # the end of the log where it can be read.
       - name: Test (Windows)
@@ -178,10 +247,11 @@ jobs:
         env:
           CLEW_TEST_MICROPHONE: "1"
           PACKAGES: ${{ matrix.packages }}
+          TARGET: ${{ matrix.target }}
           RUST_BACKTRACE: "0"
         run: |
           set -o pipefail
-          cargo test $PACKAGES --locked --no-fail-fast 2>&1 | tee test-output.log
+          cargo test $PACKAGES --locked --no-fail-fast --target "$TARGET" 2>&1 | tee test-output.log
       - name: Failures (Windows)
         if: failure() && runner.os == 'Windows'
         run: |

@@ -696,7 +696,11 @@ pub fn runnable_at(runnables: &[Runnable], line: usize) -> Option<&Runnable> {
 /// slashes), then its classes and its name, `::` between. A file's tests
 /// are the file's.
 pub fn pytest_node(rel: &str, runnable: &Runnable) -> String {
-    let mut node = rel.replace('\\', "/");
+    // A Windows verbatim path (`\\?\C:\...`, as `canonicalize` returns it)
+    // is not a name pytest can open once its separators are turned to `/`:
+    // `//?/C:/...` names nothing. The plain drive path is the same file.
+    let plain = rel.strip_prefix(r"\\?\").unwrap_or(rel);
+    let mut node = plain.replace('\\', "/");
     for scope in &runnable.scopes {
         node.push_str("::");
         node.push_str(scope);
