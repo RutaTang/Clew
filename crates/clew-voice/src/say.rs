@@ -1,9 +1,13 @@
 //! An answer made ready to be read aloud: its markdown as it would be said
 //! — code blocks left out, a name in code said as its words (`cart.py` as
 //! "cart dot py", `apply_discount` as "apply discount"), a link as its text
-//! — cut into sentences, each with the language its script says it is in;
-//! and, as the answer streams in, its sentences handed out once each is
-//! finished ([`Reader`]).
+//! — cut into sentences, each with the language its script says it is in,
+//! and its signs in words of that (`signs`); and, as the answer streams in,
+//! its sentences handed out once each is finished ([`Reader`]).
+
+mod signs;
+
+use signs::Sign;
 
 /// What a text is said in, when a script besides Latin writes it — the
 /// script its own words are written in, not one it borrows a word or a name
@@ -735,7 +739,8 @@ fn unmarked(text: &str) -> String {
     text.chars().filter(|c| mark(*c).is_none()).collect()
 }
 
-/// `text`'s own words: what is marked as code, or as a formula, left out.
+/// `text`'s own words: what is marked as code, or as a formula, and its
+/// signs left out.
 fn own_words(text: &str) -> String {
     let mut out = String::new();
     let mut code = false;
@@ -747,11 +752,17 @@ fn own_words(text: &str) -> String {
                     out.push(' ');
                 }
             }
+            None if Sign::of(c).is_some() => out.push(' '),
             None if !code => out.push(c),
             None => {}
         }
     }
     out
+}
+
+/// What stands for a minus before a number in `lang`, as no voice says `-`.
+pub fn minus(lang: &str) -> &'static str {
+    signs::negative(lang)
 }
 
 /// The cells of a table's `row`: what is between its bars, but for a bar in
@@ -775,9 +786,9 @@ fn cells(row: &str) -> Vec<&str> {
 
 /// `markdown` as it would be said, one paragraph, heading or list item a
 /// line: what is only drawn or only read — code blocks, markup, an address
-/// — left out or said in words.
+/// — left out or said in words, its signs in English.
 pub fn speakable(markdown: &str) -> String {
-    unmarked(&marked(markdown))
+    unmarked(&signs::worded(&marked(markdown), "en"))
 }
 
 /// [`speakable`], with each name in code said as words marked
@@ -911,6 +922,7 @@ fn ends_sentence(text: &str) -> bool {
 /// ([`marked`]), a formula as it is marked, a link as its text, an address
 /// as "a link", emphasis and emoji dropped.
 fn inline(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut rest = text;
     while !rest.is_empty() {
@@ -1011,6 +1023,17 @@ fn inline(text: &str) -> String {
             rest = &rest[end..];
             continue;
         }
+        // A sign: put into words when its sentence is said.
+        if !c.is_whitespace()
+            && let Some((sign, used)) = {
+                let at = text[..text.len() - rest.len()].chars().count();
+                chars.get(at).and_then(|_| signs::in_text(&chars, at))
+            }
+        {
+            out.extend([' ', sign.mark(), ' ']);
+            rest = &rest[rest.char_indices().nth(used).map_or(rest.len(), |(i, _)| i)..];
+            continue;
+        }
         out.push(c);
         rest = &rest[len..];
     }
@@ -1052,8 +1075,9 @@ fn is_code_name(word: &str, then_dot: bool) -> bool {
 
 /// A name in code said as its words: `src/cart.py:12` as "src slash cart
 /// dot py line 12", `apply_discount` as "apply discount", `cartTotal` as
-/// "cart total", `Cart::total()` as "Cart total".
-pub fn code_words(code: &str) -> String {
+/// "cart total", `Cart::total()` as "Cart total". Its signs (`n > 0`) are
+/// held as their marks, to be put into words of the sentence's language.
+fn code_words(code: &str) -> String {
     let code = code.trim_end_matches("()");
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
@@ -1063,8 +1087,20 @@ pub fn code_words(code: &str) -> String {
         }
     };
     let chars: Vec<char> = code.chars().collect();
+    let signs = signs::Code::new(&chars);
     let mut i = 0;
     while i < chars.len() {
+        if let Some(used) = signs.arrow(i) {
+            flush(&mut word, &mut words);
+            i += used;
+            continue;
+        }
+        if let Some((sign, used)) = signs.sign(i) {
+            flush(&mut word, &mut words);
+            words.push(sign.mark().to_string());
+            i += used;
+            continue;
+        }
         let c = chars[i];
         let next = chars.get(i + 1).copied();
         match c {
@@ -1157,7 +1193,7 @@ fn push_sentence(out: &mut Vec<String>, sentence: &str) {
     let sentence = sentence.trim();
     if !sentence
         .chars()
-        .any(|c| c.is_alphanumeric() || c == FORMULA_OPEN)
+        .any(|c| c.is_alphanumeric() || c == FORMULA_OPEN || Sign::of(c).is_some())
     {
         return;
     }
@@ -1389,18 +1425,18 @@ impl Reader {
         }
     }
 
-    /// `text` as it is said in `lang`: the marks taken out, each formula in
-    /// words.
+    /// `text` as it is said in `lang`: the marks taken out, each formula and
+    /// each sign in words.
     fn said(&self, text: &str, lang: &str) -> String {
         let mut out = String::new();
         let mut rest = text;
         while let Some((before, marked)) = rest.split_once(FORMULA_OPEN) {
             let (tex, after) = marked.split_once(CODE_CLOSE).unwrap_or((marked, ""));
-            out.push_str(&unmarked(before));
+            out.push_str(&unmarked(&signs::worded(before, lang)));
             out.push_str(&(self.in_words)(tex, lang));
             rest = after;
         }
-        out.push_str(&unmarked(rest));
+        out.push_str(&unmarked(&signs::worded(rest, lang)));
         out
     }
 

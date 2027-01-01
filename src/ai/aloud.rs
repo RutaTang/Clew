@@ -118,10 +118,10 @@ impl Speaker<'_> {
             return None;
         }
         let said = match pieces.as_slice() {
-            // With no word for it: as it is written in any text.
+            // No voice says it as it is written.
             [minus, number] if self.column.is_none() && minus.is_sign(&MINUS) => {
                 let number = self.sum(std::slice::from_ref(number))?;
-                Said::one(["-", &number.words].concat())
+                Said::one([clew_voice::say::minus(self.lang), " ", &number.words].concat())
             }
             [a, bar, b] if matches!(bar.what, What::Bar("\\mid")) => {
                 let [a, b] = [a, b].map(|side| self.sum(std::slice::from_ref(side)));

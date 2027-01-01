@@ -1,0 +1,233 @@
+# How words of code are said, where the Chinese voice's own list has none or
+# has another word of the same letters (id). Three kinds of line:
+#
+#   * api url        said letter by letter
+#   mysql: my s q l  said as these words and letters
+#   enum ˈinʌm       said with these sounds, in the symbols of that list
+#                    (`lexicon-us-en.txt`)
+#
+# Only what the rules of `words.rs` would not reach by themselves belongs
+# here: a word's plural or past, words run together (localhost), and what
+# has no vowel (html) need no line.
+
+* abc abi aes aot api asi ast aws cicd cli cpu dao dma dto eof eol exe faq ffi
+* gid gpu guid iam id ide idl idx ieee iff img io ioc ios ip ipc ipv iso mit
+* mmu npy oci oom oop orm os pid poc pr sap sas seo sha sla sli slo ssa sse
+* ssi tui uac udp uefi ui uid uml uri url urn usb usd usr utc utf uuid xss
+* xyz
+
+# Rust
+struct stɹˈʌkt
+enum ˈinʌm
+impl ˈɪmpᵊl
+vec vˈɛk
+iter ˈɪɾəɹ
+iterator ˈɪɾəɹˌAɾəɹ
+mut mjˈut
+usize: u size
+isize: i size
+tuple tˈupᵊl
+mutex mjˈutˌɛks
+serde sˈɜɹdi
+tokio tˈOkiˌO
+axum ˈæksəm
+winit wˈɪnˌɪt
+reqwest ɹikwˈɛst
+clippy klˈɪpi
+rustc: rust c
+rustup: rust up
+wasm wˈɑzᵊm
+tauri tˈWɹi
+
+# Words of mathematics
+noncomputable nˌɑnkəmpjˈuɾəbᵊl
+surjective sɜɹʤˈɛktɪv
+bijective bIʤˈɛktɪv
+supremum supɹˈimᵊm
+
+# Names and short forms used in any language
+py pˈI
+sys sˈɪs
+lang lˈæŋ
+stdlib: s t d lib
+groupby: group by
+recv ɹisˈiv
+addr ˈædəɹ
+dest dˈɛst
+callee kɔlˈi
+dedup didˈup
+pragma pɹˈæɡmə
+approx əpɹˈɑks
+popup: pop up
+fixme: fix me
+libc: lib c
+objc: objective c
+asyncio: async i o
+jit ʤˈɪt
+config kˈɑnfɪɡ
+const kˈɑnst
+var vˈɑɹ
+arg ˈɑɹɡ
+kwarg: k w arg
+argv: arg v
+argc: arg c
+param pˈæɹəm
+attr ˈætəɹ
+func fˈʌŋk
+util jˈutɪl
+dict dˈɪkt
+expr ˈɛkspəɹ
+decl dˈɛkᵊl
+ident ˈIdˌɛnt
+repr ɹˈɛpəɹ
+eval ivˈæl
+concat kənkˈæt
+alloc ˈælək
+malloc mˈælək
+calloc: c alloc
+int ˈɪnt
+uint: u int
+len lˈɛn
+buf bˈʌf
+pos pˈɑz
+req ɹˈɛk
+res ɹˈɛz
+dir dˈɪɹ
+env ˈɛnv
+venv: v env
+dev dˈɛv
+loc lˈOk
+todo: to do
+readme: read me
+inline ˈɪnlˌIn
+plugin plˈʌɡˌɪn
+symlink sˈɪmlˌɪŋk
+noop: no op
+goto: go to
+elif ˈɛlˌɪf
+endif: end if
+elseif: else if
+ifdef: if def
+sizeof: size of
+typeof: type of
+instanceof: instance of
+sqrt skwˈɛɹɹˌut
+printf: print f
+stdin: s t d in
+stdout: s t d out
+stderr: s t d error
+stdio: s t d i o
+deque dˈɛk
+dequeue dikjˈu
+enqueue ɛnkjˈu
+upsert ˈʌpsɜɹt
+memoize mˈɛmOˌIz
+stringify stɹˈɪŋɪfˌI
+lexer lˈɛksəɹ
+coroutine kˌOɹutˈin
+polyfill pˈɑlifˌɪl
+cron kɹˈɑn
+chmod: c h mod
+sudo sˈudˌu
+href: h ref
+div dˈɪv
+wifi wˈIfˌI
+oauth: o auth
+cors kˈɔɹz
+logits lˈOʤˌɪts
+relu ɹˈAlˌu
+numa nˈumə
+simd sˈɪmdˌi
+crud kɹˈʌd
+regexp ɹˈɛɡɛksp
+
+# Formats and protocols
+cidr sˈIdəɹ
+json ʤˈAsᵊn
+yaml jˈæmᵊl
+yml jˈæmᵊl
+toml tˈɑmᵊl
+jpeg: j peg
+mpeg: m peg
+ffmpeg: f f m peg
+webp: web p
+typst tˈIpst
+onnx ˈɑnɪks
+protobuf pɹˈOɾəbˌʌf
+
+# Programs, libraries and services
+sparc spˈɑɹk
+webgl: web g l
+openid: open i d
+openssl: open s s l
+wikipedia wˌɪkɪpˈidiə
+gradle ɡɹˈAdᵊl
+bazel bˈAzᵊl
+macos: mac o s
+debian dˈɛbiən
+nginx ˌɛnʤənˈɛks
+redis ɹˈɛdɪs
+kafka kˈɑfkə
+kubernetes kˌubəɹnˈɛɾiz
+kubectl kjˈubkəntɹˌOl
+etcd ˌɛtsˌidˈi
+postgre pˈOstɡɹˌɛ
+postgres pˈOstɡɹˌɛs
+postgresql: postgres q l
+sqlite: s q lite
+mysql: my s q l
+mongodb: mongo d b
+graphql: graph q l
+supabase sˈupəbˌAs
+terraform tˈɛɹəfˌɔɹm
+grafana ɡɹəfˈɑnə
+ansible ˈænsɪbᵊl
+heroku həɹˈOkˌu
+vercel vɜɹsˈɛl
+netlify nˈɛtlɪfˌI
+gmail: g mail
+vscode: v s code
+neovim nˈiOvˌɪm
+emacs ˈimˌæks
+tmux tˈimˌʌks
+deno dˈinO
+vue vjˈu
+vite vˈit
+nuxt nˈʌkst
+eslint: e s lint
+axios ˈæksiˌOs
+jquery: j query
+django ʤˈæŋɡO
+numpy nˈʌmpˌI
+scipy sˈIpˌI
+numba nˈʌmbə
+keras kˈɛɹəs
+pypi: pie p i
+mypy: my pie
+pydantic pIdˈæntɪk
+plotly plˈɑtli
+jupyter ʤˈupɪɾəɹ
+matplotlib mˌætplˈɑtlˌɪb
+sklearn: s k learn
+conda kˈɑndə
+cuda kˈudə
+vulkan vˈʌlkən
+opengl: open g l
+openai: open a i
+chatgpt: chat g p t
+qwen kwˈɛn
+ollama Olˈɑmə
+tushare tˈuʃˌɛɹ
+
+# Languages
+csharp: c sharp
+lua lˈuə
+scala skˈɑlə
+ocaml Okˈæmᵊl
+haskell hˈæskᵊl
+erlang ˈɜɹlˌæŋ
+kotlin kˈɑtlɪn
+clojure klˈOʒəɹ
+golang ɡˈOlˌæŋ
+dafny dˈæfni
+antt ˈænt

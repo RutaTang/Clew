@@ -43,7 +43,9 @@ mod embed;
 mod listen;
 mod mel;
 mod runtime;
+mod spelling;
 mod turn;
+mod words;
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
@@ -59,7 +61,7 @@ enum Family {
     /// Supertonic: characters in, any of its languages.
     Supertonic,
     /// Kokoro v1.1-zh: Chinese, the English words in it too, read through
-    /// its lexicons; a clause at a time.
+    /// its lexicons ([`words`] sees that each is in one); a clause at a time.
     Kokoro,
 }
 
@@ -207,16 +209,16 @@ fn main() {
         eprintln!("usage: clew-speak supertonic|kokoro <model dir>");
         std::process::exit(2);
     };
-    let tts = match load(family, Path::new(&dir)) {
-        Ok(tts) => tts,
+    let voice = match load(family, Path::new(&dir)) {
+        Ok(voice) => voice,
         Err(e) => {
             let _ = send(&Answer::Error(e));
             std::process::exit(1);
         }
     };
     let ready = Answer::Ready {
-        rate: tts.sample_rate(),
-        voices: tts.num_speakers().max(1),
+        rate: voice.tts.sample_rate(),
+        voices: voice.tts.num_speakers().max(1),
     };
     if send(&ready).is_err() {
         return;
@@ -282,7 +284,7 @@ fn main() {
                 sent
             }
         };
-        let said = speak(&tts, family, &say, part);
+        let said = speak(&voice, family, &say, part);
         if gone.get() {
             break;
         }
@@ -317,8 +319,35 @@ fn send(answer: &Answer) -> std::io::Result<()> {
     out.flush()
 }
 
+/// A model that reads aloud, and what it is given to read.
+struct Voice {
+    tts: sherpa_onnx::OfflineTts,
+    /// Kokoro's words, by which each sentence is made one it can say.
+    words: Option<words::Words>,
+}
+
+/// The list of Clew's that gives Kokoro each sound of English as a word
+/// ([`words::sounds_list`]), in the model's folder: sherpa-onnx reads its
+/// lists from files, and names them from there.
+const SOUNDS_LIST: &str = "clew-sounds.txt";
+
+/// Put Clew's list in the model's folder, where it is not already: whole at
+/// once, as another window's voice may be reading it. Whether it is there.
+fn put_sounds(dir: &Path) -> bool {
+    let (path, list) = (dir.join(SOUNDS_LIST), words::sounds_list());
+    if std::fs::read_to_string(&path).is_ok_and(|there| there == list) {
+        return true;
+    }
+    let part = dir.join(format!("{SOUNDS_LIST}.{}.part", std::process::id()));
+    let put = std::fs::write(&part, list).and_then(|()| std::fs::rename(&part, &path));
+    if put.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    put.is_ok()
+}
+
 /// The model in `dir`, by the files its family's folder holds.
-fn load(family: Family, dir: &Path) -> Result<sherpa_onnx::OfflineTts, String> {
+fn load(family: Family, dir: &Path) -> Result<Voice, String> {
     use sherpa_onnx::*;
     // Whole, as Kokoro's lists are named from inside it.
     let dir = &std::path::absolute(dir).map_err(|e| format!("no model folder: {e}"))?;
@@ -331,6 +360,7 @@ fn load(family: Family, dir: &Path) -> Result<sherpa_onnx::OfflineTts, String> {
         }
     };
     let mut config = OfflineTtsConfig::default();
+    let mut words = None;
     match family {
         Family::Supertonic => {
             config.model.supertonic = OfflineTtsSupertonicModelConfig {
@@ -353,11 +383,17 @@ fn load(family: Family, dir: &Path) -> Result<sherpa_onnx::OfflineTts, String> {
             if !dir.join("dict").is_dir() {
                 return Err("the model has no dict".into());
             }
+            let mut lists = vec![here("lexicon-us-en.txt")?, here("lexicon-zh.txt")?];
+            // Without them the voice still reads, passing over what it lacks.
+            if put_sounds(dir) {
+                lists.push(SOUNDS_LIST.into());
+                words = words::Words::read(dir);
+            }
             config.model.kokoro = OfflineTtsKokoroModelConfig {
                 model: Some(file("model.onnx")?),
                 voices: Some(file("voices.bin")?),
                 tokens: Some(file("tokens.txt")?),
-                lexicon: Some([here("lexicon-us-en.txt")?, here("lexicon-zh.txt")?].join(",")),
+                lexicon: Some(lists.join(",")),
                 dict_dir: Some("dict".into()),
                 ..Default::default()
             };
@@ -378,7 +414,7 @@ fn load(family: Family, dir: &Path) -> Result<sherpa_onnx::OfflineTts, String> {
     config.model.num_threads =
         std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1)) as i32;
     match OfflineTts::create(&config) {
-        Some(tts) => Ok(tts),
+        Some(tts) => Ok(Voice { tts, words }),
         None => Err("the model could not be loaded".into()),
     }
 }
@@ -414,12 +450,16 @@ fn generation(family: Family, say: &Say, speakers: i32) -> sherpa_onnx::Generati
 /// it, a clause of Chinese — given to `part` as it is made, which answers
 /// whether more is wanted; then whatever of it was not given that way.
 fn speak(
-    tts: &sherpa_onnx::OfflineTts,
+    voice: &Voice,
     family: Family,
     say: &Say,
     mut part: impl FnMut(&[f32]) -> bool + 'static,
 ) -> Result<Vec<f32>, String> {
-    let config = generation(family, say, tts.num_speakers());
+    let config = generation(family, say, voice.tts.num_speakers());
+    let text = match &voice.words {
+        Some(words) => words.sayable(&say.text),
+        None => say.text.clone(),
+    };
     let given = Rc::new(Cell::new(0));
     let counted = Rc::clone(&given);
     let callback = move |samples: &[f32], _progress: f32| {
@@ -429,7 +469,10 @@ fn speak(
         }
         more
     };
-    let Some(audio) = tts.generate_with_config(&say.text, &config, Some(callback)) else {
+    let Some(audio) = voice
+        .tts
+        .generate_with_config(&text, &config, Some(callback))
+    else {
         return Err("no audio could be made from the text".into());
     };
     Ok(audio
