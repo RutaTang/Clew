@@ -89,7 +89,7 @@ Clew에게 묻기는 헷갈리는 점을 풀고 코드에 대한 답을 빠르�
 
 점프 모드는 키보드로 Clew의 어디로든 이동하고 모든 기능을 사용할 수 있게 도와줍니다.
 
-<img src="assets/readme/jump.gif" alt="찻집의 pricing.py 위에서 쓰는 점프 모드: ⌘J를 누르면 모든 버튼과 행에 짧은 코드가 붙는다. A를 입력하면 A로 시작하는 코드만 남고, 이어서 I를 입력하면 AI가 붙은 행인 checkout.py가 열린다." width="1000" />
+<img src="assets/readme/jump.gif" alt="찻집의 pricing.py 위에서 쓰는 점프 모드: ⌘J를 누르면 모든 버튼과 행에 짧은 코드가 붙는다. A를 입력하면 A로 시작하는 코드만 남고, 이어서 O를 입력하면 AO가 붙은 행인 checkout.py가 열린다." width="1000" />
 
 ### 음성 모드
 

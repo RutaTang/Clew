@@ -89,7 +89,7 @@ La visite guidée vous aide à comprendre, à travers le code, comment fonctionn
 
 Le mode Saut vous aide à aller partout dans Clew et à utiliser toutes ses fonctions avec le clavier.
 
-<img src="assets/readme/jump.gif" alt="Le mode Saut devant le fichier pricing.py de la boutique de thé : ⌘J pose un court code sur chaque bouton et chaque ligne. Taper A ne garde que les codes qui commencent ainsi, puis I ouvre checkout.py, la ligne marquée AI." width="1000" />
+<img src="assets/readme/jump.gif" alt="Le mode Saut devant le fichier pricing.py de la boutique de thé : ⌘J pose un court code sur chaque bouton et chaque ligne. Taper A ne garde que les codes qui commencent ainsi, puis O ouvre checkout.py, la ligne marquée AO." width="1000" />
 
 ### Mode vocal
 

@@ -36674,13 +36674,15 @@ fn frame_of_window(
             }
         }
     }
-    let before = std::time::Instant::now() - 2 * super::late::UNSAID;
-    for frame in [
-        super::late::frame(before),
-        super::late::frame(std::time::Instant::now()),
-    ] {
+    // Frame after frame up to now, as the screen has them: the waits have
+    // lasted, and what eases is where it was going. Two frames alone showed
+    // the Roadmap's bar, on its way to 16/43, as all but empty.
+    const APART: std::time::Duration = std::time::Duration::from_millis(50);
+    let now = std::time::Instant::now();
+    let frames = (2 * super::late::UNSAID).as_millis() / APART.as_millis();
+    for ago in (0..=frames as u32).rev() {
         let _ = ui.update(
-            &[frame],
+            &[super::late::frame(now - ago * APART)],
             cursor,
             renderer,
             &mut clipboard::Null,
