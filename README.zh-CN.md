@@ -91,7 +91,7 @@ AI 生成的代码越来越多，要跟上它写出的东西也越来越难。Cl
 
 跳转模式帮你用键盘到达 Clew 里的任何地方，使用它的任何功能。
 
-<img src="assets/readme/jump.gif" alt="在小茶店的 pricing.py 上使用跳转模式：按下 ⌘J，每个按钮和每一行上都出现一个短代码。输入 A，只留下以它开头的代码；再输入 I，就打开了标着 AI 的那一行，checkout.py。" width="1000" />
+<img src="assets/readme/jump.gif" alt="在小茶店的 pricing.py 上使用跳转模式：按下 ⌘J，每个按钮和每一行上都出现一个短代码。输入 A，只留下以它开头的代码；再输入 O，就打开了标着 AO 的那一行，checkout.py。" width="1000" />
 
 ### 语音模式
 

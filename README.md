@@ -91,7 +91,7 @@ Ask Clew helps you to resolve confusion and get answers about the code quickly a
 
 Jump Mode helps you to navigate anywhere and use any feature in Clew with your keyboard.
 
-<img src="assets/readme/jump.gif" alt="Jump Mode over the tea shop's pricing.py: ⌘J puts a short code on every button and row. Typing A keeps the codes that begin with it, and I after it opens checkout.py, the row marked AI." width="1000" />
+<img src="assets/readme/jump.gif" alt="Jump Mode over the tea shop's pricing.py: ⌘J puts a short code on every button and row. Typing A keeps the codes that begin with it, and O after it opens checkout.py, the row marked AO." width="1000" />
 
 ### Speak Mode
 
