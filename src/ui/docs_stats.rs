@@ -897,7 +897,9 @@ fn overview_written<'a>(
 }
 
 /// Where the written overview is while it is not on the page: being
-/// written, centred as every page's wait is; or why it could not be, in
+/// written — the Explain All it is written at the end of too: the tour
+/// opens on it with that just begun, and "No Overview" read as if none was
+/// coming — centred as every page's wait is; or why it could not be, in
 /// the colour failures are said in, a line under the header as on every
 /// page; or not written yet, as every empty page is: its mark and its
 /// title, no button under them — the icon at the header's right writes it,
@@ -905,7 +907,7 @@ fn overview_written<'a>(
 /// page with nothing under its header read as one that failed to draw.
 fn overview_status(app: &App) -> Element<'_, Message> {
     let overview = &app.proj.overview;
-    if overview.generating {
+    if overview.generating || app.explaining_all() {
         super::sidebar::empty_state(Glyph::Layout, tr!("Generating Overview…"), "", None)
     } else if let Some(reason) = &overview.failed {
         page_failed(tr!(

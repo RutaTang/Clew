@@ -168,7 +168,8 @@ pub(crate) fn card_reach(app: &App, right: f32, bottom: f32) -> f32 {
 
 /// Where Ask is, in window coordinates: the card in its corner, as tall as
 /// it may grow — else Ask on the strip, which opens it. (The large window
-/// is centred; the tutorial only points at the corner.)
+/// is centred.)
+#[cfg(test)]
 pub(crate) fn ask_corner_rect(app: &App) -> iced::Rectangle {
     let Some(place) = ask_place(app).filter(|_| ask_is_card(app)) else {
         let c = strip_tool_center(app, StripTool::Ask);
@@ -232,7 +233,9 @@ pub(crate) fn ask_layer(app: &App) -> Element<'_, Message> {
     let large = app.ask_view == AskView::Expanded;
     if !large {
         // Under the card the layer takes no clicks: the code gets them.
-        return in_corner(app, card.into());
+        // Its place noted for the tour, which points at it.
+        let card = super::seen::seen(app.main_window, super::seen::What::AskCard, card);
+        return in_corner(app, card);
     }
     // A click on the dimmed window makes the large window a card again.
     let backdrop: Element<'_, Message> = opaque(

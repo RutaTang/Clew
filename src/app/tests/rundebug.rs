@@ -1104,6 +1104,7 @@ fn probe_the_tour_sheet() {
     let placed = || crate::app::tour_sample::Placed {
         root: root.clone(),
         history: true,
+        before_fix: None,
     };
     let sample = |servers: Vec<SetupServer>, calls: Option<usize>| {
         Some(Ok((

@@ -224,6 +224,14 @@ fn a_level_is_written_unasked_once_the_project_is_explained() {
             language: None,
         },
     );
+    // The first of an Explain All's explanations, the rest still to come:
+    // written from them all, at its end — begun on by the tour, it was
+    // written from one, and kept so.
+    app.proj.explain.running = true;
+    let _ = app.update(Message::Arch(ArchMsg::Close));
+    let _ = app.update(Message::Arch(ArchMsg::Show));
+    assert!(app.proj.arch.writing.is_none(), "one explanation in");
+    app.proj.explain.running = false;
     let _ = app.update(Message::Arch(ArchMsg::Close));
     let _ = app.update(Message::Arch(ArchMsg::Show));
     assert!(app.proj.arch.writing_here(), "explained: written unasked");

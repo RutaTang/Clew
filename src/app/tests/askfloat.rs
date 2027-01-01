@@ -224,6 +224,9 @@ fn the_tour_shows_the_ask_card() {
         let _ = app.update(Message::Tutorial(TutorialMsg::Step(1)));
     }
     assert_eq!(app.ask_view, AskView::Compact);
+    // Speak Mode, said to the same card; then away.
+    let _ = app.update(Message::Tutorial(TutorialMsg::Step(1)));
+    assert_eq!(app.ask_view, AskView::Compact);
     let _ = app.update(Message::Tutorial(TutorialMsg::Step(1)));
     assert_eq!(app.ask_view, AskView::Hidden);
     let debug_step = crate::app::tutorial::steps(&app)

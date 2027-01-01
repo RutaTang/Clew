@@ -4861,7 +4861,10 @@ fn the_tutorial_walks_every_step_end_to_end() {
             "step {i}: {title:?} is not on screen"
         );
         let next = if i + 1 == total { "Done" } else { "Next" };
-        let sent = click(sim, next);
+        let mut sent = click(sim, next);
+        // A press puts away the codes the step on Jump Mode shows, which
+        // are not the mode's own: that does nothing.
+        sent.retain(|m| !matches!(m, Message::Window(crate::WindowMsg::JumpEnd)));
         assert!(
             matches!(sent.as_slice(), [Message::Tutorial(TutorialMsg::Step(1))]),
             "step {i}: {next} sent {sent:?}"
@@ -6439,10 +6442,9 @@ fn every_tool_on_the_strip_has_a_shortcut() {
     }
 }
 
-/// The tour goes over the strip once, from its top down — the overview,
-/// the glossary, the graphs, running, Ask at its foot — and
-/// the sidebar in at most two runs: it pointed at the strip, went to the
-/// sidebar and the code, and came back to the strip, and again.
+/// The tour goes over the strip once, from its top down — the project's
+/// pages, its graphs, running, Ask at its foot: it pointed at the strip,
+/// went to the sidebar and the code, and came back to the strip, and again.
 #[test]
 fn the_tour_goes_down_the_strip_once_and_round_the_window_in_order() {
     use crate::app::tutorial::{Anchor, steps};
@@ -6460,10 +6462,9 @@ fn the_tour_goes_down_the_strip_once_and_round_the_window_in_order() {
         .iter()
         .enumerate()
         .filter_map(|(i, s)| {
-            let at = match s.anchor {
-                Anchor::Strip(t) => pos(t),
-                Anchor::RunTools => pos(StripTool::Run),
-                Anchor::AskCorner => super::STRIP_TOP.len(),
+            let at = match s.from? {
+                Anchor::Tools(StripTool::Ask, _) => super::STRIP_TOP.len(),
+                Anchor::Tools(first, _) => pos(first),
                 _ => return None,
             };
             Some((i, at))
@@ -6487,15 +6488,225 @@ fn the_tour_goes_down_the_strip_once_and_round_the_window_in_order() {
         "up the strip again: {:?}",
         titles(&on_strip)
     );
-    let sidebar_runs = all
-        .windows(2)
-        .filter(|w| w[0].anchor != Anchor::Sidebar && w[1].anchor == Anchor::Sidebar)
-        .count();
-    assert!(sidebar_runs <= 2, "the sidebar {sidebar_runs} times over");
 }
 
-/// Every tool on the strip for reading a project has its one tutorial
-/// step, and none has two; and no text field holds the keyboard while the
+/// What a step of the tour opened — a page, a graph, a sheet, a menu, a
+/// file's past — is put away by the next, and by the end of the tour: each
+/// step shows its own and nothing of another's, going on and going back.
+/// (A graph stayed over the steps after it, and a file's past over its
+/// code.)
+#[test]
+fn a_step_of_the_tour_shows_its_own_and_nothing_of_anothers() {
+    let mut app = teashop_in("tour-steps-apart");
+    let _ = app.on_window_resized(README_WINDOW);
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    app.tour_sample = Some(crate::app::tour_sample::Placed {
+        before_fix: clew_core::git::file_history(&root, crate::app::tour_sample::FIXED_FILE, 2)
+            .ok()
+            .and_then(|log| log.into_iter().nth(1))
+            .map(|commit| commit.sha),
+        root: root.clone(),
+        history: true,
+    });
+    // What is open over the window, or in it, that a step may have opened.
+    let open = |app: &App| -> Vec<&'static str> {
+        [
+            ("overview", app.proj.overview.showing),
+            ("architecture", app.proj.arch.showing),
+            ("roadmap", app.proj.road.showing),
+            ("weak spots", app.proj.weak.showing),
+            ("glossary", app.proj.glossary.showing),
+            ("graph", app.proj.overlay.is_some()),
+            ("run panel", app.show_bottom),
+            ("fake run", app.proj.fake.sheet.is_some()),
+            ("ask", app.ask_view != crate::AskView::Hidden),
+            ("margin", app.show_right_panel),
+            ("view menu", app.show_view_menu),
+            ("code menu", app.proj.context_menu.is_some()),
+            ("the past", app.proj.time_travel.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(what, open)| open.then_some(what))
+        .collect()
+    };
+    let opens = |title: &str| -> &'static [&'static str] {
+        match title {
+            "Start with the Overview" => &["overview"],
+            "The Architecture" => &["architecture"],
+            "The Roadmap" => &["roadmap"],
+            "Weak Spots" => &["weak spots"],
+            "Its Own Words" => &["glossary"],
+            "The Call Graph" | "Imports, Types and Tables" => &["graph"],
+            "Run and Debug" => &["run panel"],
+            "Fake Run" => &["fake run"],
+            "Ask Clew" | "Speak Mode" => &["ask"],
+            "Explanations Beside the Code" => &["margin"],
+            "Tools for This File" => &["view menu"],
+            "Why Is This Here?" => &["code menu"],
+            "Time Travel" => &["the past"],
+            _ => &[],
+        }
+    };
+    let before = open(&app);
+    assert!(before.contains(&"overview"), "{before:?}");
+    let task = app.update(Message::Tutorial(TutorialMsg::Begin));
+    readme_settle(&mut app, task);
+    let titles: Vec<String> = crate::app::tutorial::steps(&app)
+        .into_iter()
+        .map(|s| s.title)
+        .collect();
+    assert_eq!(
+        titles.iter().filter(|t| !opens(t).is_empty()).count(),
+        15,
+        "{titles:?}"
+    );
+    for delta in [1, -1] {
+        for _ in 1..titles.len() {
+            let task = app.update(Message::Tutorial(TutorialMsg::Step(delta)));
+            readme_settle(&mut app, task);
+            let title = &titles[app.tutorial.unwrap()];
+            assert_eq!(open(&app), opens(title), "{title}, going {delta}");
+        }
+    }
+    // The past it opens is the function's as the fix found it.
+    let past = titles.iter().position(|t| t == "Time Travel").unwrap();
+    let task = app.update(Message::Tutorial(TutorialMsg::GoTo(past)));
+    readme_settle(&mut app, task);
+    let shown = app.proj.time_travel.as_ref().expect("the past");
+    let source = &shown.viewer.as_ref().expect("its text").source;
+    assert!(
+        source.contains("tax(subtotal(order))"),
+        "total() before the fix: {source}"
+    );
+    // Ended over it, the past goes with the tour, and what the reader had
+    // open is open again.
+    let task = app.update(Message::Tutorial(TutorialMsg::Exit));
+    readme_settle(&mut app, task);
+    assert_eq!(open(&app), before);
+}
+
+/// The card's progress has a part for each chapter, all its steps in them;
+/// a part pressed goes to its chapter's first step, and one on whose first
+/// step the reader is presses nothing.
+#[test]
+fn the_tours_progress_has_a_part_for_each_chapter_to_go_to() {
+    use crate::app::tutorial::{Chapter, chapters, steps};
+    let mut app = reader_app();
+    let _ = app.update(Message::Tutorial(TutorialMsg::Begin));
+    let script = steps(&app);
+    let parts = chapters(&script);
+    assert_eq!(parts.iter().map(|(_, _, n)| n).sum::<usize>(), script.len());
+    assert!(parts.iter().all(|(c, at, _)| script[*at].chapter == *c));
+    // Pressed by where they are: under the count, along the card.
+    let press = |app: &App, from_right: f32| {
+        let count = super::chrome::nth_of(app.tutorial.unwrap() + 1, script.len());
+        let mut sim = sim_of(app);
+        let at = text_at(&mut sim, move |t| t == count, 0).expect("the count");
+        sim.point_at(Point::new(
+            at.x + at.width - from_right,
+            at.y + at.height + 9.0,
+        ));
+        let _ = sim.simulate(iced_test::simulator::click());
+        sent_by(sim)
+    };
+    let last = script.len() - 1;
+    assert!(matches!(
+        press(&app, 3.0).as_slice(),
+        [Message::Tutorial(TutorialMsg::GoTo(to))] if *to == last
+    ));
+    // The chapter before the last, a little further along.
+    let (chapter, first, _) = parts[parts.len() - 2];
+    assert_eq!(chapter, Chapter::KeepYourPlace);
+    let sent = press(&app, 30.0);
+    assert!(matches!(
+        sent.as_slice(),
+        [Message::Tutorial(TutorialMsg::GoTo(to))] if *to == first
+    ));
+    for msg in sent {
+        let _ = app.update(msg);
+    }
+    assert_eq!(app.tutorial, Some(first));
+    let _ = app.update(Message::Tutorial(TutorialMsg::GoTo(last)));
+    assert_eq!(app.tutorial, Some(last));
+    assert!(press(&app, 3.0).is_empty(), "there already");
+}
+
+/// The step on Jump Mode shows its codes, on the window and none on the
+/// card, and they are only to look at: the keys are the tour's still. No
+/// other step shows any.
+#[test]
+fn the_tours_step_on_jump_mode_shows_its_codes() {
+    use crate::app::tutorial::steps;
+    let mut app = reader_app();
+    let _ = app.update(Message::Tutorial(TutorialMsg::Begin));
+    let at = steps(&app)
+        .iter()
+        .position(|s| s.title == "Jump Mode")
+        .expect("its step");
+    let _ = app.update(Message::Tutorial(TutorialMsg::GoTo(at)));
+    draw_window(&app);
+    let dealt = crate::ui::jump::dealt(app.main_window);
+    assert!(dealt.len() > 20, "{} codes", dealt.len());
+    assert!(
+        !dealt.iter().any(|(_, m)| matches!(
+            m,
+            Message::Tutorial(TutorialMsg::Step(_) | TutorialMsg::Exit)
+        )),
+        "a code on the card"
+    );
+    assert!(app.jump.is_none(), "the mode itself is not on");
+    type_key(
+        &mut app,
+        keyboard::Key::Named(keyboard::key::Named::ArrowRight),
+        keyboard::Modifiers::empty(),
+    );
+    assert_eq!(app.tutorial, Some(at + 1), "the tour's keys");
+    draw_window(&app);
+    assert!(crate::ui::jump::dealt(app.main_window).is_empty());
+}
+
+/// A step names the shortcuts as the reader has set them.
+#[test]
+fn the_tour_names_the_shortcuts_as_they_are_set() {
+    use crate::keymap::{Action, Chord};
+    let mut app = reader_app();
+    let body = |app: &App| {
+        crate::app::tutorial::steps(app)
+            .into_iter()
+            .find(|s| s.title == "Jump Mode")
+            .expect("its step")
+            .body
+    };
+    let was = app.keymap.chord(Action::Jump).caps();
+    assert!(body(&app).contains(&was), "{}", body(&app));
+    let other = Chord::parse("cmd+alt+k").expect("a chord");
+    app.keymap.rebind(Action::Jump, other);
+    assert!(body(&app).contains(&other.caps()), "{}", body(&app));
+    assert!(!body(&app).contains(&was));
+}
+
+/// What a step lights that is as tall as what it holds is framed where it
+/// is drawn: Ask's card, which was lit to the height it may grow to.
+#[test]
+fn the_spotlight_frames_asks_card_as_it_is_drawn() {
+    let mut app = reader_app();
+    let _ = app.on_window_resized(WINDOW);
+    let _ = app.update(Message::Ask(AskMsg::Open));
+    draw_window(&app);
+    let card = super::seen::place(app.main_window, super::seen::What::AskCard)
+        .expect("noted as it is drawn");
+    let mut sim = sim_of(&app);
+    let head = text_at(&mut sim, |t| t == "New Session", 0).expect("its head");
+    assert!(card.contains(head.center()), "{card:?} {head:?}");
+    assert!(head.y - card.y < 24.0, "from its top: {card:?} {head:?}");
+    let room = super::askfloat::ask_corner_rect(&app);
+    assert!(card.height <= room.height, "{card:?} {room:?}");
+    assert_eq!(card.width, room.width);
+}
+
+/// Every tool on the strip that shows a project, runs it or answers about
+/// it is lit by a step of the tour — the Architecture, the Roadmap and Weak
+/// Spots had none, added since it was written; and no text field holds the keyboard while the
 /// tour shows its tab — the SEARCH box did, and took the → and Enter that
 /// step the tour.
 #[test]
@@ -6509,31 +6720,23 @@ fn the_tutorial_points_at_each_tool_and_leaves_no_field_holding_its_keys() {
         .into_iter()
         .chain(super::toolbar::STRIP_FOOT)
     {
-        let on: Vec<&str> = all
-            .iter()
-            .filter(|s| s.anchor == Anchor::Strip(tool))
-            .map(|s| s.title.as_str())
-            .collect();
-        let reads = matches!(
+        let pos = |t| super::STRIP_TOP.iter().position(|x| *x == t);
+        let lit = |s: &&crate::app::tutorial::TutStep| match s.from {
+            Some(Anchor::Tools(first, last)) => {
+                first == tool || last == tool || (pos(first) < pos(tool) && pos(tool) < pos(last))
+            }
+            _ => false,
+        };
+        // Code Statistics says itself, and the other two hold no feature.
+        let plain = matches!(
             tool,
-            StripTool::Overview
-                | StripTool::Glossary
-                | StripTool::ProjectMaps
-                | StripTool::CallGraph
-                | StripTool::TypeMap
-                | StripTool::ImportGraph
+            StripTool::Stats | StripTool::More | StripTool::Settings
         );
-        assert_eq!(on.len(), usize::from(reads), "{tool:?}: {on:?}");
+        assert_eq!(all.iter().any(|s| lit(&s)), !plain, "{tool:?}");
     }
-    // The four ways to run have one step, over the four of them.
-    assert_eq!(
-        all.iter().filter(|s| s.anchor == Anchor::RunTools).count(),
-        1
-    );
     let at = |title: &str| all.iter().position(|s| s.title == title).unwrap();
-    assert!(all[at("Types and Their Kinds")].anchor == Anchor::Strip(StripTool::TypeMap));
-    assert!(all.iter().any(|s| s.anchor == Anchor::AskCorner));
-    assert!(all.iter().any(|s| s.anchor == Anchor::FileTools));
+    assert!(all.iter().any(|s| s.anchor == Anchor::Ask));
+    assert!(all.iter().any(|s| s.from == Some(Anchor::FileTools)));
     assert!(all.iter().any(|s| s.anchor == Anchor::ViewMenu));
     let search = at("Search the Project");
 
@@ -6559,6 +6762,9 @@ fn the_tutorial_points_at_each_tool_and_leaves_no_field_holding_its_keys() {
         "the step shows the tab"
     );
     let mut ui = UserInterface::build(super::view(&app), WINDOW, cache, &mut renderer);
+    // The step looks its word up, after the pause a search waits.
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let _in_it = runtime.enter();
     for mut op in widget_ops(task) {
         loop {
             ui.operate(&renderer, &mut black_box(&mut *op));
@@ -12224,7 +12430,7 @@ fn the_maps_header_says_its_views_in_words() {
             None,
             None,
             super::PickShown::Row(None),
-            WINDOW,
+            (None, WINDOW),
             iced::widget::space().into(),
         )
     };
@@ -20954,6 +21160,19 @@ fn the_overview_regenerates_from_its_menu() {
         ),
         "{sent:?}"
     );
+    // None written yet, and an Explain All that writes it at its end under
+    // way: it is on its way, not missing. One of a file alone writes none.
+    let written = app.proj.overview.content.take();
+    app.proj.explain.running = true;
+    let mut sim = sim_elem(super::overview_home(&app));
+    assert!(shows(&mut sim, "Generating Overview…"));
+    assert!(!shows(&mut sim, "No Overview"));
+    drop(sim);
+    app.proj.explain.running = false;
+    let mut sim = sim_elem(super::overview_home(&app));
+    assert!(shows(&mut sim, "No Overview"));
+    drop(sim);
+    app.proj.overview.content = written;
     // Writing it: a plain line where it will be, the menu shut.
     app.proj.overview.generating = true;
     let mut sim = sim_elem(super::overview_home(&app));
@@ -21269,7 +21488,7 @@ fn the_heat_toggle_keeps_its_width() {
             None,
             None,
             super::PickShown::Row(None),
-            WINDOW,
+            (None, WINDOW),
             space().into(),
         );
         let mut sim = sim_elem(frame);
@@ -21333,7 +21552,7 @@ fn a_lists_counts_go_under_its_title_where_they_do_not_fit() {
             None,
             None,
             super::PickShown::Row(None),
-            WINDOW,
+            (None, WINDOW),
             space().into(),
         );
         let mut sim = sim_elem(frame);
@@ -36499,6 +36718,24 @@ fn frame_pointed(app: &App, dir: &std::path::Path, name: &str, size: Size, curso
     let _ = frame_of_window(app, &dir.join(name), size, cursor, &mut renderer, cache);
 }
 
+/// [`frame_at_2x`]'s picture once what moves has come to rest: each thing
+/// where it was going, and what is framed where it is drawn.
+fn frame_settled(app: &App, dir: &std::path::Path, name: &str, size: Size) {
+    let (mut renderer, mut cache) = (window_renderer(), Cache::default());
+    let cursor = mouse::Cursor::Unavailable;
+    // Frames gone by already: what moves is measured against the clock.
+    let began = std::time::Instant::now() - std::time::Duration::from_secs(5);
+    let mut ui = UserInterface::build(super::view(app), size, cache, &mut renderer);
+    for frame in 0..180 {
+        let at = began + std::time::Duration::from_millis(16 * frame);
+        let (mut null, mut sent) = (clipboard::Null, Vec::new());
+        let frame = [super::late::frame(at)];
+        let _ = ui.update(&frame, cursor, &mut renderer, &mut null, &mut sent);
+    }
+    cache = ui.into_cache();
+    let _ = frame_of_window(app, &dir.join(name), size, cursor, &mut renderer, cache);
+}
+
 /// `app`'s window, `size` large, drawn by itself and again once the pointer
 /// was at each of `over` and the wheel turned sideways there: that all of it
 /// can be. At a quarter of its size, for the software renderer CI has on
@@ -36956,6 +37193,11 @@ fn readme_open_at(app: &mut App, rel: &str, name: &str) -> usize {
 /// from 1, and its highlighting, as the runtime would (its blame, which git
 /// reads, left unread).
 fn readme_land(app: &mut App, rel: &str, line: usize) {
+    let _ = readme_landed(app, rel, line);
+}
+
+/// [`readme_land`], with what the app does next, its functions known.
+fn readme_landed(app: &mut App, rel: &str, line: usize) -> iced::Task<Message> {
     let root = app.proj.project.as_ref().unwrap().root.clone();
     let abs = root.join(rel);
     let source = Arc::new(std::fs::read_to_string(&abs).unwrap());
@@ -36980,7 +37222,7 @@ fn readme_land(app: &mut App, rel: &str, line: usize) {
             crate::app::languages::inactive_of(&source, key, &abs, Some(&root), &target, &facts)
         })
         .unwrap_or_default();
-    let _ = app.update(Message::Editor(EditorMsg::Highlighted {
+    let next = app.update(Message::Editor(EditorMsg::Highlighted {
         stamp: app.stamp(),
         abs,
         src_hash: crate::incremental::content_hash(source.as_bytes()),
@@ -36994,6 +37236,7 @@ fn readme_land(app: &mut App, rel: &str, line: usize) {
     // Its blame left unread, no date is on its way to a function's card: the
     // room the card keeps for one stood empty.
     app.proj.git_latest.clear();
+    next
 }
 
 /// What a model would write of Tea Shop for its Overview, true of its code.
@@ -38679,6 +38922,180 @@ fn probe_the_readme_pictures() {
     shoot(&mut app, "run-2");
 }
 
+/// Every step of the tour, on Tea Shop, drawn as the reader sees it, to
+/// numbered PNGs in the folder `TUTOR_SHOT` names: `PROBE_LIGHT` in the
+/// light theme, `TUTOR_SIZE=WxH` in a window of that size, `TUTOR_LANG=zh`
+/// in that language, `TUTOR_STEPS=4,9` those steps alone. Not a test of
+/// anything: a way to look at them. What a model writes as the tour starts
+/// is staged, as the README's pictures have it, and no model is asked. The
+/// steps a language server answers ask the pyright `TUTOR_PYRIGHT` names
+/// (its `pyright-langserver`), where it does.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a probe: draws the tour's steps to TUTOR_SHOT"]
+async fn probe_the_tutorial() {
+    let lang = match std::env::var("TUTOR_LANG").as_deref() {
+        Ok("zh") => crate::i18n::Lang::Zh,
+        Ok("ja") => crate::i18n::Lang::Ja,
+        Ok("ko") => crate::i18n::Lang::Ko,
+        Ok("fr") => crate::i18n::Lang::Fr,
+        _ => crate::i18n::Lang::En,
+    };
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        crate::i18n::with_lang(lang, || tutorial_drawn(&handle));
+    })
+    .await
+    .unwrap();
+}
+
+/// [`probe_the_tutorial`]'s work, off the runtime its server lives on.
+fn tutorial_drawn(server: &tokio::runtime::Handle) {
+    let Some(dir) = std::env::var_os("TUTOR_SHOT")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+    else {
+        eprintln!("skipped: TUTOR_SHOT is not set");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let _no_keys = crate::app::tests::EnvVars::new()
+        .remove("ANTHROPIC_API_KEY")
+        .remove("OPENAI_API_KEY")
+        .remove("DEEPSEEK_API_KEY");
+    let size = std::env::var("TUTOR_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or(README_WINDOW);
+    let mut app = readme_teashop();
+    assert!(app.llm_config().is_none(), "a model key is configured");
+    let _ = app.on_window_resized(size);
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    for (rel, name, summary) in [
+        (
+            "teashop/pricing.py",
+            "total",
+            "The final amount to charge for an `Order`: every discount it earns taken off the subtotal, never below zero, then `tax` on what is left, rounded to cents. It keeps the order of the two in one place.",
+        ),
+        (
+            "teashop/pricing.py",
+            "tax",
+            "The tax on `amount`, at the shop's one rate.",
+        ),
+        (
+            "teashop/pricing.py",
+            "subtotal",
+            "What the order's lines come to, before discounts and tax.",
+        ),
+        ("teashop/checkout.py", "checkout", README_CHECKOUT),
+    ] {
+        app.explain_cache_mut().insert(
+            crate::explain::Node::Function {
+                file: root.join(rel),
+                name: name.into(),
+                ordinal: 0,
+            },
+            crate::explain::Cached {
+                calls: Vec::new(),
+                summary: summary.into(),
+                prompt_hash: 1,
+                detail: None,
+                basis: None,
+                language: None,
+            },
+        );
+    }
+    let _ = app.install_overview(readme_overview());
+    app.proj.docs.files = ["models", "discounts"]
+        .iter()
+        .map(|name| {
+            let rel = format!("teashop/{name}.py");
+            let source = std::fs::read_to_string(root.join(&rel)).unwrap();
+            clew_protocol::DocFile {
+                doc: String::new(),
+                rel,
+                items: clew_core::apidoc::build_file(&source, "python"),
+                terms: Vec::new(),
+            }
+        })
+        .collect();
+    app.proj.docs.generation += 1;
+    app.llm_config_cache = Some(Some(crate::app::tests::unreachable_llm()));
+    if let Some(pyright) = std::env::var_os("TUTOR_PYRIGHT") {
+        let client = server
+            .block_on(crate::lsp::client::LspClient::start(
+                std::path::Path::new(&pyright),
+                &["--stdio".to_string()],
+                &root,
+                None,
+            ))
+            .expect("pyright starts");
+        app.lsp_gen.insert("python".into(), 1);
+        let task = app.update(Message::Lsp(crate::LspMsg::StartResult {
+            stamp: app.transport_stamp(),
+            language: "python".into(),
+            generation: 1,
+            result: Ok(client),
+        }));
+        readme_settle(&mut app, task);
+    }
+    app.tour_sample = Some(crate::app::tour_sample::Placed {
+        before_fix: clew_core::git::file_history(&root, crate::app::tour_sample::FIXED_FILE, 2)
+            .ok()
+            .and_then(|log| log.into_iter().nth(1))
+            .map(|commit| commit.sha),
+        root: root.clone(),
+        history: true,
+    });
+    let only: Option<Vec<usize>> = std::env::var("TUTOR_STEPS")
+        .ok()
+        .map(|s| s.split(',').filter_map(|n| n.parse().ok()).collect());
+    let task = app.update(Message::Tutorial(TutorialMsg::Begin));
+    readme_settle(&mut app, task);
+    crate::theme::set_light(std::env::var_os("PROBE_LIGHT").is_some());
+    let total = crate::app::tutorial::steps(&app).len();
+    for at in 0..total {
+        assert_eq!(app.tutorial, Some(at));
+        app.proj.arch.written = Some(readme_levels());
+        if app.proj.road.showing {
+            road_planned_as(&mut app, &TEASHOP_ROUTE);
+        }
+        app.status.clear();
+        if only.as_ref().is_none_or(|only| only.contains(&(at + 1))) {
+            // What a server finds comes a moment after the file is open.
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            app.sync_lsp_snapshots();
+            let name = format!("step-{:02}", at + 1);
+            frame_settled(&app, &dir, &name, size);
+        }
+        let task = app.update(Message::Tutorial(TutorialMsg::Step(1)));
+        readme_settle(&mut app, task);
+    }
+    assert_eq!(app.tutorial, None, "past the last step, over");
+}
+
+/// Run `task` and feed `app` all that comes of it, then land the read the
+/// pane waits for, if it waits for one.
+fn readme_settle(app: &mut App, task: iced::Task<Message>) {
+    crate::app::tests::drive(app, task, |m| {
+        !matches!(m, Message::Editor(EditorMsg::FileLoaded { .. }))
+    });
+    if app.proj.link.pane_pending[app.proj.active].is_none() {
+        return;
+    }
+    let Some((abs, at, _)) = app.proj.landing.clone() else {
+        return;
+    };
+    let root = app.proj.project.as_ref().unwrap().root.clone();
+    let rel = clew_core::rel_string(abs.strip_prefix(&root).unwrap());
+    let next = readme_landed(app, &rel, at + 1);
+    crate::app::tests::drive(app, next, |m| {
+        !matches!(m, Message::Editor(EditorMsg::FileLoaded { .. }))
+    });
+}
+
 /// The code's right-click menu in its states — a Rust file with text
 /// selected in a file of tests, one no language server answers for, a
 /// Python test, a Lean file, a gutter ▶'s, and the first in a window too
@@ -40185,7 +40602,7 @@ fn the_roadmap_page_draws_every_state_over_itself() {
     let next = reading.next.expect("a stop to read next");
     says(
         &app,
-        &["Roadmap", "NEXT", "READING ORDER", "Open Code", "0/43"],
+        &["Roadmap", "NEXT", "READING ORDER", "Open Code", "0/44"],
         &["REACHED FROM", "Go Inside", "Nothing to Read"],
     );
 
@@ -40220,7 +40637,7 @@ fn the_roadmap_page_draws_every_state_over_itself() {
     // Back out: the stop counts what was ticked in it.
     let _ = app.update(Message::Road(RoadMsg::Up(0)));
     frame(&app, &mut cache);
-    says(&app, &["1/43", "READING ORDER"], &["Mark Not Understood"]);
+    says(&app, &["1/44", "READING ORDER"], &["Mark Not Understood"]);
     let reading = app.road_reading().expect("a reading");
     assert_ne!(reading.next, Some(checkout), "read, it is not the next");
     assert_eq!(reading.next, Some(next), "the first unread still is");

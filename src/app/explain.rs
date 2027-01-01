@@ -276,6 +276,15 @@ impl App {
         self.proj.explain.cache_seq += 1;
     }
 
+    /// Whether an Explain All is under way: what is written from all the
+    /// explanations — a level's text, a route — waits for the last of them
+    /// (`on_explain_done`). Written at the first, it was paid for knowing
+    /// next to nothing of the project, and kept.
+    pub(crate) fn explaining_all(&self) -> bool {
+        let explain = &self.proj.explain;
+        explain.running && !explain.pass_automatic && explain.pass_target.is_none()
+    }
+
     /// The in-memory explanation cache, for a change (copy-on-write when a
     /// background merge still holds the previous version). A change made
     /// here is NOT saved: a save writes the entries in

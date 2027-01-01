@@ -609,6 +609,12 @@ fn a_route_is_planned_unasked_once_the_project_is_explained() {
             language: None,
         },
     );
+    // The first of an Explain All's explanations: planned at its end.
+    app.proj.explain.running = true;
+    let _ = app.update(Message::Road(RoadMsg::Close));
+    let _ = app.update(Message::Road(RoadMsg::Show));
+    assert!(app.proj.road.planning.is_none(), "one explanation in");
+    app.proj.explain.running = false;
     let _ = app.update(Message::Road(RoadMsg::Close));
     let _ = app.update(Message::Road(RoadMsg::Show));
     assert!(app.proj.road.planning_here(), "explained: planned unasked");

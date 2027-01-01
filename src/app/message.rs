@@ -2939,6 +2939,14 @@ pub enum TutorialMsg {
     Begin,
     /// Move the tutorial by `delta` steps (+1 next, -1 back); past the end ends it.
     Step(i32),
+    /// Go to this step of the tour (a chapter's first).
+    GoTo(usize),
+    /// Open the code's menu at the caret: the tour's own, for the step
+    /// about a row of it.
+    CodeMenu,
+    /// Time Travel, begun on the function at the caret as this commit left
+    /// it: the tour's own, for the step about it.
+    Past(String),
     /// End the tutorial.
     Exit,
 }
@@ -3983,6 +3991,9 @@ impl TutorialMsg {
             | TutorialMsg::BeginIn(_)
             | TutorialMsg::Begin
             | TutorialMsg::Step(..)
+            | TutorialMsg::GoTo(..)
+            | TutorialMsg::CodeMenu
+            | TutorialMsg::Past(..)
             | TutorialMsg::Exit => None,
         }
     }

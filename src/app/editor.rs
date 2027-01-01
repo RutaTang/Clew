@@ -720,8 +720,6 @@ impl App {
             Some(lang) => self.ensure_lsp(clew_core::lsp::registry::slot_language(lang)),
             None => Task::none(),
         };
-        // What the tour's step waits to show of this file, if it does.
-        let tour = self.tour_file_loaded(&abs);
         // What the History view waits for this file to open for.
         let after = self.after_history_open(&abs);
         // A SQL file's names peek and go to their definitions from the
@@ -733,9 +731,7 @@ impl App {
         let content = self.content_tasks(abs, source, lang_key);
         // Symbols arrive later via `Highlighted`; follow_caret there resolves the
         // enclosing function. Here it shows the file until then.
-        self.follow_caret(Task::batch([
-            scroll, lsp_task, content, tour, after, schema,
-        ]))
+        self.follow_caret(Task::batch([scroll, lsp_task, content, after, schema]))
     }
 
     /// `pane`'s file, just opened at line `target`, scrolled there: its code
@@ -1044,8 +1040,10 @@ impl App {
                 v.highlighted = true;
             }
         }
-        // Symbols just landed — resolve the function under the caret.
-        self.follow_caret(Task::none())
+        // Symbols just landed — resolve the function under the caret, and
+        // show what the tour's step waits to show of one, if it does.
+        let tour = self.tour_file_loaded(&abs);
+        self.follow_caret(tour)
     }
 
     /// Build the viewer from a clew-server `FileContent` reply — the server-side

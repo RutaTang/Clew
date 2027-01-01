@@ -701,12 +701,19 @@ pub(crate) fn context_menu<'a>(app: &App, menu: &'a crate::ContextMenu) -> Eleme
             None => slot(),
         };
         let spends = r.spends;
+        // The tour points at this one.
+        let why = matches!(r.msg, Message::TimeTravel(TimeTravelMsg::WhyIsThisHere));
         let item = super::toolbar::context_item(
             r.icon,
             r.label.into_owned(),
             keys,
             r.able.then_some(r.msg),
         );
+        let item = if why {
+            super::seen::seen(app.main_window, super::seen::What::WhyRow, item)
+        } else {
+            item
+        };
         if r.able && spends {
             super::toolbar::tip_at(
                 item,

@@ -1248,6 +1248,7 @@ fn a_reopened_project_goes_back_where_it_was_read() {
     app.tour_sample = Some(crate::app::tour_sample::Placed {
         root: root.clone(),
         history: false,
+        before_fix: None,
     });
     scan_synchronously(&mut app, root);
     assert!(app.proj.overview.showing);
@@ -30776,6 +30777,8 @@ fn the_tour_gives_the_layout_back() {
     open_synchronously(&mut app, "src/lib.rs", None);
     app.show_right_panel = true;
     app.sidebar = SidebarTab::Progress;
+    let _ = app.on_window_resized(iced::Size::new(1440.0, 900.0));
+    app.sidebar_width = 222.0;
     for end in [
         Message::Tutorial(TutorialMsg::Exit),
         Message::Tutorial(TutorialMsg::Step(1_000)),
@@ -30783,10 +30786,13 @@ fn the_tour_gives_the_layout_back() {
         let _ = app.update(Message::Tutorial(TutorialMsg::Begin));
         let _ = app.update(Message::Tutorial(TutorialMsg::Step(1)));
         assert!(app.tutorial.is_some());
+        // As wide as the card that stands over it, for the tour.
+        assert_eq!(app.sidebar_width, crate::app::tutorial::TOUR_SIDEBAR_W);
         let _ = app.update(end);
         assert!(app.tutorial.is_none());
         assert!(app.show_right_panel, "the margin stayed hidden");
         assert_eq!(app.sidebar, SidebarTab::Progress);
+        assert_eq!(app.sidebar_width, 222.0);
         assert!(!app.show_tools_menu);
     }
 }
@@ -41030,7 +41036,7 @@ fn the_tour_points_at_the_glossary_on_the_strip_and_stays_short() {
     let all = steps(&app);
     let glossary = all
         .iter()
-        .filter(|s| s.anchor == Anchor::Strip(StripTool::Glossary))
+        .filter(|s| s.from == Some(Anchor::Tools(StripTool::Glossary, StripTool::Glossary)))
         .count();
     assert_eq!(glossary, 1);
     let at = |tool| crate::ui::STRIP_TOP.iter().position(|t| *t == tool);

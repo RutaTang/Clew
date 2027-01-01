@@ -58,7 +58,7 @@ pub(crate) fn graph_modal_frame<'a>(
     search: Option<(Element<'a, Message>, f32)>,
     languages: Option<Element<'a, Message>>,
     picked: PickShown<'a>,
-    window: iced::Size,
+    (on, window): (Option<iced::window::Id>, iced::Size),
     body: Element<'a, Message>,
 ) -> Element<'a, Message> {
     // As large as the window allows, an edge of it left round — it was
@@ -405,6 +405,7 @@ pub(crate) fn graph_modal_frame<'a>(
         .max_height(height)
         .padding(MODAL_PAD)
         .style(theme::modal_panel);
+    let panel = super::seen::seen(on, super::seen::What::Graph, panel);
 
     modal(
         panel,
@@ -534,7 +535,10 @@ pub(crate) fn project_graph_modal(app: &App, overlay: crate::Overlay) -> Element
         search,
         Some(languages_filter(app)),
         picked,
-        iced::Size::new(app.window_width, app.window_height),
+        (
+            app.main_window,
+            iced::Size::new(app.window_width, app.window_height),
+        ),
         body,
     )
 }
