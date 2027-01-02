@@ -6,6 +6,11 @@ buttons, one for each system (download-macos*.svg, download-windows*.svg,
 download-linux*.svg), and the note that Clew edits nothing (note*.svg, with a
 narrower one for phones).
 
+The README asks for the dark one where the reader's system is dark, and the
+page may be light all the same: GitHub has a theme of its own, which may be a
+light one at night. So each stands on a ground of its own, never pale ink on
+a white page, and follows the page where the browser can tell it (`Colours`).
+
 To make the languages again, and, with a folder of fonts, the others:
 
     python3 scripts/readme-drawings.py [/folder/with/fonts]
@@ -60,7 +65,9 @@ BUTTONS = [
 # The suffix of each theme's file, the button's colour and its words'.
 THEMES = [("", "#1d1d1f", "#fff"), (".dark", "#f5f5f7", "#1d1d1f")]
 # The same for a system to come: an outline, as there is nothing to press, the
-# colour of its name and of the ribbon over its corner, and the ribbon's words'.
+# colour of its name and of the ribbon over its corner, and that of the
+# ribbon's words and of the ground in the outline: GitHub's page in that theme,
+# so that on its own page the ground is not seen.
 SOON = [("", "#d1d9e0", "#1f2328", "#fff"), (".dark", "#3d444d", "#f0f6fc", "#0d1117")]
 
 HEIGHT = 48
@@ -97,6 +104,41 @@ BLOCKS = [("", "#f6f8fa", "#d1d9e0", "#1f2328"), (".dark", "#151b23", "#3d444d",
 INK = "ink"
 # Every outline of a mark after its first: a badge's letters.
 REST = "rest"
+
+
+class Colours:
+    """The colours of a drawing in one theme (`theme` is its file's suffix),
+    which are its shapes' own attributes, and what they are in the other one,
+    as a style for a page that turns out to be in that.
+
+    Chrome and Firefox tell a picture the theme of the page it is on. Safari
+    tells it the system's, which is what the README has gone by already: there
+    the style could only undo a right choice, so it is kept from Safari, by a
+    font no other browser knows. Clew's own Markdown view reads no such rules,
+    and goes by the file."""
+
+    def __init__(self, theme):
+        self.dark, self.rules = bool(theme), []
+
+    def __call__(self, **kinds):
+        """The attributes of a shape whose `fill`, `stroke` or both are these
+        in the light theme and in the dark one."""
+        ours = " ".join(f'{kind}="{pair[self.dark]}"' for kind, pair in kinds.items())
+        theirs = ";".join(f"{kind}:{pair[not self.dark]}" for kind, pair in kinds.items() if pair[0] != pair[1])
+        if not theirs:
+            return ours
+        if theirs not in self.rules:
+            self.rules.append(theirs)
+        return f'class="c{self.rules.index(theirs)}" {ours}'
+
+    def style(self):
+        """The line that goes before the shapes."""
+        rules = "".join(f".c{n}{{{rule}}}" for n, rule in enumerate(self.rules))
+        other = "light" if self.dark else "dark"
+        return (
+            "  <style>@supports not (font:-apple-system-body)"
+            f"{{@media(prefers-color-scheme:{other}){{{rules}}}}}</style>\n"
+        )
 
 # The note that Clew edits nothing, in the languages of `BUTTONS` and in their
 # order: what it says, and the steps under it.
@@ -412,10 +454,11 @@ def languages(icons):
     rows = -(-len(LANGUAGES) // ACROSS)
     height = rows * TALL + (rows - 1) * BETWEEN
     said = ", ".join(name for name, *_ in LANGUAGES)
-    for theme, ground, edge, ink in BLOCKS:
-        dark = bool(theme)
+    themes, grounds, edges, inks = zip(*BLOCKS)
+    for theme in themes:
+        colours = Colours(theme)
         body = ""
-        for n, (name, code, size, colours, under) in enumerate(LANGUAGES):
+        for n, (name, code, size, tones, under) in enumerate(LANGUAGES):
             short_of = ACROSS * rows - len(LANGUAGES) if n // ACROSS == rows - 1 else 0
             left = (n % ACROSS + short_of / 2) * (BLOCK + BETWEEN)
             top = n // ACROSS * (TALL + BETWEEN)
@@ -444,20 +487,19 @@ def languages(icons):
                 within = (inset, 0, 0, -inset, middle - (x0 + x1) / 2 * inset)
                 within += (top + LOGO_AT + (y0 + y1) / 2 * inset,)
                 mark += f'<path fill="{under}" d="{drawn(parts[:1], within)}"/>'
-            for which, light, night in colours:
+            for which, *pair in tones:
                 if which == REST:
                     chosen = parts[1:]
                 else:
                     chosen = parts if which is None else [parts[i] for i in which]
-                colour = night if dark else light
-                colour = {INK: ink, "kotlin": "url(#kotlin)"}.get(colour, colour)
-                mark += f'<path fill="{colour}" d="{drawn(chosen, matrix)}"/>'
+                pair = [{INK: ink, "kotlin": "url(#kotlin)"}.get(tone, tone) for tone, ink in zip(pair, inks)]
+                mark += f'<path {colours(fill=pair)} d="{drawn(chosen, matrix)}"/>'
             _, end = inter.set(name, 0, 0, NAME_SIZE)
             word, _ = inter.set(name, middle - end / 2, top + NAME_AT, NAME_SIZE)
             body += (
                 f'  <rect x="{short(left + 0.5)}" y="{top + 0.5}" width="{short(BLOCK - 1)}" '
-                f'height="{TALL - 1}" rx="12" fill="{ground}" stroke="{edge}"/>\n'
-                f'  {mark}<path fill="{ink}" d="{word}"/>\n'
+                f'height="{TALL - 1}" rx="12" {colours(fill=grounds, stroke=edges)}/>\n'
+                f'  {mark}<path {colours(fill=inks)} d="{word}"/>\n'
             )
         out = ASSETS / "readme" / f"languages{theme}.svg"
         out.write_text(
@@ -467,7 +509,7 @@ def languages(icons):
             '  <linearGradient id="kotlin" x1="1" y1="0" x2="0" y2="1">'
             '<stop offset="0" stop-color="#e44857"/><stop offset=".47" stop-color="#c711e1"/>'
             '<stop offset="1" stop-color="#7f52ff"/></linearGradient>\n'
-            f"{body}</svg>\n",
+            f"{colours.style()}{body}</svg>\n",
             encoding="utf-8",
         )
         print(out.name, f"{WIDTH}x{height}", out.stat().st_size)
@@ -605,25 +647,26 @@ def note(folder):
             at = over + (leading - mark) / 2
             scale = mark / 24
 
-            def box(ground, edge, blue, ink, style=""):
+            def box(ground, blue, ink):
                 return (
-                    f"{style}"
-                    f'  <rect x=".5" y=".5" width="{wide - 1}" height="{height - 1}" rx="12" {ground} {edge}/>\n'
+                    f'  <rect x=".5" y=".5" width="{wide - 1}" height="{height - 1}" rx="12" {ground}/>\n'
                     f'  <path transform="translate({side} {short(at)}) scale({short(scale)})" fill="none" '
                     f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" {blue} d="{INFO}"/>\n'
                     f'  <path {ink} d="{path}"/>\n'
                 )
 
             if wide == WIDTH:
-                made = [
-                    (theme, wide, box(f'fill="{g}"', f'stroke="{e}"', f'stroke="{b}"', f'fill="{i}"'))
-                    for theme, g, e, b, i in CALLED
-                ]
+                themes, grounds, edges, blues, inks = zip(*CALLED)
+                made = []
+                for theme in themes:
+                    colours = Colours(theme)
+                    body = box(colours(fill=grounds, stroke=edges), colours(stroke=blues), colours(fill=inks))
+                    made.append((theme, wide, colours.style() + body))
             else:
                 rules = [f".g{{fill:{g};stroke:{e}}}.b{{stroke:{b}}}.i{{fill:{i}}}" for _, g, e, b, i in CALLED]
                 style = f"  <style>{rules[0]}@media(prefers-color-scheme:dark){{{rules[1]}}}</style>\n"
                 # Larger than it is drawn for, to fill a phone held sideways too.
-                made = [(".small", 560, box('class="g"', "", 'class="b"', 'class="i"', style))]
+                made = [(".small", 560, style + box('class="g"', 'class="b"', 'class="i"'))]
             for suffix, shown, body in made:
                 out = ASSETS / "readme" / f"note{language}{suffix}.svg"
                 out.write_text(
@@ -651,12 +694,12 @@ def buttons(icons, folder):
         path = icons.outline(icons.cmap[code], scale, at - left * scale, foot + bottom * scale)
         return path, at + (right - left) * scale
 
-    def save(name, said, width, shapes):
+    def save(name, said, width, colours, shapes):
         out = ASSETS / "readme" / name
         out.write_text(
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{HEIGHT}" '
             f'viewBox="0 0 {width} {HEIGHT}" role="img" aria-label="{said}">\n'
-            f"  <title>{said}</title>\n" + "".join(f"  {shape}\n" for shape in shapes) + "</svg>\n",
+            f"  <title>{said}</title>\n{colours.style()}" + "".join(f"  {shape}\n" for shape in shapes) + "</svg>\n",
             encoding="utf-8",
         )
         print(out.name, width, out.stat().st_size)
@@ -668,14 +711,17 @@ def buttons(icons, folder):
         apple, x = mark(APPLE, APPLE_HEIGHT, above=0.8)
         said, x = words(inter, text, other, x + GAP, SIZE)
         width = round(x + PAD + 2)
-        for theme, ground, ink in THEMES:
+        themes, grounds, inks = zip(*THEMES)
+        for theme in themes:
+            colours = Colours(theme)
             save(
                 f"download-macos{language}{theme}.svg",
                 text,
                 width,
+                colours,
                 [
-                    f'<rect width="{width}" height="{HEIGHT}" rx="{HEIGHT // 2}" fill="{ground}"/>',
-                    f'<path fill="{ink}" d="{apple}{said}"/>',
+                    f'<rect width="{width}" height="{HEIGHT}" rx="{HEIGHT // 2}" {colours(fill=grounds)}/>',
+                    f'<path {colours(fill=inks)} d="{apple}{said}"/>',
                 ],
             )
 
@@ -693,20 +739,23 @@ def buttons(icons, folder):
         width = round(max(x for *_, x in drawn) + BESIDE)
         aside = AWAY * math.sqrt(0.5)
         middle = f"{short(width - HEIGHT / 2 + aside)} {short(HEIGHT / 2 - aside)}"
+        themes, edges, inks, grounds = zip(*SOON)
         for system, name, shape, _ in drawn:
-            for theme, edge, ink, ground in SOON:
+            for theme in themes:
+                colours = Colours(theme)
                 save(
                     f"download-{system}{language}{theme}.svg",
                     f"{name}: {soon}",
                     width,
+                    colours,
                     [
                         f'<clipPath id="button"><rect width="{width}" height="{HEIGHT}" rx="{HEIGHT // 2}"/></clipPath>',
                         f'<rect x=".5" y=".5" width="{width - 1}" height="{HEIGHT - 1}" '
-                        f'rx="{short((HEIGHT - 1) / 2)}" fill="none" stroke="{edge}"/>',
-                        f'<path fill="{ink}" d="{shape}"/>',
+                        f'rx="{short((HEIGHT - 1) / 2)}" {colours(fill=grounds, stroke=edges)}/>',
+                        f'<path {colours(fill=inks)} d="{shape}"/>',
                         f'<g clip-path="url(#button)"><g transform="translate({middle}) rotate(45)">'
-                        f'<path fill="{ink}" d="M{-HEIGHT} {-BROAD // 2}h{2 * HEIGHT}v{BROAD}h{-2 * HEIGHT}z"/>'
-                        f'<path fill="{ground}" d="{over}"/></g></g>',
+                        f'<path {colours(fill=inks)} d="M{-HEIGHT} {-BROAD // 2}h{2 * HEIGHT}v{BROAD}h{-2 * HEIGHT}z"/>'
+                        f'<path {colours(fill=grounds)} d="{over}"/></g></g>',
                     ],
                 )
 

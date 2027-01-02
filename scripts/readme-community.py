@@ -5,7 +5,8 @@ star-history.svg and download-history.svg, each for GitHub's light theme and
 for its dark one. Each chart is drawn on a ground of its own, the theme's
 page: where a reader's device asks for dark and the page stays light (or the
 other way round), the one shown is still ink on its own ground, never pale
-ink on a white page.
+ink on a white page. And where the browser can tell it the page's theme, it
+takes that one's colours (`Colours` in readme-drawings.py says which can).
 
 A job draws them every day (.github/workflows/readme-charts.yml), through
 readme-charts.sh. To see them without putting them anywhere:
@@ -271,18 +272,23 @@ def chart(
     corners += [(x + box - a, y + 26 - b) for a, b in turn]
     corners += [(x + a, y + 26 - b) for a, b in reversed(turn)]
     said = f"{title}: {days[-1][1]:,} by {last:%B} {last.day}, {last.year}"
-    for theme, ink, ground in THEMES:
-        body = f'  <rect width="{WIDTH}" height="{HEIGHT}" rx="{CORNER}" fill="{ground}"/>\n'
+    for (theme, ink, ground), (_, ink_there, ground_there) in zip(THEMES, reversed(THEMES)):
+        rules = f".g{{fill:{ground_there}}}.i{{fill:{ink_there}}}.l{{stroke:{ink_there}}}"
+        body = (
+            "  <style>@supports not (font:-apple-system-body)"
+            f"{{@media(prefers-color-scheme:{'light' if theme else 'dark'}){{{rules}}}}}</style>\n"
+            f'  <rect class="g" width="{WIDTH}" height="{HEIGHT}" rx="{CORNER}" fill="{ground}"/>\n'
+        )
         body += round_face(0, REPO, owner, start, 14, 21)
-        pen = f'fill="none" stroke="{ink}" stroke-width="2.4" stroke-linecap="round"'
+        pen = f'class="l" fill="none" stroke="{ink}" stroke-width="2.4" stroke-linecap="round"'
         body += f'  <path {pen} d="{by_hand([(LEFT, TOP), (LEFT, FOOT)], 1)}"/>\n'
         body += f'  <path {pen} d="{by_hand([(LEFT, FOOT), (RIGHT, FOOT)], 2)}"/>\n'
         body += (
-            f'  <path fill="none" stroke="{ink}" stroke-width="1.8" stroke-linejoin="round" '
+            f'  <path class="l" fill="none" stroke="{ink}" stroke-width="1.8" stroke-linejoin="round" '
             f'd="{by_hand(corners, 3, 0.6)}Z"/>\n'
             f'  <rect x="{x + 10}" y="{y + 9}" width="9" height="9" rx="2" fill="{colour}"/>\n'
-            f'  <path fill="{ink}" d="{words}{hand.write(REPO, x + 26, y + 17.5, 13)}"/>\n'
-            f'  <path fill="{ink}" transform="rotate(-90)" d="{upright}"/>\n'
+            f'  <path class="i" fill="{ink}" d="{words}{hand.write(REPO, x + 26, y + 17.5, 13)}"/>\n'
+            f'  <path class="i" fill="{ink}" transform="rotate(-90)" d="{upright}"/>\n'
             f'  <path fill="none" stroke="{colour}" stroke-width="3" stroke-linecap="round" '
             f'stroke-linejoin="round" d="{by_hand(line, 4)}"/>\n'
         )
